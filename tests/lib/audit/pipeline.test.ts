@@ -1,0 +1,328 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { generateText } from "ai";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { dbStepRecorder } from "@/lib/ai/run-ai-step";
+import { AuditRunError, executeAudit, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
+import type { CwvResult } from "@/lib/audit/cwv";
+import { crawlSite, type CrawlResult } from "@/lib/crawl/crawler";
+import type { PageSnapshot } from "@/lib/crawl/types";
+import type { Db } from "@/lib/db/client";
+import { auditReports, pageSnapshots, runs, runSteps, sites } from "@/lib/db/schema";
+import { createTestDb } from "../../helpers/db";
+
+type Generate = typeof generateText;
+const O = "https://example.com";
+const SECRET = "sk-test-secret-key-123456";
+
+function page(path: string, links: string[] = []): PageSnapshot {
+  return {
+    url: `${O}${path}`,
+    status: 200,
+    redirectChain: [],
+    contentType: "text/html",
+    title: "A decent page title for testing",
+    metaDescription: "A description that is long enough to be reasonable for a snippet in search results.",
+    canonical: `${O}${path}`,
+    robotsMeta: null,
+    xRobotsTag: null,
+    h1: ["Heading"],
+    h2: ["Sub"],
+    h3: [],
+    wordCount: 600,
+    textSample: "some text",
+    internalLinks: links.map((l) => `${O}${l}`),
+    externalLinks: [],
+    images: [],
+    jsonLd: [],
+    hreflang: [],
+    lang: "en",
+    contentHash: path,
+    isHttps: true,
+    mixedContent: [],
+    truncated: false,
+  };
+}
+
+function crawlResult(over: Partial<CrawlResult> = {}): CrawlResult {
+  return {
+    startUrl: `${O}/`,
+    origin: O,
+    pages: [page("/", ["/a"]), page("/a", ["/"])],
+    robotsTxt: { found: true, raw: null, blocksAll: false, blockedAiCrawlers: [] },
+    sitemap: { found: true, urls: [`${O}/`], errors: [] },
+    llmsTxt: { found: false },
+    skipped: [],
+    blocked: false,
+    httpsRedirect: true,
+    ...over,
+  };
+}
+
+const outputs: Record<string, unknown> = {
+  business_type: { type: "saas", confidence: 0.9, summary: "s" },
+  content_quality: {
+    pages: [{ url: `${O}/`, score: 80, eeat: { experience: 1, expertise: 1, authority: 1, trust: 1 }, issues: [] }],
+  },
+  ai_readiness: { pages: [{ url: `${O}/`, score: 60, answerFirst: true, hasFaq: false, issues: [] }] },
+  action_plan: { items: [] },
+};
+
+function fakeGenerate(urlPrefix = O): Generate {
+  return vi.fn(async (opts: { system?: string }) => {
+    const sys = opts.system ?? "";
+    const name = sys.includes("classify what kind")
+      ? "business_type"
+      : sys.includes("content quality reviewer")
+        ? "content_quality"
+        : sys.includes("cited by AI search")
+          ? "ai_readiness"
+          : "action_plan";
+    const output = JSON.parse(JSON.stringify(outputs[name]).split(O).join(urlPrefix));
+    return { output, usage: { inputTokens: 100, outputTokens: 50 } };
+  }) as unknown as Generate;
+}
+
+const measured = (url: string): CwvResult => ({
+  url,
+  status: "measured",
+  performanceScore: 90,
+  lcpMs: 1800,
+  inpMs: 100,
+  cls: 0.02,
+  source: "lab",
+});
+
+async function seed(db: Db, mode: "free" | "paid" = "free", tokenBudget = 100_000) {
+  const [site] = await db.insert(sites).values({ accountId: "a1", url: O, domain: "example.com" }).returning();
+  const [run] = await db
+    .insert(runs)
+    .values({ siteId: site!.id, type: "audit", mode, tokenBudget })
+    .returning();
+  return run!.id;
+}
+
+function makeDeps(db: Db, over: Partial<AuditDeps> = {}): AuditDeps {
+  return {
+    db,
+    crawl: vi.fn(async () => crawlResult()),
+    fetchCwv: vi.fn(async (urls: string[]) => urls.map(measured)),
+    model: "m" as never,
+    recorder: dbStepRecorder(db),
+    pagespeedKey: "psi-key",
+    now: () => new Date("2026-12-12T00:00:00Z"),
+    generate: fakeGenerate(),
+    ...over,
+  };
+}
+
+describe("executeAudit", () => {
+  it("happy path writes report with score and succeeded status", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    await executeAudit(runId, makeDeps(db));
+
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("succeeded");
+    expect(run!.finishedAt).not.toBeNull();
+    expect(run!.error).toBeNull();
+    const [report] = await db.select().from(auditReports).where(eq(auditReports.runId, runId));
+    expect(report!.score).toBeTypeOf("number");
+    expect(report!.businessType).toBe("saas");
+    const cats = report!.categoryScores as Record<string, number | null>;
+    expect(cats.performance).toBe(95); // (100 deterministic + 90 PageSpeed) / 2
+    expect(cats.technical).toBeTypeOf("number");
+    const snaps = await db.select().from(pageSnapshots).where(eq(pageSnapshots.runId, runId));
+    expect(snaps).toHaveLength(2);
+  });
+
+  it("performance not measured without PageSpeed key; others still scored", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const deps = makeDeps(db, { pagespeedKey: null });
+    await executeAudit(runId, deps);
+    expect(deps.fetchCwv).not.toHaveBeenCalled();
+    const [report] = await db.select().from(auditReports).where(eq(auditReports.runId, runId));
+    expect((report!.categoryScores as Record<string, unknown>).performance).toBeNull();
+    expect(report!.notMeasured).toEqual([{ category: "performance", reason: "PageSpeed not configured" }]);
+    expect(report!.partial).toBe(true);
+    expect(report!.score).toBeTypeOf("number");
+  });
+
+  it("CWV that measures nothing is null with its own reason", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const deps = makeDeps(db, {
+      fetchCwv: vi.fn(async (urls: string[]) =>
+        urls.map((url) => ({ url, status: "not_measured", reason: "x" }) as CwvResult),
+      ),
+    });
+    await executeAudit(runId, deps);
+    const [report] = await db.select().from(auditReports).where(eq(auditReports.runId, runId));
+    expect(report!.notMeasured).toEqual([{ category: "performance", reason: "PageSpeed could not measure any page" }]);
+  });
+
+  it("blocked site → score null, notMeasured explains block, zero AI calls", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const generate = fakeGenerate();
+    const deps = makeDeps(db, {
+      crawl: vi.fn(async () => crawlResult({ blocked: true, pages: [{ ...page("/"), status: 403 }] })),
+      generate,
+    });
+    await executeAudit(runId, deps);
+
+    expect(generate).not.toHaveBeenCalled();
+    expect(deps.fetchCwv).not.toHaveBeenCalled();
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("succeeded");
+    expect(run!.tokensUsed).toBe(0);
+    const [report] = await db.select().from(auditReports).where(eq(auditReports.runId, runId));
+    expect(report!.score).toBeNull();
+    expect(report!.partial).toBe(true);
+    const nm = report!.notMeasured as { category: string; reason: string }[];
+    expect(nm).toHaveLength(7);
+    expect(nm.every((n) => n.reason === "Crawl blocked by the site (bot protection or access denied)")).toBe(true);
+    expect(Object.values(report!.categoryScores as Record<string, unknown>).every((v) => v === null)).toBe(true);
+    expect(await db.select().from(runSteps).where(eq(runSteps.runId, runId))).toHaveLength(0);
+  });
+
+  it("crash mid-run → failed with sanitized error and no secret in error column", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const deps = makeDeps(db, {
+      crawl: vi.fn(async () => {
+        throw new Error(`provider rejected key ${SECRET} and AIzaSyFAKEKEY123`);
+      }),
+      secrets: [SECRET],
+    });
+    await expect(executeAudit(runId, deps)).rejects.toBeInstanceOf(AuditRunError);
+
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("failed");
+    expect(run!.error).toContain("[redacted]");
+    expect(run!.error).not.toContain(SECRET);
+    expect(run!.error).not.toContain("AIza");
+    expect(await db.select().from(auditReports)).toHaveLength(0);
+  });
+
+  it("a failing write leaves no partial report and a retry re-runs cleanly", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    // now() is first used at run start, so make it throw only on the 3rd call (inside the persist transaction).
+    let calls = 0;
+    const bad = makeDeps(db, {
+      now: () => {
+        if (++calls >= 2) throw new Error("clock exploded");
+        return new Date("2026-12-12T00:00:00Z");
+      },
+    });
+    await expect(executeAudit(runId, bad)).rejects.toBeInstanceOf(AuditRunError);
+    expect(await db.select().from(auditReports)).toHaveLength(0);
+    expect(await db.select().from(pageSnapshots)).toHaveLength(0);
+
+    await executeAudit(runId, makeDeps(db));
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("succeeded");
+    expect(run!.error).toBeNull();
+    expect(await db.select().from(auditReports)).toHaveLength(1);
+  });
+
+  it("free run crawls with maxPages 25; paid with 100", async () => {
+    const db = await createTestDb();
+    const free = makeDeps(db);
+    await executeAudit(await seed(db, "free"), free);
+    expect(free.crawl).toHaveBeenCalledWith(O, expect.objectContaining({ maxPages: 25 }));
+    const paid = makeDeps(db);
+    await executeAudit(await seed(db, "paid"), paid);
+    expect(paid.crawl).toHaveBeenCalledWith(O, expect.objectContaining({ maxPages: 100 }));
+  });
+
+  it("tokensUsed on run equals sum of step tokens", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    await executeAudit(runId, makeDeps(db));
+    const steps = await db.select().from(runSteps).where(eq(runSteps.runId, runId));
+    expect(steps.length).toBeGreaterThan(0);
+    const sum = steps.reduce((s, r) => s + r.inputTokens + r.outputTokens, 0);
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(sum).toBeGreaterThan(0);
+    expect(run!.tokensUsed).toBe(sum);
+  });
+
+  it("tiny token budget skips AI steps instead of spending", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db, "free", 10);
+    const generate = fakeGenerate();
+    await executeAudit(runId, makeDeps(db, { generate }));
+    expect(generate).not.toHaveBeenCalled();
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.tokensUsed).toBe(0);
+    expect(run!.status).toBe("succeeded");
+  });
+});
+
+describe("isRetryableError", () => {
+  it("classifies provider and network errors", () => {
+    expect(isRetryableError({ statusCode: 429 })).toBe(true);
+    expect(isRetryableError({ statusCode: 503 })).toBe(true);
+    expect(isRetryableError({ status: 400 })).toBe(false);
+    expect(isRetryableError({ code: "ECONNRESET" })).toBe(true);
+    expect(isRetryableError(new TypeError("fetch failed"))).toBe(true);
+    expect(isRetryableError(Object.assign(new Error("t"), { name: "TimeoutError" }))).toBe(true);
+    expect(isRetryableError(new Error("bad config"))).toBe(false);
+    expect(isRetryableError("x")).toBe(false);
+  });
+});
+
+describe("executeAudit with real crawlSite against a local server", () => {
+  let server: Server;
+  let base: string;
+  // The crawler rejects IP/local hostnames, so it sees a public-looking host that fetchImpl maps to the local server.
+  const FAKE = "http://test-site.example.com";
+  const html = (title: string, links: string) =>
+    `<!doctype html><html lang="en"><head><title>${title}</title><meta name="description" content="Desc for ${title}"></head>` +
+    `<body><h1>${title}</h1><p>${"word ".repeat(300)}</p>${links}</body></html>`;
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      if (req.url === "/") {
+        res.setHeader("content-type", "text/html");
+        res.end(html("Home page title here", '<a href="/about">About</a>'));
+      } else if (req.url === "/about") {
+        res.setHeader("content-type", "text/html");
+        res.end(html("About page title here", '<a href="/">Home</a>'));
+      } else {
+        res.statusCode = 404;
+        res.end("nope");
+      }
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+  it("crawls, checks, and persists a report", async () => {
+    const db = await createTestDb();
+    const [site] = await db.insert(sites).values({ accountId: "a1", url: `${FAKE}/`, domain: "test-site.example.com" }).returning();
+    const [run] = await db
+      .insert(runs)
+      .values({ siteId: site!.id, type: "audit", mode: "free", tokenBudget: 100_000 })
+      .returning();
+    const deps = makeDeps(db, {
+      // safeFetch blocks private addresses, so the test crawls with plain fetch.
+      crawl: (url, opts) => crawlSite(url, { ...opts, delayMs: 0, fetchImpl: (u, init) => fetch(u.replace(FAKE, base), init) }),
+      generate: fakeGenerate(FAKE),
+    });
+    await executeAudit(run!.id, deps);
+
+    const [after] = await db.select().from(runs).where(eq(runs.id, run!.id));
+    expect(after!.status).toBe("succeeded");
+    const [report] = await db.select().from(auditReports).where(eq(auditReports.runId, run!.id));
+    expect(report).toBeDefined();
+    expect(report!.score).toBeTypeOf("number");
+    const snaps = await db.select().from(pageSnapshots).where(eq(pageSnapshots.runId, run!.id));
+    expect(snaps.map((s) => s.url).sort()).toEqual([`${FAKE}/`, `${FAKE}/about`]);
+  });
+});

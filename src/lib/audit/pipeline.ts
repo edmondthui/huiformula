@@ -1,0 +1,206 @@
+import type { generateText, LanguageModel } from "ai";
+import { eq } from "drizzle-orm";
+import { TokenBudget } from "@/lib/ai/budget";
+import { sanitizeError } from "@/lib/ai/providers";
+import type { StepRecorder } from "@/lib/ai/run-ai-step";
+import type { crawlSite } from "@/lib/crawl/crawler";
+import type { Db } from "@/lib/db/client";
+import { auditReports, findings as findingsTable, pageSnapshots, runs, sites } from "@/lib/db/schema";
+import { runAuditAiSteps, selectSamplePages } from "./ai-steps";
+import { runChecks } from "./checks";
+import { cwvFindings, fetchCwv as fetchCwvImpl, type CwvResult } from "./cwv";
+import { categoryScore, computeScore, WEIGHTS } from "./score";
+import type { Category, Finding } from "./types";
+
+export interface AuditDeps {
+  db: Db;
+  crawl: typeof crawlSite;
+  fetchCwv: typeof fetchCwvImpl;
+  model: LanguageModel;
+  recorder: StepRecorder;
+  pagespeedKey: string | null;
+  now: () => Date;
+  /** Test seam: forwarded to runAuditAiSteps. */
+  generate?: typeof generateText;
+  /** Extra secrets (e.g. the provider API key) to scrub from the stored error. */
+  secrets?: string[];
+}
+
+export interface NotMeasuredEntry {
+  category: Category;
+  reason: string;
+}
+
+/**
+ * Thrown by executeAudit AFTER the run row has been marked `failed` (sanitized
+ * error). `retryable` tells the Trigger task whether another attempt makes sense.
+ * A retried attempt re-enters executeAudit, which resets the run to `running`.
+ */
+export class AuditRunError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "AuditRunError";
+  }
+}
+
+const CATEGORIES = Object.keys(WEIGHTS) as Category[];
+const BLOCKED_REASON = "Crawl blocked by the site (bot protection or access denied)";
+const NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_SOCKET"]);
+const CHUNK = 500;
+
+/** 429 / 5xx from a provider or fetch, or a network/timeout failure. */
+export function isRetryableError(err: unknown): boolean {
+  if (err instanceof AuditRunError) return err.retryable;
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as { statusCode?: unknown; status?: unknown; code?: unknown; name?: unknown; cause?: unknown };
+  const status = typeof e.statusCode === "number" ? e.statusCode : typeof e.status === "number" ? e.status : null;
+  if (status !== null) return status === 429 || status >= 500;
+  if (typeof e.code === "string" && NETWORK_CODES.has(e.code)) return true;
+  if (e.name === "TimeoutError" || e.name === "AbortError") return true;
+  if (err instanceof TypeError && /fetch failed/i.test(err.message)) return true;
+  return e.cause !== undefined && e.cause !== err ? isRetryableError(e.cause) : false;
+}
+
+function chunks<T>(rows: T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < rows.length; i += CHUNK) out.push(rows.slice(i, i + CHUNK));
+  return out;
+}
+
+export async function executeAudit(runId: string, deps: AuditDeps): Promise<void> {
+  const { db } = deps;
+  try {
+    await runAudit(runId, deps);
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    const secrets = [...(deps.secrets ?? []), ...(deps.pagespeedKey ? [deps.pagespeedKey] : [])];
+    const message = sanitizeError(raw, secrets);
+    try {
+      await db.update(runs).set({ status: "failed", error: message, finishedAt: deps.now() }).where(eq(runs.id, runId));
+    } catch {
+      // Could not even record the failure; still surface the original error below.
+    }
+    throw new AuditRunError(message, isRetryableError(err));
+  }
+}
+
+async function runAudit(runId: string, deps: AuditDeps): Promise<void> {
+  const { db } = deps;
+  const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+  if (!run) throw new Error(`run ${runId} not found`);
+  if (run.status === "succeeded") return; // idempotent: a report already exists
+  const [site] = await db.select().from(sites).where(eq(sites.id, run.siteId));
+  if (!site) throw new Error(`site for run ${runId} not found`);
+
+  // Also resets a previously failed attempt (Trigger retry).
+  await db
+    .update(runs)
+    .set({ status: "running", startedAt: deps.now(), finishedAt: null, error: null })
+    .where(eq(runs.id, runId));
+
+  const free = run.mode === "free";
+  const crawl = await deps.crawl(site.url, { maxPages: free ? 25 : 100 });
+  const ok = crawl.pages.filter((p) => p.status >= 200 && p.status < 300);
+
+  const notMeasured: NotMeasuredEntry[] = [];
+  let findings: Finding[] = [];
+  let measured = new Set<Category>();
+  let performanceScore: number | null = null;
+  let businessType: string | null = null;
+  let contentQuality: number | null = null;
+  let aiReadiness: number | null = null;
+  let actionPlan: unknown[] = [];
+
+  const noEvidence = crawl.blocked || ok.length === 0;
+  const noEvidenceReason = crawl.blocked ? BLOCKED_REASON : "No pages could be fetched successfully";
+
+  if (!noEvidence) {
+    const checks = runChecks(crawl);
+    findings = checks.findings;
+    measured = checks.measured;
+
+    let cwvResults: CwvResult[] = [];
+    let performanceReason = "PageSpeed not configured";
+    if (deps.pagespeedKey) {
+      performanceReason = "PageSpeed could not measure any page";
+      const urls = selectSamplePages(crawl, 5).map((p) => p.url);
+      try {
+        cwvResults = await deps.fetchCwv(urls, deps.pagespeedKey);
+      } catch {
+        cwvResults = [];
+      }
+      const cwv = cwvFindings(cwvResults);
+      findings = [...findings, ...cwv.findings];
+      performanceScore = cwv.performanceScore;
+    }
+    if (performanceScore === null) notMeasured.push({ category: "performance", reason: performanceReason });
+
+    const ai = await runAuditAiSteps({
+      crawl,
+      findings,
+      model: deps.model,
+      budget: new TokenBudget(run.tokenBudget, run.tokensUsed),
+      recorder: deps.recorder,
+      runId,
+      sampleSize: free ? 3 : 8,
+      ...(deps.generate ? { generate: deps.generate } : {}),
+    });
+    businessType = ai.businessType?.type ?? null;
+    contentQuality = ai.contentQuality;
+    aiReadiness = ai.aiReadiness;
+    actionPlan = ai.actionPlan ?? [];
+  }
+
+  const cats: Record<Category, number | null> = {
+    technical: categoryScore(findings, "technical", measured.has("technical")),
+    content: categoryScore(findings, "content", measured.has("content") || contentQuality !== null, contentQuality),
+    onPage: categoryScore(findings, "onPage", measured.has("onPage")),
+    schema: categoryScore(findings, "schema", measured.has("schema")),
+    performance: categoryScore(findings, "performance", performanceScore !== null, performanceScore),
+    aiReadiness: categoryScore(findings, "aiReadiness", measured.has("aiReadiness") || aiReadiness !== null, aiReadiness),
+    images: categoryScore(findings, "images", measured.has("images")),
+  };
+  for (const category of CATEGORIES) {
+    if (cats[category] === null && !notMeasured.some((n) => n.category === category)) {
+      notMeasured.push({ category, reason: noEvidence ? noEvidenceReason : "Not measured" });
+    }
+  }
+  if (noEvidence) {
+    // Rewrite so every category carries the blocked / no-pages reason.
+    for (const n of notMeasured) n.reason = noEvidenceReason;
+  }
+  const { score, partial } = computeScore(cats);
+
+  // One transaction: a crash can never leave a half-written report marked succeeded.
+  await db.transaction(async (tx) => {
+    for (const rows of chunks(crawl.pages.map((p) => ({ runId, url: p.url, data: p })))) {
+      await tx.insert(pageSnapshots).values(rows);
+    }
+    for (const rows of chunks(
+      findings.map((f) => ({
+        runId,
+        code: f.code,
+        category: f.category,
+        severity: f.severity,
+        url: f.url,
+        message: f.message,
+        evidence: f.evidence,
+      })),
+    )) {
+      await tx.insert(findingsTable).values(rows);
+    }
+    await tx.insert(auditReports).values({
+      runId,
+      score,
+      partial: score === null ? true : partial,
+      categoryScores: cats,
+      businessType,
+      actionPlan,
+      notMeasured,
+    });
+    await tx.update(runs).set({ status: "succeeded", finishedAt: deps.now() }).where(eq(runs.id, runId));
+  });
+}
