@@ -86,11 +86,9 @@ describe("extractPage (full.html)", () => {
     );
   });
 
-  it("excludes script/style/nav/footer/noscript from word count", () => {
-    // "This is the body copy with several words. It links to post two, about, contact, other, sub, mail, tel, js, about again." + headings
-    const body = p.wordCount;
-    expect(body).toBeGreaterThan(20);
-    expect(body).toBeLessThan(45);
+  it("excludes script/style/nav/footer/noscript from word count (exact)", () => {
+    // 7 heading words + 22 paragraph words; any leaked excluded text changes this.
+    expect(p.wordCount).toBe(29);
   });
 
   it("passes through fetch metadata", () => {
@@ -139,6 +137,18 @@ describe("extractPage edge cases", () => {
     expect(a.contentHash).toBe(b.contentHash);
     expect(a.contentHash).not.toBe(c.contentHash);
   });
+
+  it.each(["script", "style", "nav", "footer", "noscript"])(
+    "does not count text inside <%s>",
+    (tag) => {
+      const mk = (html: string) =>
+        extractPage(
+          { url: "https://example.com/", status: 200, redirectChain: [], contentType: null, xRobotsTag: null, html, truncated: false },
+          "https://example.com",
+        );
+      expect(mk(`<body><p>one two</p><${tag}>leaked words here</${tag}></body>`).wordCount).toBe(2);
+    },
+  );
 
   it("counts unicode words and ignores punctuation-only tokens", () => {
     const p = extractPage(

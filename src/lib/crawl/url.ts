@@ -11,6 +11,12 @@ const HAS_HTTP_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 // Non-hierarchical schemes that must not be mistaken for a bare host.
 const OPAQUE_SCHEME = /^(mailto|tel|javascript|data|blob|about|file|view-source):/i;
 
+// Reserved / special-use / internal-only suffixes: never public websites, common SSRF targets.
+const RESERVED_SUFFIXES = [
+  "localhost", "internal", "local", "localdomain", "arpa", "test", "example",
+  "invalid", "onion", "lan", "corp", "intranet", "private",
+];
+
 function stripTrailingDot(host: string): string {
   return host.endsWith(".") ? host.slice(0, -1) : host;
 }
@@ -47,7 +53,7 @@ export function normalizeInputUrl(input: string): {
   if (host.startsWith("[") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
     throw new InvalidUrlError("IP addresses are not allowed");
   }
-  if (host === "localhost" || host.endsWith(".localhost")) {
+  if (RESERVED_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))) {
     throw new InvalidUrlError("Local addresses are not allowed");
   }
 
