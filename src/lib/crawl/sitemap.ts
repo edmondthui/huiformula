@@ -1,5 +1,6 @@
 const MAX_URLS = 50_000;
-const MAX_CHILD_SITEMAPS = 50;
+export const MAX_ROOT_SITEMAPS = 5;
+export const MAX_SITEMAP_FETCHES = 20;
 
 function decodeEntities(s: string): string {
   return s
@@ -14,12 +15,26 @@ function decodeEntities(s: string): string {
 export function parseSitemapXml(xml: string): { isIndex: boolean; locs: string[] } {
   const isIndex = /<sitemapindex[\s>]/i.test(xml);
   const locs: string[] = [];
-  const re = /<loc[^>]*>([\s\S]*?)<\/loc>/gi;
-  for (let m = re.exec(xml); m !== null && locs.length < MAX_URLS; m = re.exec(xml)) {
-    const inner = m[1]!.trim();
+  // Linear scan: each indexOf moves forward only, and we stop at the first unclosed <loc>.
+  const lower = xml.toLowerCase();
+  let i = 0;
+  while (locs.length < MAX_URLS) {
+    const open = lower.indexOf("<loc", i);
+    if (open === -1) break;
+    const next = lower.charAt(open + 4);
+    if (next !== ">" && !/\s/.test(next)) {
+      i = open + 4; // e.g. <location>, not <loc>
+      continue;
+    }
+    const gt = lower.indexOf(">", open);
+    if (gt === -1) break;
+    const close = lower.indexOf("</loc>", gt);
+    if (close === -1) break;
+    const inner = xml.slice(gt + 1, close).trim();
     const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(inner);
     const value = (cdata ? cdata[1]! : decodeEntities(inner)).trim();
     if (value) locs.push(value);
+    i = close + 6;
   }
   return { isIndex, locs };
 }
@@ -42,12 +57,22 @@ export async function loadSitemaps(
   const urls = new Set<string>();
   const errors: string[] = [];
   let found = false;
+  let fetches = 0;
+  let dropped = 0;
+  const attempted = new Set<string>();
 
   const loadOne = async (url: string, depth: number): Promise<void> => {
+    if (attempted.has(url)) return;
+    attempted.add(url);
     if (!accept(url)) {
       errors.push(`${url}: off-site sitemap ignored`);
       return;
     }
+    if (fetches >= MAX_SITEMAP_FETCHES) {
+      dropped++;
+      return;
+    }
+    fetches++;
     let xml: string;
     try {
       xml = await fetchText(url);
@@ -66,7 +91,7 @@ export async function loadSitemaps(
         errors.push(`${url}: nested sitemap index ignored`);
         return;
       }
-      for (const child of parsed.locs.slice(0, MAX_CHILD_SITEMAPS)) await loadOne(child, depth + 1);
+      for (const child of parsed.locs) await loadOne(child, depth + 1);
       return;
     }
     for (const loc of parsed.locs) {
@@ -75,6 +100,9 @@ export async function loadSitemaps(
     }
   };
 
-  for (const root of roots) await loadOne(root, 0);
+  const uniqueRoots = [...new Set(roots)];
+  dropped += Math.max(0, uniqueRoots.length - MAX_ROOT_SITEMAPS);
+  for (const root of uniqueRoots.slice(0, MAX_ROOT_SITEMAPS)) await loadOne(root, 0);
+  if (dropped > 0) errors.push(`sitemap limit reached: ${dropped} not fetched`);
   return { found, urls: [...urls], errors };
 }

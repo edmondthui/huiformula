@@ -198,6 +198,28 @@ describe("crawlSite", () => {
     expect(urlsOf(r)).toEqual(["https://example.com/", "https://example.com/s1?a=1&b=2", "https://example.com/s2"]);
   });
 
+  it("caps robots Sitemap lines at 5 roots and dedupes", async () => {
+    const lines = Array.from({ length: 1000 }, (_, i) => `Sitemap: https://example.com/sm${i % 500}.xml`).join("\n");
+    const { fetchImpl, requests } = makeSite({
+      "https://example.com/robots.txt": { type: "text/plain", body: `User-agent: *\nAllow: /\n${lines}\n` },
+      "https://example.com/": html("Home"),
+    });
+    const r = await crawlSite("https://example.com/", { ...base, maxPages: 1, fetchImpl });
+    expect(requests.filter((u) => /\/sm\d+\.xml$/.test(u))).toHaveLength(5);
+    expect(r.sitemap.errors.some((e) => e.includes("sitemap limit reached: 495 not fetched"))).toBe(true);
+  });
+
+  it("caps total sitemap fetches at 20 for a large index", async () => {
+    const kids = Array.from({ length: 100 }, (_, i) => `<sitemap><loc>https://example.com/c${i}.xml</loc></sitemap>`).join("");
+    const { fetchImpl, requests } = makeSite({
+      "https://example.com/sitemap.xml": { type: "application/xml", body: `<sitemapindex>${kids}</sitemapindex>` },
+      "https://example.com/": html("Home"),
+    });
+    const r = await crawlSite("https://example.com/", { ...base, maxPages: 1, fetchImpl });
+    expect(requests.filter((u) => u.endsWith(".xml"))).toHaveLength(20);
+    expect(r.sitemap.errors.some((e) => e.includes("sitemap limit reached: 81 not fetched"))).toBe(true);
+  });
+
   it("falls back to /sitemap.xml and records sitemap errors", async () => {
     const { fetchImpl } = makeSite({
       "https://example.com/sitemap.xml": { type: "application/xml", body: `<urlset><url><loc>https://example.com/p</loc></url></urlset>` },

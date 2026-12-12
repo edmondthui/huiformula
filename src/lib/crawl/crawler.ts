@@ -34,6 +34,7 @@ export interface CrawlResult {
 }
 
 const DEFAULT_UA = "HUIbot/1.0 (+https://huiformula.com/bot)";
+const SITEMAP_MAX_BYTES = 2_000_000;
 const CHALLENGE_MARKERS = ["cf-chl", "challenge-platform"];
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -156,7 +157,7 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
     }
   }
 
-  async function fetchText(url: string): Promise<string> {
+  async function fetchText(url: string, cap = maxBytes): Promise<string> {
     const hop = await fetchFollowing(url);
     if (hop.kind === "off_site") throw new Error("redirected off-site");
     if (hop.kind === "error") throw new Error(hop.detail);
@@ -165,7 +166,7 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
       await discard(hop.res);
       throw new Error(`HTTP ${hop.res.status}`);
     }
-    return (await readBody(hop.res, maxBytes)).text;
+    return (await readBody(hop.res, cap)).text;
   }
 
   const skipped: CrawlResult["skipped"] = [];
@@ -195,7 +196,7 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
 
   // sitemaps
   const sitemapRoots = robots.sitemaps.length > 0 ? robots.sitemaps : [`${origin}/sitemap.xml`];
-  const sitemap = await loadSitemaps(sitemapRoots, fetchText, (u) => isSameSite(u, origin));
+  const sitemap = await loadSitemaps(sitemapRoots, (u) => fetchText(u, Math.min(maxBytes, SITEMAP_MAX_BYTES)), (u) => isSameSite(u, origin));
 
   // https redirect probe
   let httpsRedirect: boolean | null = null;
