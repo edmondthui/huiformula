@@ -1,0 +1,108 @@
+import {
+  boolean,
+  date,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+const id = () => uuid("id").primaryKey().defaultRandom();
+const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+
+export type RunType = "audit";
+export type RunMode = "free" | "paid";
+export type RunStatus = "queued" | "running" | "succeeded" | "failed";
+export type RunStepStatus = "ok" | "failed" | "skipped_budget";
+
+export const sites = pgTable("sites", {
+  id: id(),
+  accountId: text("account_id").notNull(),
+  url: text("url").notNull(),
+  domain: text("domain").notNull(),
+  createdAt: createdAt(),
+});
+
+export const runs = pgTable("runs", {
+  id: id(),
+  siteId: uuid("site_id")
+    .notNull()
+    .references(() => sites.id),
+  type: text("type").$type<RunType>().notNull(),
+  mode: text("mode").$type<RunMode>().notNull(),
+  status: text("status").$type<RunStatus>().notNull().default("queued"),
+  tokenBudget: integer("token_budget").notNull(),
+  tokensUsed: integer("tokens_used").notNull().default(0),
+  error: text("error"),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+});
+
+export const runSteps = pgTable("run_steps", {
+  id: id(),
+  runId: uuid("run_id")
+    .notNull()
+    .references(() => runs.id),
+  name: text("name").notNull(),
+  status: text("status").$type<RunStepStatus>().notNull(),
+  inputTokens: integer("input_tokens").notNull().default(0),
+  outputTokens: integer("output_tokens").notNull().default(0),
+  error: text("error"),
+  createdAt: createdAt(),
+});
+
+export const pageSnapshots = pgTable("page_snapshots", {
+  id: id(),
+  runId: uuid("run_id")
+    .notNull()
+    .references(() => runs.id),
+  url: text("url").notNull(),
+  // PageSnapshot (defined in the crawler task); typed there, stored as JSON here.
+  data: jsonb("data").notNull(),
+});
+
+export const findings = pgTable("findings", {
+  id: id(),
+  runId: uuid("run_id")
+    .notNull()
+    .references(() => runs.id),
+  code: text("code").notNull(),
+  category: text("category").notNull(),
+  severity: text("severity").notNull(),
+  url: text("url"),
+  message: text("message").notNull(),
+  evidence: jsonb("evidence").notNull(),
+});
+
+export const auditReports = pgTable("audit_reports", {
+  id: id(),
+  runId: uuid("run_id")
+    .notNull()
+    .unique()
+    .references(() => runs.id),
+  score: integer("score"),
+  partial: boolean("partial").notNull(),
+  categoryScores: jsonb("category_scores").notNull(),
+  businessType: text("business_type"),
+  actionPlan: jsonb("action_plan").notNull(),
+  notMeasured: jsonb("not_measured").notNull(),
+  createdAt: createdAt(),
+});
+
+export const freeAuditClaims = pgTable("free_audit_claims", {
+  id: id(),
+  userId: text("user_id").notNull(),
+  domain: text("domain").notNull().unique(),
+  ip: text("ip").notNull(),
+  runId: uuid("run_id")
+    .notNull()
+    .references(() => runs.id),
+  createdAt: createdAt(),
+});
+
+export const platformSpendDaily = pgTable("platform_spend_daily", {
+  day: date("day").primaryKey(),
+  tokens: integer("tokens").notNull().default(0),
+});
