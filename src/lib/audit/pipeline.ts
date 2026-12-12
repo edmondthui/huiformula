@@ -29,6 +29,13 @@ export interface AuditDeps {
 export interface NotMeasuredEntry {
   category: Category;
   reason: string;
+  /** True when the category is still scored from deterministic checks but its AI review is missing. */
+  partial?: true;
+}
+
+/** Marks a run failed with a fixed, secret-free message (misconfiguration is never retryable). */
+export async function failRunMisconfigured(db: Db, runId: string, now: () => Date, message = "Audit service misconfigured"): Promise<void> {
+  await db.update(runs).set({ status: "failed", error: message, finishedAt: now() }).where(eq(runs.id, runId));
 }
 
 /**
@@ -114,6 +121,7 @@ async function runAudit(runId: string, deps: AuditDeps): Promise<void> {
   let aiReadiness: number | null = null;
   let actionPlan: unknown[] = [];
 
+  const stepStatus = new Map<string, string>();
   const noEvidence = crawl.blocked || ok.length === 0;
   const noEvidenceReason = crawl.blocked ? BLOCKED_REASON : "No pages could be fetched successfully";
 
@@ -138,12 +146,18 @@ async function runAudit(runId: string, deps: AuditDeps): Promise<void> {
     }
     if (performanceScore === null) notMeasured.push({ category: "performance", reason: performanceReason });
 
+    const recorder: StepRecorder = {
+      record: (step) => {
+        stepStatus.set(step.name, step.status);
+        return deps.recorder.record(step);
+      },
+    };
     const ai = await runAuditAiSteps({
       crawl,
       findings,
       model: deps.model,
       budget: new TokenBudget(run.tokenBudget, run.tokensUsed),
-      recorder: deps.recorder,
+      recorder,
       runId,
       sampleSize: free ? 3 : 8,
       ...(deps.generate ? { generate: deps.generate } : {}),
@@ -172,6 +186,19 @@ async function runAudit(runId: string, deps: AuditDeps): Promise<void> {
     // Rewrite so every category carries the blocked / no-pages reason.
     for (const n of notMeasured) n.reason = noEvidenceReason;
   }
+  let aiPartial = false;
+  if (!noEvidence) {
+    const aiGaps: [Category, string, string, number | null][] = [
+      ["content", "content_quality", "content quality", contentQuality],
+      ["aiReadiness", "ai_readiness", "AI citation readiness", aiReadiness],
+    ];
+    for (const [category, step, label, value] of aiGaps) {
+      if (value !== null || cats[category] === null) continue;
+      const lead = stepStatus.get(step) === "skipped_budget" ? "AI review skipped: token budget reached" : "AI review failed";
+      notMeasured.push({ category, reason: `${lead} \u2014 ${label} not assessed`, partial: true });
+      aiPartial = true;
+    }
+  }
   const { score, partial } = computeScore(cats);
 
   // One transaction: a crash can never leave a half-written report marked succeeded.
@@ -195,7 +222,7 @@ async function runAudit(runId: string, deps: AuditDeps): Promise<void> {
     await tx.insert(auditReports).values({
       runId,
       score,
-      partial: score === null ? true : partial,
+      partial: score === null || partial || aiPartial,
       categoryScores: cats,
       businessType,
       actionPlan,

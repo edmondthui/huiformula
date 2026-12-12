@@ -1,7 +1,7 @@
 import { AbortTaskRunError, task } from "@trigger.dev/sdk";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
 import { getFreeTierConfig, getModel } from "@/lib/ai/providers";
-import { executeAudit, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
+import { executeAudit, failRunMisconfigured, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
 import { fetchCwv } from "@/lib/audit/cwv";
 import { crawlSite } from "@/lib/crawl/crawler";
 import { db } from "@/lib/db/client";
@@ -15,17 +15,30 @@ export const auditRun = task({
   run: async (payload: { runId: string }) => {
     const [run] = await db.select().from(runs).where(eq(runs.id, payload.runId));
     if (!run) throw new AbortTaskRunError(`run ${payload.runId} not found`);
-    if (run.mode !== "free") throw new AbortTaskRunError("BYOK not yet supported");
+    const now = () => new Date();
+    if (run.mode !== "free") {
+      await failRunMisconfigured(db, run.id, now, "BYOK not yet supported");
+      throw new AbortTaskRunError("BYOK not yet supported");
+    }
 
-    const cfg = getFreeTierConfig();
+    let cfg: ReturnType<typeof getFreeTierConfig>;
+    let model: ReturnType<typeof getModel>;
+    try {
+      cfg = getFreeTierConfig();
+      model = getModel(cfg);
+    } catch {
+      // Never surface the error text: it may name env vars or values.
+      await failRunMisconfigured(db, run.id, now);
+      throw new AbortTaskRunError("Audit service misconfigured");
+    }
     const deps: AuditDeps = {
       db,
       crawl: crawlSite,
       fetchCwv,
-      model: getModel(cfg),
+      model,
       recorder: dbStepRecorder(db),
       pagespeedKey: process.env.PAGESPEED_API_KEY || null,
-      now: () => new Date(),
+      now,
       secrets: [cfg.apiKey],
     };
     try {

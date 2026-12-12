@@ -3,8 +3,9 @@ import type { AddressInfo } from "node:net";
 import type { generateText } from "ai";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { getFreeTierConfig } from "@/lib/ai/providers";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
-import { AuditRunError, executeAudit, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
+import { AuditRunError, executeAudit, failRunMisconfigured, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
 import type { CwvResult } from "@/lib/audit/cwv";
 import { crawlSite, type CrawlResult } from "@/lib/crawl/crawler";
 import type { PageSnapshot } from "@/lib/crawl/types";
@@ -260,6 +261,62 @@ describe("executeAudit", () => {
     const [run] = await db.select().from(runs).where(eq(runs.id, runId));
     expect(run!.tokensUsed).toBe(0);
     expect(run!.status).toBe("succeeded");
+  });
+});
+
+describe("AI step gaps (R10)", () => {
+  const failing = (which: string): Generate => {
+    const inner = fakeGenerate();
+    return vi.fn(async (opts: { system?: string }) => {
+      if ((opts.system ?? "").includes(which)) throw new Error("provider down");
+      return (inner as unknown as (o: unknown) => Promise<unknown>)(opts);
+    }) as unknown as Generate;
+  };
+
+  it("failed content step: deterministic score kept, partial entry, report partial", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    await executeAudit(runId, makeDeps(db, { generate: failing("content quality reviewer") }));
+    const [report] = await db.select().from(auditReports).where(eq(auditReports.runId, runId));
+    const cats = report!.categoryScores as Record<string, number | null>;
+    expect(cats.content).toBeTypeOf("number");
+    expect(report!.notMeasured).toContainEqual({
+      category: "content",
+      reason: "AI review failed \u2014 content quality not assessed",
+      partial: true,
+    });
+    expect(report!.partial).toBe(true);
+  });
+
+  it("budget-skipped AI steps are reported as skipped", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db, "free", 10);
+    await executeAudit(runId, makeDeps(db));
+    const [report] = await db.select().from(auditReports).where(eq(auditReports.runId, runId));
+    const nm = report!.notMeasured as { category: string; reason: string }[];
+    expect(nm.find((n) => n.category === "aiReadiness")!.reason).toBe(
+      "AI review skipped: token budget reached \u2014 AI citation readiness not assessed",
+    );
+    expect(report!.partial).toBe(true);
+  });
+});
+
+describe("misconfiguration (R11)", () => {
+  it("config error is non-retryable and run is marked failed with a fixed message", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    let err: unknown;
+    try {
+      getFreeTierConfig({ HUI_FREE_PROVIDER: "bogus-sk-secret" });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(Error);
+    expect(isRetryableError(err)).toBe(false);
+    await failRunMisconfigured(db, runId, () => new Date());
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("failed");
+    expect(run!.error).toBe("Audit service misconfigured");
   });
 });
 
