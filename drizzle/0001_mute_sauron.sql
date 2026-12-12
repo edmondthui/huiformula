@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD COLUMN "claimed_by" text;

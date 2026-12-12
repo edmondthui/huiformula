@@ -1,18 +1,24 @@
 import { AbortTaskRunError, task } from "@trigger.dev/sdk";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
 import { getFreeTierConfig, getModel } from "@/lib/ai/providers";
-import { executeAudit, failRunMisconfigured, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
+import { executeAudit, failRunMisconfigured, isRetryableError, markRunAbandoned, type AuditDeps } from "@/lib/audit/pipeline";
 import { fetchCwv } from "@/lib/audit/cwv";
 import { crawlSite } from "@/lib/crawl/crawler";
 import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 
+const MAX_ATTEMPTS = 3;
+
 export const auditRun = task({
   id: "audit-run",
   maxDuration: 900,
-  retry: { maxAttempts: 3, factor: 2, minTimeoutInMs: 1_000, maxTimeoutInMs: 30_000, randomize: true },
-  run: async (payload: { runId: string }) => {
+  retry: { maxAttempts: MAX_ATTEMPTS, factor: 2, minTimeoutInMs: 1_000, maxTimeoutInMs: 30_000, randomize: true },
+  // Covers timeouts / crashes / exhausted retries: never leave the run queued or running.
+  onFailure: async ({ payload }: { payload: { runId: string } }) => {
+    await markRunAbandoned(db, payload.runId);
+  },
+  run: async (payload: { runId: string }, { ctx }) => {
     const [run] = await db.select().from(runs).where(eq(runs.id, payload.runId));
     if (!run) throw new AbortTaskRunError(`run ${payload.runId} not found`);
     const now = () => new Date();
@@ -40,12 +46,14 @@ export const auditRun = task({
       pagespeedKey: process.env.PAGESPEED_API_KEY || null,
       now,
       secrets: [cfg.apiKey],
+      claimId: ctx.run.id,
+      isFinalAttempt: ctx.attempt.number >= MAX_ATTEMPTS,
     };
     try {
       await executeAudit(payload.runId, deps);
     } catch (err) {
-      // executeAudit has already marked the run failed with a sanitized error.
-      if (isRetryableError(err)) throw err; // Trigger retries; the next attempt resets status to running.
+      // executeAudit recorded the sanitized error (status failed unless a retry is coming).
+      if (isRetryableError(err)) throw err; // Trigger retries; the run stays running meanwhile.
       throw new AbortTaskRunError(err instanceof Error ? err.message : "audit failed");
     }
   },

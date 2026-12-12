@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getFreeTierConfig } from "@/lib/ai/providers";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
-import { AuditRunError, executeAudit, failRunMisconfigured, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
+import { AuditRunError, executeAudit, failRunMisconfigured, markRunAbandoned, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
 import type { CwvResult } from "@/lib/audit/cwv";
 import { crawlSite, type CrawlResult } from "@/lib/crawl/crawler";
 import type { PageSnapshot } from "@/lib/crawl/types";
@@ -208,14 +208,16 @@ describe("executeAudit", () => {
     expect(await db.select().from(auditReports)).toHaveLength(0);
   });
 
-  it("a failing write leaves no partial report and a retry re-runs cleanly", async () => {
+  it("a failing write leaves no partial report and a retry by the same claimer re-runs cleanly", async () => {
     const db = await createTestDb();
     const runId = await seed(db);
-    // now() is first used at run start, so make it throw only on the 3rd call (inside the persist transaction).
+    // now() is first used at claim time; make it throw (retryably) inside the persist transaction.
     let calls = 0;
     const bad = makeDeps(db, {
+      claimId: "t1",
+      isFinalAttempt: false,
       now: () => {
-        if (++calls >= 2) throw new Error("clock exploded");
+        if (++calls >= 2) throw Object.assign(new Error("net down"), { code: "ECONNRESET" });
         return new Date("2026-12-12T00:00:00Z");
       },
     });
@@ -223,11 +225,99 @@ describe("executeAudit", () => {
     expect(await db.select().from(auditReports)).toHaveLength(0);
     expect(await db.select().from(pageSnapshots)).toHaveLength(0);
 
-    await executeAudit(runId, makeDeps(db));
+    await executeAudit(runId, makeDeps(db, { claimId: "t1" }));
     const [run] = await db.select().from(runs).where(eq(runs.id, runId));
     expect(run!.status).toBe("succeeded");
     expect(run!.error).toBeNull();
     expect(await db.select().from(auditReports)).toHaveLength(1);
+  });
+
+  it("retryable error on a non-final attempt leaves the run running; on the final attempt it is failed", async () => {
+    const db = await createTestDb();
+    const boom = () => Promise.reject(Object.assign(new Error("upstream 503"), { statusCode: 503 }));
+    const r1 = await seed(db);
+    await expect(executeAudit(r1, makeDeps(db, { crawl: boom as never, isFinalAttempt: false }))).rejects.toMatchObject({ retryable: true });
+    const [mid] = await db.select().from(runs).where(eq(runs.id, r1));
+    expect(mid!.status).toBe("running");
+    expect(mid!.finishedAt).toBeNull();
+    expect(mid!.error).toContain("upstream 503");
+
+    const r2 = await seed(db);
+    await expect(executeAudit(r2, makeDeps(db, { crawl: boom as never, isFinalAttempt: true }))).rejects.toBeInstanceOf(AuditRunError);
+    const [fin] = await db.select().from(runs).where(eq(runs.id, r2));
+    expect(fin!.status).toBe("failed");
+    expect(fin!.finishedAt).not.toBeNull();
+  });
+
+  it("non-retryable error fails immediately even on a non-final attempt", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const deps = makeDeps(db, { crawl: (() => Promise.reject(new Error("bad input"))) as never, isFinalAttempt: false });
+    await expect(executeAudit(runId, deps)).rejects.toMatchObject({ retryable: false });
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("failed");
+  });
+
+  it("a second executeAudit on a succeeded run does no work and leaves it succeeded", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    await executeAudit(runId, makeDeps(db));
+    const again = makeDeps(db, { claimId: "other" });
+    await executeAudit(runId, again);
+    expect(again.crawl).not.toHaveBeenCalled();
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("succeeded");
+    expect(await db.select().from(auditReports)).toHaveLength(1);
+  });
+
+  it("two different claimers: only the first proceeds", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const a = makeDeps(db, { claimId: "A" });
+    const b = makeDeps(db, { claimId: "B", crawl: vi.fn(async () => { throw new Error("must not run"); }) });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow = makeDeps(db, {
+      claimId: "A",
+      crawl: vi.fn(async () => {
+        await gate;
+        return crawlResult();
+      }),
+    });
+    const first = executeAudit(runId, slow);
+    await vi.waitFor(async () => {
+      const [r] = await db.select().from(runs).where(eq(runs.id, runId));
+      expect(r!.claimedBy).toBe("A");
+    });
+    await executeAudit(runId, b); // loser: returns without work, without failing the run
+    expect(b.crawl).not.toHaveBeenCalled();
+    release();
+    await first;
+    expect(a.crawl).not.toHaveBeenCalled();
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("succeeded");
+  });
+
+  it("a failure update never overwrites a succeeded run", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    await executeAudit(runId, makeDeps(db, { claimId: "A" }));
+    await failRunMisconfigured(db, runId, () => new Date());
+    await markRunAbandoned(db, runId);
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("succeeded");
+    expect(run!.error).toBeNull();
+  });
+
+  it("markRunAbandoned fails a running run with a fixed message", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    await db.update(runs).set({ status: "running" }).where(eq(runs.id, runId));
+    await markRunAbandoned(db, runId, () => new Date("2026-12-12T01:00:00Z"));
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.status).toBe("failed");
+    expect(run!.error).toBe("Audit did not complete");
+    expect(run!.finishedAt).not.toBeNull();
   });
 
   it("free run crawls with maxPages 25; paid with 100", async () => {

@@ -1,5 +1,5 @@
 import type { generateText, LanguageModel } from "ai";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, ne, or } from "drizzle-orm";
 import { TokenBudget } from "@/lib/ai/budget";
 import { sanitizeError } from "@/lib/ai/providers";
 import type { StepRecorder } from "@/lib/ai/run-ai-step";
@@ -24,6 +24,10 @@ export interface AuditDeps {
   generate?: typeof generateText;
   /** Extra secrets (e.g. the provider API key) to scrub from the stored error. */
   secrets?: string[];
+  /** Identifies this execution (the Trigger run id). Only the claimer may work on / fail a run. Default "local". */
+  claimId?: string;
+  /** False while Trigger will retry a retryable error: the run then stays `running`. Default true. */
+  isFinalAttempt?: boolean;
 }
 
 export interface NotMeasuredEntry {
@@ -35,7 +39,18 @@ export interface NotMeasuredEntry {
 
 /** Marks a run failed with a fixed, secret-free message (misconfiguration is never retryable). */
 export async function failRunMisconfigured(db: Db, runId: string, now: () => Date, message = "Audit service misconfigured"): Promise<void> {
-  await db.update(runs).set({ status: "failed", error: message, finishedAt: now() }).where(eq(runs.id, runId));
+  await db
+    .update(runs)
+    .set({ status: "failed", error: message, finishedAt: now() })
+    .where(and(eq(runs.id, runId), ne(runs.status, "succeeded")));
+}
+
+/** onFailure handler: a run whose task died (timeout, crash, exhausted retries) is not left queued/running. Never touches succeeded/failed runs. */
+export async function markRunAbandoned(db: Db, runId: string, now: () => Date = () => new Date()): Promise<void> {
+  await db
+    .update(runs)
+    .set({ status: "failed", error: "Audit did not complete", finishedAt: now() })
+    .where(and(eq(runs.id, runId), inArray(runs.status, ["queued", "running"])));
 }
 
 /**
@@ -79,34 +94,49 @@ function chunks<T>(rows: T[]): T[][] {
 
 export async function executeAudit(runId: string, deps: AuditDeps): Promise<void> {
   const { db } = deps;
+  const claimId = deps.claimId ?? "local";
   try {
-    await runAudit(runId, deps);
+    await runAudit(runId, deps, claimId);
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
     const secrets = [...(deps.secrets ?? []), ...(deps.pagespeedKey ? [deps.pagespeedKey] : [])];
     const message = sanitizeError(raw, secrets);
+    const retryable = isRetryableError(err);
+    const willRetry = retryable && deps.isFinalAttempt === false;
+    // Only the claimer may touch the row, and never a succeeded run.
+    const mine = and(eq(runs.id, runId), ne(runs.status, "succeeded"), eq(runs.claimedBy, claimId));
     try {
-      await db.update(runs).set({ status: "failed", error: message, finishedAt: deps.now() }).where(eq(runs.id, runId));
+      await db
+        .update(runs)
+        .set(willRetry ? { error: message } : { status: "failed", error: message, finishedAt: deps.now() })
+        .where(mine);
     } catch {
       // Could not even record the failure; still surface the original error below.
     }
-    throw new AuditRunError(message, isRetryableError(err));
+    throw new AuditRunError(message, retryable);
   }
 }
 
-async function runAudit(runId: string, deps: AuditDeps): Promise<void> {
+async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promise<void> {
   const { db } = deps;
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
   if (!run) throw new Error(`run ${runId} not found`);
-  if (run.status === "succeeded") return; // idempotent: a report already exists
   const [site] = await db.select().from(sites).where(eq(sites.id, run.siteId));
   if (!site) throw new Error(`site for run ${runId} not found`);
 
-  // Also resets a previously failed attempt (Trigger retry).
-  await db
+  // Atomic claim: a fresh run, or a retry attempt by the same Trigger run. Anything else
+  // (succeeded, failed, owned by another execution) does no work.
+  const claimed = await db
     .update(runs)
-    .set({ status: "running", startedAt: deps.now(), finishedAt: null, error: null })
-    .where(eq(runs.id, runId));
+    .set({ status: "running", claimedBy: claimId, startedAt: deps.now(), finishedAt: null, error: null })
+    .where(
+      and(
+        eq(runs.id, runId),
+        or(eq(runs.status, "queued"), and(eq(runs.status, "running"), eq(runs.claimedBy, claimId))),
+      ),
+    )
+    .returning({ id: runs.id });
+  if (claimed.length === 0) return;
 
   const free = run.mode === "free";
   const crawl = await deps.crawl(site.url, { maxPages: free ? 25 : 100 });

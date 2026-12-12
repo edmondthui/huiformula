@@ -36,6 +36,8 @@ export const runs = pgTable("runs", {
   tokenBudget: integer("token_budget").notNull(),
   tokensUsed: integer("tokens_used").notNull().default(0),
   error: text("error"),
+  /** Trigger run id that owns this run; makes claiming atomic across concurrent attempts. */
+  claimedBy: text("claimed_by"),
   startedAt: timestamp("started_at", { withTimezone: true }),
   finishedAt: timestamp("finished_at", { withTimezone: true }),
 });
