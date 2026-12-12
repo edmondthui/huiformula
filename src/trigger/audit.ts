@@ -7,6 +7,7 @@ import { crawlSite } from "@/lib/crawl/crawler";
 import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
+import { notifyFreeAuditFinished } from "@/lib/free-audit/notify";
 
 const MAX_ATTEMPTS = 3;
 
@@ -17,6 +18,8 @@ export const auditRun = task({
   // Covers timeouts / crashes / exhausted retries: never leave the run queued or running.
   onFailure: async ({ payload }: { payload: { runId: string } }) => {
     await markRunAbandoned(db, payload.runId);
+    // Final failure (abort or exhausted retries): tell the free-audit owner. Best-effort.
+    await notifyFreeAuditFinished(db, payload.runId, "failed");
   },
   run: async (payload: { runId: string }, { ctx }) => {
     const [run] = await db.select().from(runs).where(eq(runs.id, payload.runId));
@@ -51,6 +54,7 @@ export const auditRun = task({
     };
     try {
       await executeAudit(payload.runId, deps);
+      await notifyFreeAuditFinished(db, payload.runId, "succeeded"); // best-effort, never throws
     } catch (err) {
       // executeAudit recorded the sanitized error (status failed unless a retry is coming).
       if (isRetryableError(err)) throw err; // Trigger retries; the run stays running meanwhile.

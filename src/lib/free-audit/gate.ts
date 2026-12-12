@@ -1,0 +1,97 @@
+import { and, count, eq, gt } from "drizzle-orm";
+import type { Db } from "@/lib/db/client";
+import { freeAuditClaims, runs, sites } from "@/lib/db/schema";
+import { estimateAuditTokens } from "@/lib/audit/estimate";
+import { InvalidUrlError, normalizeInputUrl } from "@/lib/crawl/url";
+import { releaseSpend, reserveSpend, utcDay } from "./spend";
+
+export type FreeAuditDecision =
+  | { kind: "started"; runId: string }
+  | { kind: "queued"; runId: string }
+  | { kind: "denied"; reason: "email_unverified" | "domain_used" | "account_used" | "ip_limit" | "invalid_url" };
+
+/** Free audits crawl 25 pages and AI-review a sample of 3; 1.5x headroom over the estimate. */
+export const FREE_TOKEN_BUDGET = Math.round(estimateAuditTokens(25, 3) * 1.5);
+const IP_LIMIT = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function isUniqueViolation(err: unknown): string | null {
+  // Drizzle wraps driver errors; the Postgres error (code 23505) may be on `cause`.
+  for (let e: unknown = err, i = 0; e && typeof e === "object" && i < 4; e = (e as { cause?: unknown }).cause, i++) {
+    const pg = e as { code?: string; constraint?: string; constraint_name?: string; detail?: string; message?: string };
+    if (pg.code === "23505") return `${pg.constraint ?? pg.constraint_name ?? ""} ${pg.detail ?? ""} ${pg.message ?? ""}`;
+  }
+  return null;
+}
+
+export async function requestFreeAudit(args: {
+  db: Db;
+  user: { id: string; emailVerified: boolean };
+  rawUrl: string;
+  ip: string;
+  now: Date;
+  dailyTokenCap: number;
+  enqueue: (runId: string) => Promise<void>;
+}): Promise<FreeAuditDecision> {
+  const { db, user, rawUrl, ip, now, dailyTokenCap, enqueue } = args;
+  if (!user.emailVerified) return { kind: "denied", reason: "email_unverified" };
+
+  let target: ReturnType<typeof normalizeInputUrl>;
+  try {
+    target = normalizeInputUrl(rawUrl);
+  } catch (err) {
+    if (err instanceof InvalidUrlError) return { kind: "denied", reason: "invalid_url" };
+    throw err;
+  }
+
+  const day = utcDay(now);
+  type TxResult = { denied: "domain_used" | "account_used" | "ip_limit" } | { runId: string; reserved: boolean };
+  let result: TxResult;
+  try {
+    result = await db.transaction(async (tx): Promise<TxResult> => {
+      const [domainClaim] = await tx.select({ id: freeAuditClaims.id }).from(freeAuditClaims).where(eq(freeAuditClaims.domain, target.domain));
+      if (domainClaim) return { denied: "domain_used" };
+      const [userClaim] = await tx.select({ id: freeAuditClaims.id }).from(freeAuditClaims).where(eq(freeAuditClaims.userId, user.id));
+      if (userClaim) return { denied: "account_used" };
+      const since = new Date(now.getTime() - DAY_MS);
+      const [{ n }] = await tx
+        .select({ n: count() })
+        .from(freeAuditClaims)
+        .where(and(eq(freeAuditClaims.ip, ip), gt(freeAuditClaims.createdAt, since)));
+      if (n >= IP_LIMIT) return { denied: "ip_limit" };
+
+      const [site] = await tx
+        .insert(sites)
+        .values({ accountId: user.id, url: target.startUrl, domain: target.domain, createdAt: now })
+        .returning({ id: sites.id });
+      const [run] = await tx
+        .insert(runs)
+        .values({ siteId: site.id, type: "audit", mode: "free", status: "queued", tokenBudget: FREE_TOKEN_BUDGET })
+        .returning({ id: runs.id });
+      // The UNIQUE constraints on domain / user_id are the real guarantee under concurrency.
+      await tx.insert(freeAuditClaims).values({ userId: user.id, domain: target.domain, ip, runId: run.id, createdAt: now });
+
+      const reserved = await reserveSpend(tx as unknown as Db, day, FREE_TOKEN_BUDGET, dailyTokenCap);
+      if (reserved) await tx.update(runs).set({ spendReserved: true }).where(eq(runs.id, run.id));
+      return { runId: run.id, reserved };
+    });
+  } catch (err) {
+    const violation = isUniqueViolation(err);
+    if (violation === null) throw err;
+    return { kind: "denied", reason: violation.includes("user_id") ? "account_used" : "domain_used" };
+  }
+
+  if ("denied" in result) return { kind: "denied", reason: result.denied };
+  if (!result.reserved) return { kind: "queued", runId: result.runId };
+  try {
+    await enqueue(result.runId);
+  } catch {
+    // Could not hand off to the worker: give the budget back and leave the run for the hourly release.
+    await db.transaction(async (tx) => {
+      await tx.update(runs).set({ spendReserved: false }).where(eq(runs.id, result.runId));
+      await releaseSpend(tx as unknown as Db, day, FREE_TOKEN_BUDGET);
+    });
+    return { kind: "queued", runId: result.runId };
+  }
+  return { kind: "started", runId: result.runId };
+}

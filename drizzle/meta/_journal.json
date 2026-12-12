@@ -15,6 +15,13 @@
       "when": 1797119586961,
       "tag": "0001_mute_sauron",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797119834203,
+      "tag": "0002_auth_and_free_audit",
+      "breakpoints": true
     }
   ]
 }

@@ -12,6 +12,9 @@ export default defineConfig({
         test: {
           name: "node",
           environment: "node",
+          // PGlite boot is slow when many DB test files run in parallel.
+          testTimeout: 30_000,
+          hookTimeout: 30_000,
           include: ["src/**/*.test.ts", "tests/**/*.test.ts"],
         },
       },
