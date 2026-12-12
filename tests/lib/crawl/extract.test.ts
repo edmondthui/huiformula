@@ -159,4 +159,25 @@ describe("extractPage edge cases", () => {
     expect(p.xRobotsTag).toBe("noindex");
     expect(p.truncated).toBe(true);
   });
+
+  it("textSample keeps exactly the first 1,500 words and excludes non-content tags", () => {
+    const words = Array.from({ length: 2000 }, (_, i) => `Word${i}`).join(" ");
+    const p = extractPage(
+      {
+        url: "https://example.com/",
+        status: 200,
+        redirectChain: [],
+        contentType: null,
+        xRobotsTag: null,
+        html: `<body><nav>navleak</nav><script>scriptleak</script><p>${words}</p><footer>footerleak</footer></body>`,
+        truncated: false,
+      },
+      "https://example.com",
+    );
+    expect(p.wordCount).toBe(2000);
+    expect(p.textSample.split(" ")).toHaveLength(1500);
+    expect(p.textSample.startsWith("Word0 Word1")).toBe(true);
+    expect(p.textSample.endsWith("Word1499")).toBe(true);
+    expect(p.textSample).not.toMatch(/leak/);
+  });
 });

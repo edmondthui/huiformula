@@ -15,6 +15,24 @@ const MIXED_CONTENT_SELECTORS: [string, string][] = [
   ["audio[src]", "src"],
 ];
 
+const TEXT_SAMPLE_WORDS = 1_500;
+const isWord = (t: string) => /[\p{L}\p{N}]/u.test(t);
+
+/** First `max` words of already-collapsed text (same word definition as wordCount), original case kept. */
+function firstWords(text: string, max: number): string {
+  if (text === "") return "";
+  const kept: string[] = [];
+  let words = 0;
+  for (const token of text.split(" ")) {
+    if (isWord(token)) {
+      if (words === max) break;
+      words++;
+    }
+    kept.push(token);
+  }
+  return kept.join(" ");
+}
+
 const collapse = (s: string) => s.replace(/\s+/g, " ").trim();
 
 function collectText(node: AnyNode, out: string[]): void {
@@ -72,7 +90,7 @@ export function extractPage(input: ExtractInput, origin: string): PageSnapshot {
     .toArray()
     .forEach((el) => collectText(el, textParts));
   const bodyText = collapse(textParts.join(" "));
-  const wordCount = bodyText === "" ? 0 : bodyText.split(" ").filter((t) => /[\p{L}\p{N}]/u.test(t)).length;
+  const wordCount = bodyText === "" ? 0 : bodyText.split(" ").filter(isWord).length;
   const contentHash = createHash("sha256").update(bodyText.toLowerCase()).digest("hex");
 
   const links = dedupe(
@@ -124,6 +142,7 @@ export function extractPage(input: ExtractInput, origin: string): PageSnapshot {
     h2: headings("h2"),
     h3: headings("h3"),
     wordCount,
+    textSample: firstWords(bodyText, TEXT_SAMPLE_WORDS),
     internalLinks: links.filter((l) => isSameSite(l, origin)),
     externalLinks: links.filter((l) => !isSameSite(l, origin)),
     images,

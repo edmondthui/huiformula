@@ -20,6 +20,7 @@ function makePage(overrides: Partial<PageSnapshot> = {}): PageSnapshot {
     h2: [],
     h3: [],
     wordCount: words(500),
+    textSample: "",
     internalLinks: [],
     externalLinks: [],
     images: [],
