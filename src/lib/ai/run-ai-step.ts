@@ -90,6 +90,7 @@ export async function runAiStep<T>(args: RunAiStepArgs<T>): Promise<StepResult<T
     if (attempt > 1 && !budget.canSpend(estimateTokens)) {
       return fail(`budget exhausted on retry after schema failure: ${lastMessage}`);
     }
+    let value: T;
     try {
       const result = await generate({
         model,
@@ -98,19 +99,19 @@ export async function runAiStep<T>(args: RunAiStepArgs<T>): Promise<StepResult<T
         output: Output.object({ schema }),
       });
       spend(result.usage);
-      const parsed = schema.safeParse(result.output);
-      if (parsed.success) {
-        await record("ok", total);
-        return { status: "ok", value: parsed.data };
-      }
-      lastMessage = "output did not match schema";
+      // The SDK has already validated (and transformed) the output against the schema.
+      value = result.output as T;
     } catch (err) {
       if (!NoObjectGeneratedError.isInstance(err)) {
         return fail(err instanceof Error ? err.message : "AI call failed");
       }
       spend(err.usage);
       lastMessage = err.message;
+      continue;
     }
+    // Outside the try: a recorder failure must not be treated as a provider error.
+    await record("ok", total);
+    return { status: "ok", value };
   }
   return fail(`schema validation failed after ${MAX_ATTEMPTS} attempts: ${lastMessage}`);
 }

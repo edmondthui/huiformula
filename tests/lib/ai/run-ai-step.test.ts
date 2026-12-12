@@ -102,12 +102,31 @@ describe("runAiStep", () => {
     const generate = vi
       .fn()
       .mockRejectedValueOnce(schemaError())
-      .mockResolvedValueOnce(okResult({ wrong: 1 }));
+      .mockRejectedValueOnce(schemaError());
     const { args } = setup(generate as never);
     const result = await runAiStep(args);
     expect(result).toEqual({ status: "failed", reason: expect.any(String) });
     expect("value" in result).toBe(false);
     expect(generate).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts transform schemas without re-parsing or retrying", async () => {
+    const transformed = z.object({ title: z.string() }).transform((v) => ({ title: v.title.toUpperCase() }));
+    const generate = vi.fn().mockResolvedValue(okResult({ title: "HI" }));
+    const { args } = setup(generate as never);
+    const result = await runAiStep({ ...args, schema: transformed as never });
+    expect(result).toEqual({ status: "ok", value: { title: "HI" } });
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects when the recorder throws, recording once and keeping the budget charged", async () => {
+    const generate = vi.fn().mockResolvedValue(okResult({ title: "Hi" }));
+    const { args, budget } = setup(generate as never);
+    const record = vi.fn().mockRejectedValue(new Error("db down"));
+    await expect(runAiStep({ ...args, recorder: { record } })).rejects.toThrow("db down");
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(budget.remaining).toBe(10_000 - 15);
   });
 
   it("counts tokens from failed attempts", async () => {
