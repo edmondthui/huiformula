@@ -92,9 +92,18 @@ export function selectSamplePages(crawl: CrawlResult, n: number): PageSnapshot[]
   return (home ? [home, ...rest] : rest).slice(0, n);
 }
 
-function meanScore(res: StepResult<{ pages: { score: number }[] }>): number | null {
-  if (res.status !== "ok" || res.value.pages.length === 0) return null;
-  const pages = res.value.pages;
+/** Mean over model entries that match a sampled URL (first entry per URL wins); null if none match. */
+function meanScore(res: StepResult<{ pages: { url: string; score: number }[] }>, sample: PageSnapshot[]): number | null {
+  if (res.status !== "ok") return null;
+  const allowed = new Set(sample.map((p) => norm(p.url)));
+  const seen = new Set<string>();
+  const pages = res.value.pages.filter((p) => {
+    const key = norm(p.url);
+    if (!allowed.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (pages.length === 0) return null;
   return Math.round(pages.reduce((s, p) => s + p.score, 0) / pages.length);
 }
 
@@ -118,7 +127,22 @@ export async function runAuditAiSteps(args: {
   const common = { runId, budget, model, recorder, ...(generate ? { generate } : {}) };
 
   // Sequential: TokenBudget is not concurrency-safe.
-  const biz = await runAiStep({
+  // With no 2xx pages there is nothing to evaluate: never call the model for the
+  // sample-based steps (their token estimate would be 0 and bypass the budget).
+  const noPages = async (name: string): Promise<StepResult<never>> => {
+    await recorder.record({
+      runId,
+      name,
+      status: "failed",
+      inputTokens: 0,
+      outputTokens: 0,
+      error: "no pages to evaluate",
+    });
+    return { status: "failed", reason: "no pages to evaluate" };
+  };
+  const empty = sample.length === 0;
+
+  const biz = empty ? await noPages("business_type") : await runAiStep({
     ...common,
     name: "business_type",
     schema: BusinessTypeSchema,
@@ -128,7 +152,7 @@ export async function runAuditAiSteps(args: {
   });
   const businessType = biz.status === "ok" ? biz.value : null;
 
-  const cq = await runAiStep({
+  const cq = empty ? await noPages("content_quality") : await runAiStep({
     ...common,
     name: "content_quality",
     schema: ContentQualitySchema,
@@ -137,7 +161,7 @@ export async function runAuditAiSteps(args: {
     estimateTokens: 2_500 * sample.length,
   });
 
-  const ar = await runAiStep({
+  const ar = empty ? await noPages("ai_readiness") : await runAiStep({
     ...common,
     name: "ai_readiness",
     schema: AiReadinessSchema,
@@ -163,6 +187,6 @@ export async function runAuditAiSteps(args: {
       .filter((item) => item.findingCodes.length > 0);
   }
 
-  return { businessType, contentQuality: meanScore(cq), aiReadiness: meanScore(ar), actionPlan };
+  return { businessType, contentQuality: meanScore(cq, sample), aiReadiness: meanScore(ar, sample), actionPlan };
 }
 
