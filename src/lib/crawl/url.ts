@@ -51,7 +51,7 @@ export function normalizeInputUrl(input: string): {
     throw new InvalidUrlError("Local addresses are not allowed");
   }
 
-  const domain = getDomain(host);
+  const domain = getDomain(host, { allowPrivateDomains: true });
   if (!domain) throw new InvalidUrlError("URL must have a public domain name");
 
   url.hostname = host;

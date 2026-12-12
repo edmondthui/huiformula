@@ -22,6 +22,13 @@ describe("normalizeInputUrl", () => {
     expect(normalizeInputUrl("blog.example.co.uk").domain).toBe("example.co.uk");
   });
 
+  it("treats private suffixes (github.io) as separate sites", () => {
+    expect(normalizeInputUrl("a.github.io").domain).toBe("a.github.io");
+    expect(normalizeInputUrl("b.github.io").domain).toBe("b.github.io");
+    expect(normalizeInputUrl("www.a.github.io").domain).toBe("a.github.io");
+    expect(normalizeInputUrl("x.vercel.app").domain).toBe("x.vercel.app");
+  });
+
   it("adds https, lowercases host, keeps path and query, drops hash", () => {
     expect(normalizeInputUrl("Example.COM/Blog?x=1#top")).toEqual({
       startUrl: "https://example.com/Blog?x=1",
