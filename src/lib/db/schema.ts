@@ -5,20 +5,57 @@ import {
   integer,
   jsonb,
   pgTable,
+  real,
   text,
   timestamp,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
+import type { PageSnapshot } from "@/lib/crawl/types";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
-export type RunType = "audit";
+export type RunType = "audit" | "daily";
 export type RunMode = "free" | "paid";
 export type RunStatus = "queued" | "running" | "succeeded" | "failed";
 export type RunStepStatus = "ok" | "failed" | "skipped_budget";
+
+export type ChangeKind =
+  | "new_page"
+  | "removed_page"
+  | "status_changed"
+  | "title_changed"
+  | "meta_changed"
+  | "canonical_changed"
+  | "noindex_added"
+  | "noindex_removed"
+  | "h1_changed"
+  | "word_count_drop"
+  | "jsonld_broken"
+  | "content_changed";
+
+/** Resources a daily run consumed; null on audit runs. */
+export interface RunUsage {
+  fetches: number;
+  notModified: number;
+  bytes: number;
+  gscCalls: number;
+  psiCalls: number;
+  emails: number;
+  durationMs: number;
+}
+
+/** One Search Console query/page row. */
+export interface GscRow {
+  query: string;
+  page: string;
+  clicks: number;
+  impressions: number;
+  ctr: number;
+  position: number;
+}
 
 export const sites = pgTable("sites", {
   id: id(),
@@ -26,9 +63,18 @@ export const sites = pgTable("sites", {
   url: text("url").notNull(),
   domain: text("domain").notNull(),
   createdAt: createdAt(),
+  dailyEnabled: boolean("daily_enabled").notNull().default(false),
+  /** IANA timezone the daily run is scheduled in. */
+  timezone: text("timezone").notNull().default("UTC"),
+  /** Local hour (0-23) the daily run starts. */
+  dailyHour: integer("daily_hour").notNull().default(5),
+  lastDailySuccessAt: timestamp("last_daily_success_at", { withTimezone: true }),
+  dailyFailureNotifiedAt: timestamp("daily_failure_notified_at", { withTimezone: true }),
 });
 
-export const runs = pgTable("runs", {
+export const runs = pgTable(
+  "runs",
+  {
   id: id(),
   siteId: uuid("site_id")
     .notNull()
@@ -58,7 +104,19 @@ export const runs = pgTable("runs", {
   finishedAt: timestamp("finished_at", { withTimezone: true }),
   /** Set once when the owner was emailed that a free audit finished (exactly-once notify). */
   notifiedAt: timestamp("notified_at", { withTimezone: true }),
-});
+  /** Site-local calendar day (YYYY-MM-DD) a daily run covers; null for audits. */
+  localDate: date("local_date", { mode: "string" }),
+  /** True when a daily run re-crawled everything instead of using conditional requests. */
+  full: boolean("full").notNull().default(false),
+  usage: jsonb("usage").$type<RunUsage | null>(),
+  },
+  // One daily run per site per local day; the partial index makes the schedule idempotent.
+  (t) => [
+    uniqueIndex("runs_daily_site_date_uq")
+      .on(t.siteId, t.localDate)
+      .where(sql`${t.type} = 'daily'`),
+  ],
+);
 
 export const runSteps = pgTable("run_steps", {
   id: id(),
@@ -236,3 +294,105 @@ export const accountRelations = relations(account, ({ one }) => ({
     references: [user.id],
   }),
 }));
+
+export const pageState = pgTable(
+  "page_state",
+  {
+    id: id(),
+    siteId: uuid("site_id")
+      .notNull()
+      .references(() => sites.id),
+    url: text("url").notNull(),
+    snapshot: jsonb("snapshot").$type<PageSnapshot>().notNull(),
+    etag: text("etag"),
+    lastModified: text("last_modified"),
+    contentHash: text("content_hash"),
+    lastStatus: integer("last_status"),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("page_state_site_url_uq").on(t.siteId, t.url)],
+);
+
+export const pageChanges = pgTable(
+  "page_changes",
+  {
+    id: id(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => runs.id),
+    siteId: uuid("site_id")
+      .notNull()
+      .references(() => sites.id),
+    url: text("url").notNull(),
+    kind: text("kind").$type<ChangeKind>().notNull(),
+    before: jsonb("before"),
+    after: jsonb("after"),
+    regression: boolean("regression").notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [index("page_changes_site_created_idx").on(t.siteId, t.createdAt)],
+);
+
+export const dailyReadouts = pgTable("daily_readouts", {
+  id: id(),
+  runId: uuid("run_id")
+    .notNull()
+    .unique()
+    .references(() => runs.id),
+  siteId: uuid("site_id")
+    .notNull()
+    .references(() => sites.id),
+  // Untyped here; the DailyReadout shape is owned by the readout builder.
+  data: jsonb("data").notNull(),
+  createdAt: createdAt(),
+});
+
+export const gscConnections = pgTable("gsc_connections", {
+  id: id(),
+  siteId: uuid("site_id")
+    .notNull()
+    .unique()
+    .references(() => sites.id),
+  accountId: text("account_id").notNull(),
+  googleEmail: text("google_email").notNull(),
+  property: text("property"),
+  /** Refresh token encrypted with encryptSecret; never returned to the client. */
+  refreshTokenEnc: text("refresh_token_enc").notNull(),
+  status: text("status").$type<"active" | "revoked" | "error">().notNull().default("active"),
+  lastError: text("last_error"),
+  connectedAt: timestamp("connected_at", { withTimezone: true }).notNull().defaultNow(),
+  revokedNotifiedAt: timestamp("revoked_notified_at", { withTimezone: true }),
+});
+
+export const gscDailyTotals = pgTable(
+  "gsc_daily_totals",
+  {
+    id: id(),
+    siteId: uuid("site_id")
+      .notNull()
+      .references(() => sites.id),
+    date: date("date", { mode: "string" }).notNull(),
+    clicks: integer("clicks").notNull(),
+    impressions: integer("impressions").notNull(),
+    ctr: real("ctr").notNull(),
+    position: real("position").notNull(),
+  },
+  (t) => [uniqueIndex("gsc_daily_totals_site_date_uq").on(t.siteId, t.date)],
+);
+
+export const gscWindows = pgTable(
+  "gsc_windows",
+  {
+    id: id(),
+    siteId: uuid("site_id")
+      .notNull()
+      .references(() => sites.id),
+    window: text("window").$type<"current" | "previous">().notNull(),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }).notNull(),
+    rows: jsonb("rows").$type<GscRow[]>().notNull(),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("gsc_windows_site_window_uq").on(t.siteId, t.window)],
+);

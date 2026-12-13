@@ -64,6 +64,13 @@
       "when": 1797139282567,
       "tag": "0008_run_reaper_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797184017844,
+      "tag": "0009_daily_loop",
+      "breakpoints": true
     }
   ]
 }
