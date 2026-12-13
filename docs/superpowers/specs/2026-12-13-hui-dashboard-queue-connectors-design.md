@@ -1,6 +1,6 @@
 # HUI — Dashboard, review queue, articles, WordPress + Shopify connectors — Design
 
-Status: approved approach (Edmond, 2026-12-13). Extends `2026-12-11-mvp-design.md` (the MVP spec); where this document is silent, the MVP spec governs.
+Status: approved approach (Edmond, 2026-12-13). **Shopify is on hold** (Edmond, 2026-12-13): this round builds the dashboard, review queue, articles and the WordPress + manual connectors; the Shopify sections below are kept as the design for a later round, not built now. Extends `2026-12-11-mvp-design.md` (the MVP spec); where this document is silent, the MVP spec governs.
 
 ## Intent and why
 
@@ -17,11 +17,12 @@ Edmond wants the product HUI is meant to be: a signed-in dashboard from which an
 5. **One review queue** of change items (MVP spec §8): fixes and new articles, current vs proposed, approve / edit-then-approve / reject / bulk approve, per-site per-type auto switches (all off by default), apply, stale check, rollback.
 6. **Fixes to existing content:** SEO title, meta description, image alt text, broken internal link fix, canonical, and a rewritten section of an existing article/page/product description (`content_edit`).
 7. **Article engine** (MVP spec §9): topics → brief → draft → self-review → SEO pass → queue → publish.
-8. **Connectors** behind one interface: **WordPress** (Application Password + REST + HUI companion plugin, MVP spec §4), **Shopify** (a HUI Shopify app installed via OAuth), and **manual** for every other site ("copy this", verified by the next daily check).
+8. **Connectors** behind one interface (this round: WordPress and manual; Shopify on hold): **WordPress** (Application Password + REST + HUI companion plugin, MVP spec §4), **Shopify** (a HUI Shopify app installed via OAuth), and **manual** for every other site ("copy this", verified by the next daily check).
 
 ## Non-goals
 
 - Stripe billing and the subscription gate. Until it ships, every paid feature is gated by a **beta allow-list** (`HUI_BETA_EMAILS`, same pattern as `HUI_GSC_BETA_EMAILS`); the entitlement seam from Plan 3 (`isSiteEntitled`) stays the single gate so billing slots in later.
+- **Shopify — on hold.** The connector interface and `connections` table are designed so Shopify can be added later without rework; until then Shopify sites (including Snack Plushies) use manual mode.
 - Wix / Webflow / Squarespace connectors (they get manual mode).
 - Paid keyword or rank data (DataForSEO etc.). Rankings come only from Search Console.
 - Featured images, teams, agency workspaces, white-label (unchanged from MVP spec).
@@ -94,7 +95,7 @@ Common interface (builder names it): `describe()` (platform, capabilities by cha
 
 **WordPress** (MVP spec §4, unchanged): site URL + Application Password; WP REST API for posts, pages, media (alt text), categories; the HUI companion plugin (open source, distributed as a zip and later on wordpress.org) for SEO title, meta description, canonical, noindex through Yoast / Rank Math / AIOSEO or its own fallback. Without the plugin, meta-type items are manual. Connect verifies credentials, capability, plugin presence, and does a test read.
 
-**Shopify:** a HUI app in the Shopify Dev Dashboard, OAuth install from the site's Settings tab (shop domain entered or detected from the crawl). Minimum scopes for: products, collections, pages, blogs/articles (read + write), and files/media alt text. Edits: product and collection SEO title / meta description and description sections; page and blog-article SEO fields and body sections; image alt text; publish blog articles (draft = unpublished, published). Tokens encrypted; handle `app/uninstalled` (mark disconnected), the mandatory GDPR webhooks, and API rate limits (cost-based throttling). Distribution: custom distribution install link for Snack Plushies only. The App Store app (embedded UI, Shopify-initiated install, Shopify Billing, listing and review) is a later, separate step that Edmond approves. Exact API objects and scopes are the builder's to confirm against current Shopify docs.
+**Shopify (on hold — later round):** a HUI app in the Shopify Dev Dashboard, OAuth install from the site's Settings tab (shop domain entered or detected from the crawl). Minimum scopes for: products, collections, pages, blogs/articles (read + write), and files/media alt text. Edits: product and collection SEO title / meta description and description sections; page and blog-article SEO fields and body sections; image alt text; publish blog articles (draft = unpublished, published). Tokens encrypted; handle `app/uninstalled` (mark disconnected), the mandatory GDPR webhooks, and API rate limits (cost-based throttling). Distribution: custom distribution install link for Snack Plushies only. The App Store app (embedded UI, Shopify-initiated install, Shopify Billing, listing and review) is a later, separate step that Edmond approves. Exact API objects and scopes are the builder's to confirm against current Shopify docs.
 
 **URL → object mapping:** both connectors map crawled URLs to platform objects (WordPress by permalink/REST lookup; Shopify by handle per resource type) so findings on a URL become items on the right object; unmapped URLs fall back to manual.
 
@@ -115,18 +116,18 @@ The Plan 3 daily loop keeps running on HUI's infra with no AI. New: it (a) creat
 1. **Dashboard:** sites list, site workspace tabs, Rankings, Daily-loop controls and history, empty Review queue and Articles tabs, Settings for loop + Search Console. No AI, no connectors.
 2. **BYOK + review queue + WordPress connector** (incl. companion plugin) + manual connector + deterministic items + AI proposals.
 3. **Article engine** (topics, pipeline, publish via WordPress/manual).
-4. **Shopify connector** (single-store app, OAuth, webhooks, edits, article publish), dogfooded on Snack Plushies.
+4. *(On hold)* **Shopify connector** (single-store app, OAuth, webhooks, edits, article publish), dogfooded on Snack Plushies — a later round.
 
 Before phase 1 ships, the existing site rows for huiformula.com and Snack Plushies are checked and moved under Edmond's account if needed (operator script, logged).
 
-Complex connector work (WordPress plugin, Shopify app) is implemented by the most capable model (Fable) subagents.
+Complex connector work (the WordPress connector and companion plugin; Shopify later) is implemented by the most capable model (Fable) subagents.
 
 ### 10. Success criteria
 
-- Edmond signs in, lands on the dashboard, sees huiformula.com and Snack Plushies, their ranking terms, and controls their daily checks without the script.
-- On coffeeinformer.com (WordPress, with Yoast first; Rank Math and AIOSEO checked on a staging copy or local WordPress) and Snack Plushies (Shopify), at least one fix of each supported type is proposed, approved, applied, verified live and rolled back. On huiformula.com the same is done in manual mode.
+- Edmond signs in, lands on the dashboard, sees huiformula.com, coffeeinformer.com and Snack Plushies, their ranking terms, and controls their daily checks without the script.
+- On coffeeinformer.com (WordPress, with Yoast first; Rank Math and AIOSEO checked on a staging copy or local WordPress) at least one fix of each supported type is proposed, approved, applied, verified live and rolled back. On huiformula.com (and Snack Plushies, while Shopify is on hold) the same is done in manual mode.
 - coffeeinformer.com is a live site: connector testing uses one dedicated test post/page first, every change is rolled back after verification, and auto switches stay off during testing.
-- One article is drafted on Edmond's key, approved, and published to WordPress and Shopify **as a draft**.
+- One article is drafted on Edmond's key, approved, and published to WordPress **as a draft**, and delivered as copyable HTML for a manual site.
 - No item is ever applied with auto off and no approval; stale edits are never overwritten (tested).
 - Per-site loop cost stays near target; AI spend never exceeds the configured budget (tested).
 
