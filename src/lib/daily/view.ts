@@ -41,7 +41,8 @@ export async function buildSiteView(db: Db, siteId: string, accountId: string, n
   const readouts = rows.map((r) => ({ localDate: r.localDate ?? (r.data as DailyReadout).localDate, data: r.data as DailyReadout }));
 
   const last = site.lastDailySuccessAt;
-  const stale = last === null ? site.dailyEnabled : now.getTime() - last.getTime() > MISSED_AFTER_MS;
+  // R19: a site with daily checks off has nothing to miss.
+  const stale = site.dailyEnabled && (last === null || now.getTime() - last.getTime() > MISSED_AFTER_MS);
   let missedRun: SiteView["missedRun"] = null;
   if (stale) {
     const [failed] = await db

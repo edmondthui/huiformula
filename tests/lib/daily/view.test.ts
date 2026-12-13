@@ -48,6 +48,11 @@ describe("buildSiteView", () => {
     expect((await view(off.id))?.missedRun).toBeNull();
   });
 
+  it("daily off with an old success: no missed-run warning (R19)", async () => {
+    const s = await addSite({ dailyEnabled: false, lastDailySuccessAt: hoursAgo(72) });
+    expect((await view(s.id))?.missedRun).toBeNull();
+  });
+
   it("trend is oldest first, keeps null scores as null, and latestReadout is the newest", async () => {
     const s = await addSite({ lastDailySuccessAt: hoursAgo(1) });
     await addDaily(s.id, "2026-12-11", 70);
