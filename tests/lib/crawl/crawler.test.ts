@@ -308,7 +308,8 @@ describe("crawlSite", () => {
     };
     await crawlSite("https://example.com/", { maxPages: 2, concurrency: 5, delayMs: 20, fetchImpl });
     const sorted = [...times].sort((a, b) => a - b);
-    for (let i = 1; i < sorted.length; i++) expect(sorted[i]! - sorted[i - 1]!).toBeGreaterThanOrEqual(15);
+    // Each request waits for the previous one's actual start + 20ms (1ms tolerance for clock rounding).
+    for (let i = 1; i < sorted.length; i++) expect(sorted[i]! - sorted[i - 1]!).toBeGreaterThanOrEqual(19);
     expect(sorted.length).toBeGreaterThanOrEqual(5);
   });
 

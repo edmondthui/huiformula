@@ -10,9 +10,18 @@ describe("parseSitemapXml", () => {
   });
 
   it("is linear on hostile unclosed <loc> input", () => {
-    const start = performance.now();
-    const r = parseSitemapXml("<loc>".repeat(200_000));
-    expect(performance.now() - start).toBeLessThan(200);
-    expect(r.locs).toEqual([]);
+    const time = (n: number) => {
+      const start = performance.now();
+      const r = parseSitemapXml("<loc>".repeat(n));
+      expect(r.locs).toEqual([]);
+      return performance.now() - start;
+    };
+    time(1_000); // warm up
+    const small = time(50_000);
+    const large = time(200_000);
+    // Quadratic parsing of 200k tags would take minutes; linear takes milliseconds. Generous
+    // bounds so a loaded CI machine cannot flake: 4x input may cost at most ~12x the time.
+    expect(large).toBeLessThan(2_000);
+    expect(large).toBeLessThan(small * 12 + 100);
   });
 });

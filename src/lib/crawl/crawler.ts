@@ -111,15 +111,22 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
   const userAgent = opts.userAgent ?? DEFAULT_UA;
   const fetchImpl = opts.fetchImpl ?? safeFetch;
 
-  // Per-host politeness: reserve the next slot synchronously, then sleep until it.
-  const nextSlot = new Map<string, number>();
+  // Per-host politeness: requests to one host form a chain. Each waits until the previous
+  // request's ACTUAL start + delayMs (a late timer cannot squeeze two requests together),
+  // then records its own start for the next one.
+  const lastStart = new Map<string, Promise<number>>();
   async function throttle(url: string): Promise<void> {
     if (delayMs <= 0) return;
     const host = new URL(url).host.toLowerCase();
-    const now = Date.now();
-    const slot = Math.max(now, nextSlot.get(host) ?? 0);
-    nextSlot.set(host, slot + delayMs);
-    if (slot > now) await sleep(slot - now);
+    const previous = lastStart.get(host);
+    let started!: (at: number) => void;
+    lastStart.set(host, new Promise<number>((resolve) => (started = resolve)));
+    if (previous !== undefined) {
+      const earliest = (await previous) + delayMs;
+      // Timers may fire a little early: loop until the wall clock really reached the slot.
+      for (let wait = earliest - Date.now(); wait > 0; wait = earliest - Date.now()) await sleep(wait);
+    }
+    started(Date.now());
   }
 
   async function request(url: string): Promise<Response> {
