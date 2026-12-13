@@ -1,10 +1,15 @@
+import dns, { type LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
+import { Agent, fetch as undiciFetch } from "undici";
 
 export type FetchLike = (
   url: string,
   init?: { redirect?: "manual"; signal?: AbortSignal; headers?: Record<string, string> },
 ) => Promise<Response>;
+
+/** What createSafeFetch passes to its fetch implementation: FetchLike's init plus the pinned dispatcher. */
+type SafeFetchInit = NonNullable<Parameters<FetchLike>[1]> & { redirect: "manual"; dispatcher: Agent };
 
 export class BlockedRequestError extends Error {
   constructor(message = "blocked: private address") {
@@ -96,6 +101,8 @@ export function isPrivateAddress(ip: string): boolean {
     if ((g[0]! & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
     if ((g[0]! & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
     if ((g[0]! & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+    if (g[0] === 0x2001 && g[1] === 0x0000) return true; // 2001::/32 Teredo (tunnels to arbitrary v4)
     return false;
   }
   return true;
@@ -104,14 +111,48 @@ export function isPrivateAddress(ip: string): boolean {
 const defaultResolver: Resolver = async (hostname) =>
   (await lookup(hostname, { all: true })).map((r) => r.address);
 
+type DnsLookupAll = (
+  hostname: string,
+  options: { all: true; family?: number },
+  callback: (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void,
+) => void;
+
+/**
+ * A net/tls `lookup` that resolves the host itself and refuses the connection if ANY returned
+ * address is private/reserved. Used by the socket at connect time, so a DNS answer that changes
+ * between our pre-check and the connect (DNS rebinding) still cannot reach a private address.
+ */
+export function createSafeLookup(resolveAll: DnsLookupAll = dns.lookup as unknown as DnsLookupAll): LookupFunction {
+  return (hostname, options, callback) => {
+    const family = typeof options.family === "number" ? options.family : undefined;
+    resolveAll(hostname, { all: true, ...(family ? { family } : {}) }, (err, addresses) => {
+      if (err) return callback(err, "", 4);
+      if (addresses.length === 0 || addresses.some((a) => isPrivateAddress(a.address))) {
+        return callback(new BlockedRequestError(), "", 4);
+      }
+      if (options.all) return (callback as unknown as (e: null, a: LookupAddress[]) => void)(null, addresses);
+      callback(null, addresses[0]!.address, addresses[0]!.family);
+    });
+  };
+}
+
+/** The undici dispatcher every safe fetch uses: connections are pinned to checked addresses. */
+export const safeDispatcher = new Agent({ connect: { lookup: createSafeLookup() } });
+
+const defaultFetch = (url: string, init: SafeFetchInit): Promise<Response> =>
+  undiciFetch(url, init) as unknown as Promise<Response>;
+
 /**
  * Builds a fetch that refuses non-http(s) URLs, ports other than 80/443, and any host that
- * resolves (to ANY address) into private/reserved space. It never follows redirects itself:
- * the caller handles Location so every hop passes through this check.
+ * resolves (to ANY address) into private/reserved space: checked once up front and again at
+ * connect time through safeDispatcher (DNS rebinding). It never follows redirects itself:
+ * the caller handles Location so every hop passes through both checks.
  */
-export function createSafeFetch(deps: { resolve?: Resolver; fetchImpl?: typeof fetch } = {}): FetchLike {
+export function createSafeFetch(
+  deps: { resolve?: Resolver; fetchImpl?: (url: string, init: SafeFetchInit) => Promise<Response> } = {},
+): FetchLike {
   const resolve = deps.resolve ?? defaultResolver;
-  const doFetch = deps.fetchImpl ?? fetch;
+  const doFetch = deps.fetchImpl ?? defaultFetch;
   return async (rawUrl, init) => {
     let url: URL;
     try {
@@ -139,7 +180,7 @@ export function createSafeFetch(deps: { resolve?: Resolver; fetchImpl?: typeof f
     }
     if (addresses.length === 0 || addresses.some(isPrivateAddress)) throw new BlockedRequestError();
 
-    return doFetch(url.toString(), { ...init, redirect: "manual" });
+    return doFetch(url.toString(), { ...init, redirect: "manual", dispatcher: safeDispatcher });
   };
 }
 
