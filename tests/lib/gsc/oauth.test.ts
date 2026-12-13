@@ -16,6 +16,7 @@ import { GET as callback } from "@/app/api/gsc/callback/route";
 import { POST as disconnect } from "@/app/api/gsc/disconnect/route";
 
 const REFRESH = "1//refresh-token-secret";
+const SCOPES = "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/webmasters.readonly";
 const ACCESS = "ya29.access-token-secret";
 
 function idToken(payload: object): string {
@@ -155,7 +156,7 @@ describe("routes", () => {
     callback(new Request(`https://hui.test/api/gsc/callback?code=abc&state=${nonce}`, { headers: { cookie } }));
 
   it("callback stores an encrypted token and never exposes it", async () => {
-    mockGoogle({ access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) });
+    mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) });
     const { cookie, nonce } = await startFlow();
     const res = await cb(cookie, nonce);
     const location = res.headers.get("location")!;
@@ -172,8 +173,15 @@ describe("routes", () => {
     expect(decryptSecret(row!.refreshTokenEnc)).toBe(REFRESH);
   });
 
+  it("callback stores nothing when webmasters.readonly was not granted", async () => {
+    mockGoogle({ scope: "openid email", access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) });
+    const { cookie, nonce } = await startFlow();
+    expect((await cb(cookie, nonce)).headers.get("location")).toBe(`https://hui.test/sites/${siteId}?gsc=scope_denied`);
+    expect(await state.db.select().from(gscConnections)).toHaveLength(0);
+  });
+
   it("callback redirects ?gsc=no_property with a null property when none matches", async () => {
-    mockGoogle({ access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) }, { siteEntry: [] });
+    mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) }, { siteEntry: [] });
     const { cookie, nonce } = await startFlow();
     expect((await cb(cookie, nonce)).headers.get("location")).toBe(`https://hui.test/sites/${siteId}?gsc=no_property`);
     const [row] = await state.db.select().from(gscConnections);
@@ -181,17 +189,17 @@ describe("routes", () => {
   });
 
   it("callback stores nothing without a refresh token or verified email", async () => {
-    mockGoogle({ access_token: ACCESS, id_token: idToken({ email: "g@example.com", email_verified: true }) });
+    mockGoogle({ scope: SCOPES, access_token: ACCESS, id_token: idToken({ email: "g@example.com", email_verified: true }) });
     let flow = await startFlow();
     expect((await cb(flow.cookie, flow.nonce)).headers.get("location")).toBe(`https://hui.test/sites/${siteId}?gsc=error`);
-    mockGoogle({ access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: false }) });
+    mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: false }) });
     flow = await startFlow();
     expect((await cb(flow.cookie, flow.nonce)).headers.get("location")).toContain("gsc=error");
     expect(await state.db.select().from(gscConnections)).toHaveLength(0);
   });
 
   it("callback rejects a missing cookie, wrong nonce, and another account's state", async () => {
-    mockGoogle({ access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) });
+    mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) });
     const { cookie, nonce } = await startFlow();
     expect((await cb("", nonce)).status).toBe(400);
     expect((await cb(cookie, "wrong")).status).toBe(400);
@@ -201,7 +209,7 @@ describe("routes", () => {
   });
 
   it("reconnect replaces the old row and resets status", async () => {
-    mockGoogle({ access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) });
+    mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) });
     await state.db.insert(gscConnections).values({ siteId, accountId: "owner", googleEmail: "old@x.com", refreshTokenEnc: "old", status: "revoked", lastError: "boom" });
     const { cookie, nonce } = await startFlow();
     await cb(cookie, nonce);
@@ -210,18 +218,48 @@ describe("routes", () => {
     expect(rows[0]).toMatchObject({ googleEmail: "g@example.com", status: "active", lastError: null });
   });
 
-  it("disconnect revokes best-effort and deletes; non-owners get 404", async () => {
-    const fetchMock = mockGoogle({});
-    const { encryptSecret } = await import("@/lib/crypto/secrets");
-    await state.db.insert(gscConnections).values({ siteId, accountId: "owner", googleEmail: "g@x.com", refreshTokenEnc: encryptSecret(REFRESH) });
+  describe("disconnect revoke policy (R12)", () => {
     const post = () => disconnect(new Request("https://hui.test/api/gsc/disconnect", { method: "POST", body: JSON.stringify({ siteId }) }));
-    state.user = { id: "intruder", email: "x@x.com", emailVerified: true };
-    expect((await post()).status).toBe(404);
-    expect(await state.db.select().from(gscConnections)).toHaveLength(1);
-    state.user = { id: "owner", email: "owner@example.com", emailVerified: true };
-    const res = await post();
-    expect(await res.json()).toEqual({ ok: true });
-    expect(await state.db.select().from(gscConnections)).toHaveLength(0);
-    expect(String(fetchMock.mock.calls[0]![0])).toContain("/revoke");
+    async function seedConn(email = "g@x.com") {
+      const { encryptSecret } = await import("@/lib/crypto/secrets");
+      await state.db.insert(gscConnections).values({ siteId, accountId: "owner", googleEmail: email, refreshTokenEnc: encryptSecret(REFRESH) });
+    }
+    const revokes = (m: ReturnType<typeof mockGoogle>) => m.mock.calls.filter((c) => String(c[0]).includes("/revoke"));
+
+    it("non-owners get 404 and the row stays", async () => {
+      mockGoogle({});
+      await seedConn();
+      state.user = { id: "intruder", email: "x@x.com", emailVerified: true };
+      expect((await post()).status).toBe(404);
+      expect(await state.db.select().from(gscConnections)).toHaveLength(1);
+    });
+
+    it("dedicated client + unique email revokes and deletes", async () => {
+      const m = mockGoogle({});
+      await seedConn();
+      expect(await (await post()).json()).toEqual({ ok: true });
+      expect(revokes(m)).toHaveLength(1);
+      expect(await state.db.select().from(gscConnections)).toHaveLength(0);
+    });
+
+    it("shared Google account: deletes without revoking", async () => {
+      const m = mockGoogle({});
+      await seedConn();
+      const [other] = await state.db.insert(sites).values({ accountId: "owner", url: "https://b.com", domain: "b.com" }).returning();
+      await state.db.insert(gscConnections).values({ siteId: other!.id, accountId: "owner", googleEmail: "g@x.com", refreshTokenEnc: "x" });
+      await post();
+      expect(revokes(m)).toHaveLength(0);
+      expect(await state.db.select().from(gscConnections)).toHaveLength(1);
+    });
+
+    it("fallback (shared sign-in) client: deletes without revoking", async () => {
+      vi.stubEnv("GSC_GOOGLE_CLIENT_ID", "");
+      vi.stubEnv("GOOGLE_CLIENT_ID", "signin");
+      const m = mockGoogle({});
+      await seedConn();
+      await post();
+      expect(revokes(m)).toHaveLength(0);
+      expect(await state.db.select().from(gscConnections)).toHaveLength(0);
+    });
   });
 });

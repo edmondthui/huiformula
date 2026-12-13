@@ -8,6 +8,7 @@ import { gscConnections, sites } from "@/lib/db/schema";
 import {
   emailFromIdToken,
   GOOGLE_TOKEN_URL,
+  GSC_READ_SCOPE,
   GSC_SITES_URL,
   GSC_STATE_COOKIE,
   gscClient,
@@ -18,7 +19,7 @@ import {
   verifyState,
 } from "@/lib/gsc/oauth";
 
-type TokenResponse = { access_token?: string; refresh_token?: string; id_token?: string };
+type TokenResponse = { scope?: string; access_token?: string; refresh_token?: string; id_token?: string };
 
 function cookieValue(req: Request, name: string): string | undefined {
   for (const part of (req.headers.get("cookie") ?? "").split(";")) {
@@ -77,6 +78,9 @@ export async function GET(req: Request): Promise<Response> {
     console.warn("gsc token exchange failed:", sanitizeError(err instanceof Error ? err.message : "unknown", [code, client.clientSecret]));
     return done("error");
   }
+
+  // Granular consent lets the user untick Search Console access; such a token is useless to us.
+  if (!(tokens.scope ?? "").split(/\s+/).includes(GSC_READ_SCOPE)) return done("scope_denied");
 
   const googleEmail = emailFromIdToken(tokens.id_token);
   if (!tokens.refresh_token || !tokens.access_token || !googleEmail) return done("error");

@@ -3,7 +3,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 export const GSC_STATE_COOKIE = "gsc_state";
 export const GSC_STATE_TTL_SECONDS = 600;
 /** openid/email identify the connected Google account (R11); webmasters.readonly is the only Search Console scope. */
-export const GSC_SCOPE = "openid email https://www.googleapis.com/auth/webmasters.readonly";
+export const GSC_READ_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
+export const GSC_SCOPE = `openid email ${GSC_READ_SCOPE}`;
 export const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
