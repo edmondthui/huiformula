@@ -2,6 +2,9 @@ import { sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { gscDailyTotals, gscWindows, type GscRow } from "@/lib/db/schema";
 
+/** Search Console row limit requested per window; a window with this many rows is truncated. */
+export const GSC_ROW_LIMIT = 1000;
+
 /** fetch-shaped seam. Google's endpoints are fixed, so the SSRF-safe fetch is not needed. */
 export type GscFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -130,8 +133,8 @@ export async function fetchGscData(args: {
     previous: { start: addDays(today, -58), end: addDays(today, -31) },
   };
   const totalsRows = await run({ startDate: start, endDate: addDays(today, -1), dimensions: ["date"] });
-  const current = await run({ startDate: windows.current.start, endDate: windows.current.end, dimensions: ["query", "page"], rowLimit: 1000 });
-  const previous = await run({ startDate: windows.previous.start, endDate: windows.previous.end, dimensions: ["query", "page"], rowLimit: 1000 });
+  const current = await run({ startDate: windows.current.start, endDate: windows.current.end, dimensions: ["query", "page"], rowLimit: GSC_ROW_LIMIT });
+  const previous = await run({ startDate: windows.previous.start, endDate: windows.previous.end, dimensions: ["query", "page"], rowLimit: GSC_ROW_LIMIT });
 
   return {
     totals: totalsRows.map((r) => ({ date: r.keys[0], clicks: r.clicks, impressions: r.impressions, ctr: r.ctr, position: r.position })),
