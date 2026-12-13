@@ -1,0 +1,106 @@
+# HUI deploy runbook (Plan 1: foundation + free audit)
+
+HUI runs as two deployables that share one Postgres database:
+
+- **Web app** on Vercel (Next.js): landing page, auth, `POST /api/free-audit`, report pages.
+- **Worker** on Trigger.dev v4: the `audit-run` task (crawl, checks, AI review, report) and
+  the hourly `release-queued-free-audits` schedule.
+
+No real values belong in this file or in the repo. Set them in each platform's dashboard.
+
+## Environment matrix
+
+| Variable | Vercel | Trigger worker | Notes |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | required | required | Neon **pooled** connection string (`...-pooler...`, `sslmode=require`). Same database for both. Used by node-postgres (`pg`). |
+| `BETTER_AUTH_SECRET` | required | not used | 32+ random bytes. Better Auth refuses the default secret in production. |
+| `BETTER_AUTH_URL` | required | required | `https://huiformula.com`. Vercel: auth callbacks. Worker: absolute links in "audit ready" emails; without it the email is skipped with a warning. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | not used | Both set = "Continue with Google" button shown and Google sign-in enabled. Redirect URI: `https://huiformula.com/api/auth/callback/google`. |
+| `RESEND_API_KEY` | required | required | Vercel: verification emails. Worker: "audit ready / could not be completed" emails. |
+| `EMAIL_FROM` | required | required | e.g. `HUI <hello@huiformula.com>`; domain verified in Resend. |
+| `HUI_MASTER_KEY` | set | set | base64 of 32 bytes. Not read by Plan 1 code; Plan 2 (BYOK key encryption) needs the same value in both. Generate once, never rotate casually. |
+| `HUI_FREE_PROVIDER` | not used | required | `anthropic`, `google`, `openai` or `openai_compatible`. |
+| `HUI_FREE_MODEL` | not used | required | HUI's cheap model id for free audits. |
+| `HUI_FREE_API_KEY` | not used | required | Provider key for free audits. Never logged; scrubbed from stored errors. |
+| `HUI_FREE_BASE_URL` | not used | only for `openai_compatible` | Provider base URL. |
+| `HUI_FREE_DAILY_TOKEN_CAP` | required | required | Global daily token cap for free audits. Vercel: the gate reserves each new free run against it. Worker: the hourly release starts queued runs under it. Unset/invalid = cap 0: every free audit queues (fail closed; one warning per process). Each free run reserves `FREE_TOKEN_BUDGET` (80,178 tokens today, derived in `src/lib/audit/estimate.ts`), so cap / 80,178 = free audits started per day. |
+| `PAGESPEED_API_KEY` | not used | optional | Without it the performance category is "Not measured". |
+| `TRIGGER_SECRET_KEY` | required | provided by Trigger | Vercel uses it to trigger `audit-run`. Use the **prod** environment key. |
+| `TRIGGER_PROJECT_REF` | not needed at runtime | build/deploy time | Read by `trigger.config.ts` when running the Trigger CLI. |
+
+## Database migrations
+
+Migrations live in `drizzle/` and are applied with drizzle-kit (node-postgres driver):
+
+```sh
+DATABASE_URL='<neon direct or pooled url>' pnpm db:migrate
+```
+
+- Run it **before** deploying code that needs the new schema (both the web app and the worker read it).
+- Generate new migrations from `src/lib/db/schema.ts` with `pnpm db:generate --name <change>` (no database needed) and commit them.
+- Migrations so far are additive except `0005` (replaces the `free_audit_claims` UNIQUE constraints with partial unique indexes on active claims), which is safe to run on a live table of this size.
+
+## Client IP and `x-forwarded-for`
+
+The per-IP free-audit limit uses the first hop of `x-forwarded-for`. On Vercel that header is
+set by Vercel's edge and a client cannot prepend to it, so the first hop is the real client.
+Do **not** put another proxy/CDN in front of Vercel without revisiting `clientIp`
+(`src/lib/free-audit/handler.ts`): behind an extra proxy the first hop could be
+client-controlled.
+
+## Order of steps (first deploy)
+
+1. Create the Neon database; note the pooled URL.
+2. `DATABASE_URL=... pnpm db:migrate`.
+3. Trigger.dev: create the project, set the worker env vars above in the **prod** environment,
+   then deploy the worker: `TRIGGER_PROJECT_REF=<ref> npx trigger.dev@<installed @trigger.dev/sdk version> deploy`
+   (requires `trigger.dev login`). Check the `release-queued-free-audits` schedule is active.
+4. Resend: verify the sending domain; set `RESEND_API_KEY` / `EMAIL_FROM`.
+5. Google OAuth (optional): create the OAuth client with the callback URL above.
+6. Vercel: set the Vercel env vars above (Production), deploy, attach `huiformula.com`.
+7. Smoke test: request a free audit for a site you own, verify the email, watch the run reach
+   `succeeded`, open the report, confirm the "audit ready" email links to `https://huiformula.com/audits/<id>`.
+
+Later deploys: migrate first, then deploy the worker, then Vercel.
+
+## Pre-deploy checks (local, no external services)
+
+```sh
+pnpm typecheck && pnpm lint && pnpm test
+pnpm build   # passes with no env at all and with production-shaped dummy env
+```
+
+The Trigger CLI's `deploy --dry-run` needs a Trigger.dev login, so it cannot run without
+credentials. A local bundle check of the task files:
+
+```sh
+node_modules/.pnpm/esbuild@*/node_modules/esbuild/bin/esbuild src/trigger/audit.ts src/trigger/release-queued-free-audits.ts \
+  --bundle --platform=node --format=esm --target=node20 --outdir=/tmp/hui-trigger-bundle --external:pg-native \
+  --banner:js="import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+```
+
+## Local end-to-end check
+
+Runs the real gate, crawler, extractor, checks, scoring and persistence against a real local
+Postgres, with a fake fetch (fixture HTML for a fake site, no network), a fake model and no
+email. `scripts/e2e-local.ts` refuses non-local database hosts.
+
+```sh
+# Throwaway Postgres cluster (Homebrew postgresql@15; no sudo)
+PG=/usr/local/opt/postgresql@15/bin   # /opt/homebrew/opt/postgresql@15/bin on Apple Silicon
+DIR=$(mktemp -d)
+$PG/initdb -D $DIR/data -U hui --auth=trust -E UTF8
+$PG/pg_ctl -D $DIR/data -o "-p 54329 -k $DIR -c listen_addresses=127.0.0.1" -l $DIR/log.txt start
+$PG/createdb -h 127.0.0.1 -p 54329 -U hui hui_e2e
+
+export DATABASE_URL=postgres://hui@127.0.0.1:54329/hui_e2e
+pnpm db:migrate
+pnpm e2e:local            # prints "E2E PASSED. Report run id: <id>"
+
+# Optional: the report page in the dev server
+BETTER_AUTH_SECRET=local-dev-secret-0123456789abcdef BETTER_AUTH_URL=http://localhost:3123 pnpm dev -p 3123
+# /audits/<id> signed out -> redirect to /sign-in?next=/audits/<id>
+
+# Stop everything you started
+$PG/pg_ctl -D $DIR/data stop -m fast
+```
