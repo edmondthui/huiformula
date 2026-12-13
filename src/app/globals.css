@@ -143,3 +143,26 @@
   0% { transform: translateX(-100%); }
   100% { transform: translateX(300%); }
 }
+
+/* Audit loader (src/components/audit-scan.tsx) */
+@keyframes hui-scan {
+  0% { top: 0%; opacity: 0; }
+  6% { opacity: 1; }
+  92% { opacity: 1; }
+  100% { top: 100%; opacity: 0; }
+}
+@keyframes hui-chip {
+  0% { opacity: 0; transform: translateX(6px); }
+  6% { opacity: 1; transform: translateX(0); }
+  70% { opacity: 1; transform: translateX(0); }
+  82%, 100% { opacity: 0; transform: translateX(0); }
+}
+@keyframes hui-caret {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+@keyframes hui-detect {
+  0% { outline-color: transparent; }
+  4% { outline-color: var(--cta); }
+  40%, 100% { outline-color: transparent; }
+}

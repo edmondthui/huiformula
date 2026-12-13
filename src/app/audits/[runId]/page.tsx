@@ -5,6 +5,7 @@ import { AuditProgress } from "@/components/audit-progress";
 import { ReportView } from "@/components/report/report-view";
 import { getSessionUser } from "@/lib/auth/auth";
 import { db } from "@/lib/db/client";
+import { realtimeForRun } from "@/lib/realtime/token";
 import { buildReportView, getOwnedRun } from "@/lib/report/view";
 
 // Session, DB and params are all request-time data: read only inside this component, under <Suspense>.
@@ -20,6 +21,8 @@ async function AuditContent({ params }: { params: Promise<{ runId: string }> }) 
     const report = await buildReportView(db, runId);
     if (report) return <ReportView report={report} />;
   }
+  const live = run.status === "queued" || run.status === "running";
+  const realtime = live ? await realtimeForRun(run.triggerRunId) : null;
   return (
     <AuditProgress
       runId={runId}
@@ -28,6 +31,7 @@ async function AuditContent({ params }: { params: Promise<{ runId: string }> }) 
       mode={run.mode}
       initialStatus={run.status}
       initialError={run.error}
+      realtime={realtime}
     />
   );
 }

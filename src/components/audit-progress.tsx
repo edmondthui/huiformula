@@ -1,19 +1,37 @@
 "use client";
 
+import { useRealtimeRun } from "@trigger.dev/react-hooks";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AuditScan } from "./audit-scan";
 import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
 
 type Status = "queued" | "running" | "succeeded" | "failed";
 
+export interface RunRealtime {
+  triggerRunId: string;
+  token: string;
+}
+
+interface RunBody {
+  status: Status;
+  error?: string;
+  realtime?: RunRealtime | null;
+}
+
+/** Pipeline stage keys (AuditStage) in order, with the label and description shown for each. */
 const STAGES = [
-  ["Crawling", "Reading your pages, sitemap and robots.txt."],
-  ["Checking", "Running technical, on-page and structured-data checks."],
-  ["Measuring speed", "Pulling real speed data from Google when it exists."],
-  ["AI review", "A model reads sample pages for content quality and AI readiness."],
-  ["Scoring", "Weighing what was measured into one score."],
-];
+  ["crawling", "Crawling", "Reading your pages, sitemap and robots.txt."],
+  ["checking", "Checking", "Running technical, on-page and structured-data checks."],
+  ["speed", "Measuring speed", "Pulling real speed data from Google when it exists."],
+  ["ai_review", "AI review", "A model reads sample pages for content quality and AI readiness."],
+  ["scoring", "Scoring", "Weighing what was measured into one score."],
+] as const;
+
+/** A Trigger.dev run in one of these states will not report anything further. */
+const TERMINAL_RUN_STATUSES = new Set(["COMPLETED", "FAILED", "CRASHED", "CANCELED", "SYSTEM_FAILURE", "TIMED_OUT", "EXPIRED", "INTERRUPTED"]);
+const POLL_MS = 15_000;
 
 function elapsed(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -27,6 +45,7 @@ export function AuditProgress({
   mode,
   initialStatus,
   initialError,
+  realtime,
 }: {
   runId: string;
   domain: string;
@@ -34,32 +53,66 @@ export function AuditProgress({
   mode: "free" | "paid";
   initialStatus: Status;
   initialError: string | null;
+  /** Read-only per-run credentials, or null while the run has no Trigger run yet. */
+  realtime: RunRealtime | null;
 }) {
   const router = useRouter();
   const [status, setStatus] = useState<Status>(initialStatus);
   const [error, setError] = useState(initialError);
   const [seconds, setSeconds] = useState(0);
+  const [rt, setRt] = useState<RunRealtime | null>(realtime);
+  const [rtDone, setRtDone] = useState(false);
+  const [signedOut, setSignedOut] = useState(false);
+  const settling = useRef(false);
+
+  const finished = status === "succeeded" || status === "failed";
+  const { run, error: rtError } = useRealtimeRun(rt?.triggerRunId, {
+    accessToken: rt?.token,
+    enabled: rt !== null && !finished && !signedOut && !rtDone,
+  });
+
+  // The database is the source of truth: a Trigger run can complete while the HUI run failed.
+  const syncFromDb = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/runs/${runId}`, { cache: "no-store" });
+      if (res.status === 401 || res.status === 404) {
+        setSignedOut(true);
+        return;
+      }
+      if (!res.ok) return;
+      const body = (await res.json()) as RunBody;
+      if (body.realtime) setRt(body.realtime);
+      setError(body.error ?? null);
+      setStatus(body.status);
+      if (body.status === "succeeded") router.refresh();
+    } catch {
+      // Transient network error: the next poll tries again.
+    }
+  }, [runId, router]);
+
+  // Realtime run ended (any terminal status): look at the DB once and act on it.
+  const rtTerminal = run !== undefined && TERMINAL_RUN_STATUSES.has(run.status);
+  useEffect(() => {
+    if (!rtTerminal || finished || settling.current) return;
+    settling.current = true;
+    setRtDone(true);
+    void syncFromDb();
+  }, [rtTerminal, finished, syncFromDb]);
 
   useEffect(() => {
-    if (status === "succeeded" || status === "failed") return;
+    if (finished) return;
     const tick = setInterval(() => setSeconds((s) => s + 1), 1000);
-    const poll = setInterval(async () => {
-      try {
-        const res = await fetch(`/api/runs/${runId}`, { cache: "no-store" });
-        if (!res.ok) return;
-        const body = (await res.json()) as { status: Status; error?: string };
-        if (body.status === "succeeded") router.refresh();
-        setError(body.error ?? null);
-        setStatus(body.status);
-      } catch {
-        // Transient network error: keep polling.
-      }
-    }, 3000);
-    return () => {
-      clearInterval(tick);
-      clearInterval(poll);
-    };
-  }, [status, runId, router]);
+    return () => clearInterval(tick);
+  }, [finished]);
+
+  // Fallback polling: no token yet (e.g. queued under the cap), a broken subscription, or a Trigger
+  // run that ended while the HUI run has not. Never while healthy realtime is carrying updates.
+  const polling = !finished && !signedOut && (rt === null || rtError !== undefined || rtDone);
+  useEffect(() => {
+    if (!polling) return;
+    const poll = setInterval(() => void syncFromDb(), POLL_MS);
+    return () => clearInterval(poll);
+  }, [polling, syncFromDb]);
 
   if (status === "failed") {
     return (
@@ -86,6 +139,9 @@ export function AuditProgress({
   }
 
   const queued = status === "queued";
+  // No metadata yet means no current marker: never invent progress.
+  const reported = run?.metadata?.stage;
+  const current = typeof reported === "string" ? STAGES.findIndex(([key]) => key === reported) : -1;
   return (
     <div>
       <h1 className="font-heading text-3xl font-semibold break-all">{queued ? "Your audit is waiting its turn" : `Auditing ${domain}`}</h1>
@@ -98,18 +154,42 @@ export function AuditProgress({
           This usually takes a few minutes. This page updates by itself. Time on this page: <span className="tabular-nums">{elapsed(seconds)}</span>
         </p>
       )}
-      <div className="mt-6 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
-        <div className="h-full w-1/3 animate-[hui-slide_1.6s_ease-in-out_infinite] rounded-full bg-primary motion-reduce:animate-none" />
-      </div>
-      <h2 className="mt-8 font-heading text-lg font-semibold">What HUI checks</h2>
-      <ul className="mt-3 space-y-3">
-        {STAGES.map(([name, body]) => (
-          <li key={name}>
-            <p className="font-medium">{name}</p>
-            <p className="text-sm text-muted-foreground">{body}</p>
-          </li>
-        ))}
-      </ul>
+      {signedOut ? (
+        <p role="status" className="mt-3 text-sm">
+          <Link href={`/sign-in?next=${encodeURIComponent(`/audits/${runId}`)}`} className="font-medium underline underline-offset-4">
+            Sign in again to see this audit
+          </Link>
+          .
+        </p>
+      ) : null}
+      <p data-testid="stage-announcer" aria-live="polite" className="sr-only">
+        {current >= 0 ? `Now: ${STAGES[current]![1]}` : ""}
+      </p>
+      {queued ? null : (
+        <div className="mt-8">
+          <AuditScan domain={domain} />
+        </div>
+      )}
+      <ol className="mt-8 space-y-3">
+        {STAGES.map(([key, name, body], i) => {
+          const state = current < 0 ? "todo" : i < current ? "done" : i === current ? "current" : "todo";
+          return (
+            <li key={key} data-state={state} aria-current={state === "current" ? "step" : undefined} className="flex gap-3">
+              <span
+                aria-hidden
+                className={`mt-2 size-2 shrink-0 rounded-full ${state === "todo" ? "bg-border" : state === "done" ? "bg-foreground/60" : "bg-cta"}`}
+              />
+              <div className={state === "todo" ? "text-muted-foreground" : ""}>
+                <p className={state === "current" ? "font-semibold" : "font-medium"}>
+                  {name}
+                  {state === "done" ? <span className="sr-only"> (done)</span> : null}
+                </p>
+                <p className="text-sm text-muted-foreground">{body}</p>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
     </div>
   );
 }

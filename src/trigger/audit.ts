@@ -1,4 +1,4 @@
-import { AbortTaskRunError, task } from "@trigger.dev/sdk";
+import { AbortTaskRunError, metadata, task } from "@trigger.dev/sdk";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
 import { getFreeTierConfig, getModel } from "@/lib/ai/providers";
 import { executeAudit, failRunMisconfigured, isRetryableError, markRunAbandoned, type AuditDeps } from "@/lib/audit/pipeline";
@@ -51,6 +51,9 @@ export const auditRun = task({
       secrets: [cfg.apiKey],
       claimId: ctx.run.id,
       isFinalAttempt: ctx.attempt.number >= MAX_ATTEMPTS,
+      onStage: (stage) => {
+        metadata.set("stage", stage);
+      },
     };
     try {
       await executeAudit(payload.runId, deps);

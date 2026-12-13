@@ -109,6 +109,8 @@ export interface RunOwnerView {
   error: string | null;
   siteUrl: string;
   domain: string;
+  /** Trigger.dev run id once the run was handed to Trigger; null while still queued under the cap. */
+  triggerRunId: string | null;
 }
 
 /** The run if (and only if) its site belongs to `accountId`; otherwise null (caller answers 404). */
@@ -128,5 +130,6 @@ export async function getOwnedRun(db: Db, runId: string, accountId: string): Pro
     error: row.run.error,
     siteUrl: row.siteUrl,
     domain: row.domain,
+    triggerRunId: row.run.triggerRunId,
   };
 }

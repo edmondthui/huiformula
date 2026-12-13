@@ -181,6 +181,9 @@ importers:
       '@base-ui/react':
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@trigger.dev/react-hooks':
+        specifier: 4.9.7
+        version: 4.9.7(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
       '@trigger.dev/sdk':
         specifier: ^4.9.7
         version: 4.9.7(ai@7.1.4(zod@4.6.7))(react@19.3.1)(zod@4.6.7)
@@ -1901,6 +1904,13 @@ packages:
     engines: {node: '>=18.20.0'}
     peerDependencies:
       zod: ^3.25.56 || ^4.0.0
+
+  '@trigger.dev/react-hooks@4.9.7':
+    resolution: {integrity: sha512-E0eQ58OlvrvZX9JU6olTZ27W7aeeQgiiPgUb/WvUDyWgFixX/CgQ9Wnqs/FidTYR2/e7MwsgeJfka6MaRh1U8g==}
+    engines: {node: '>=18.20.0'}
+    peerDependencies:
+      react: ^18.0 || ^19.0 || ^19.0.0-rc
+      react-dom: ^18.0 || ^19.0 || ^19.0.0-rc
 
   '@trigger.dev/sdk@4.9.7':
     resolution: {integrity: sha512-7sjxfw85AvOy8fMAauvQL1yx8uZxMYJxIwepY4T3Q1ViWZPEBu4IfiASmeU+QF8azebgb5UsNTLekWZY0Gi+Xw==}
@@ -4470,6 +4480,11 @@ packages:
     resolution: {integrity: sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w==}
     engines: {node: '>= 0.4'}
 
+  swr@2.5.1:
+    resolution: {integrity: sha512-BRw55e8r0B7SpDN20CAzoQAHl7y1yP7/Zt7oqUjMv0vSt2u2Xnkm88Ws+VypbV9BXHQVuSuyVq7zMjO16wSExw==}
+    peerDependencies:
+      react: ^16.11.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+
   systeminformation@5.33.34:
     resolution: {integrity: sha512-BZiyKcaViToXdvv29HerUu0KMaT1oCv4Z4pX93W6ev3SRDvLEVYnVWVH7FIEb720lypG6fes7jElG1Wyfyk8QA==}
     engines: {node: '>=10.0.0'}
@@ -6163,6 +6178,18 @@ snapshots:
       - bufferutil
       - supports-color
       - utf-8-validate
+
+  '@trigger.dev/react-hooks@4.9.7(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)':
+    dependencies:
+      '@trigger.dev/core': 4.9.7(zod@4.6.7)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+      swr: 2.5.1(react@19.3.1)
+    transitivePeerDependencies:
+      - bufferutil
+      - supports-color
+      - utf-8-validate
+      - zod
 
   '@trigger.dev/sdk@4.9.7(ai@7.1.4(zod@4.6.7))(react@19.3.1)(zod@4.6.7)':
     dependencies:
@@ -8870,6 +8897,12 @@ snapshots:
       '@babel/core': 7.29.19
 
   supports-preserve-symlinks-flag@1.0.0: {}
+
+  swr@2.5.1(react@19.3.1):
+    dependencies:
+      dequal: 2.0.3
+      react: 19.3.1
+      use-sync-external-store: 1.7.0(react@19.3.1)
 
   systeminformation@5.33.34: {}
 

@@ -33,3 +33,41 @@ describe("getDailyTokenCap (fails closed)", () => {
     expect((await load())()).toBe(500000);
   });
 });
+
+describe("enqueueAuditRun stores the Trigger run id", () => {
+  async function setup(trigger: ReturnType<typeof vi.fn>) {
+    vi.doMock("@trigger.dev/sdk", () => ({
+      idempotencyKeys: { create: vi.fn(async (k: string) => `key:${k}`) },
+      tasks: { trigger },
+    }));
+    const { enqueueAuditRun } = await import("@/lib/free-audit/enqueue");
+    const { createTestDb } = await import("../../helpers/db");
+    const { runs, sites } = await import("@/lib/db/schema");
+    const { eq } = await import("drizzle-orm");
+    const db = await createTestDb();
+    const [site] = await db.insert(sites).values({ accountId: "a1", url: "https://example.com", domain: "example.com" }).returning();
+    const [run] = await db.insert(runs).values({ siteId: site!.id, type: "audit", mode: "free", tokenBudget: 1000 }).returning();
+    const read = async () => (await db.select().from(runs).where(eq(runs.id, run!.id)))[0]!.triggerRunId;
+    return { enqueueAuditRun, db, runId: run!.id, read };
+  }
+
+  it("saves the handle id with a global idempotency key, and overwrites on an idempotent re-trigger", async () => {
+    const trigger = vi.fn(async () => ({ id: "run_abc" }));
+    const { enqueueAuditRun, db, runId, read } = await setup(trigger);
+    expect(await read()).toBeNull();
+    await enqueueAuditRun(runId, db);
+    expect(trigger).toHaveBeenCalledWith("audit-run", { runId }, { idempotencyKey: `key:${runId}` });
+    expect(await read()).toBe("run_abc");
+    await enqueueAuditRun(runId, db);
+    expect(await read()).toBe("run_abc");
+  });
+
+  it("does not store anything (and rethrows) when the trigger call fails", async () => {
+    const trigger = vi.fn(async () => {
+      throw new Error("down");
+    });
+    const { enqueueAuditRun, db, runId, read } = await setup(trigger);
+    await expect(enqueueAuditRun(runId, db)).rejects.toThrow("down");
+    expect(await read()).toBeNull();
+  });
+});

@@ -118,6 +118,53 @@ function makeDeps(db: Db, over: Partial<AuditDeps> = {}): AuditDeps {
   };
 }
 
+describe("executeAudit onStage", () => {
+  it("reports crawling, checking, speed, ai_review, scoring in order on a normal run", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const stages: string[] = [];
+    await executeAudit(runId, makeDeps(db, { onStage: (s) => void stages.push(s) }));
+    expect(stages).toEqual(["crawling", "checking", "speed", "ai_review", "scoring"]);
+  });
+
+  it("skips speed when PageSpeed is not configured", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const stages: string[] = [];
+    await executeAudit(runId, makeDeps(db, { pagespeedKey: null, onStage: (s) => void stages.push(s) }));
+    expect(stages).toEqual(["crawling", "checking", "ai_review", "scoring"]);
+  });
+
+  it("goes crawling then scoring when there is no evidence", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const stages: string[] = [];
+    const deps = makeDeps(db, {
+      crawl: vi.fn(async () => crawlResult({ blocked: true, pages: [{ ...page("/"), status: 403 }] })),
+      onStage: (s) => void stages.push(s),
+    });
+    await executeAudit(runId, deps);
+    expect(stages).toEqual(["crawling", "scoring"]);
+  });
+
+  it("a throwing (sync or async) onStage never fails the run", async () => {
+    for (const onStage of [
+      () => {
+        throw new Error("boom");
+      },
+      async () => {
+        throw new Error("boom");
+      },
+    ]) {
+      const db = await createTestDb();
+      const runId = await seed(db);
+      await executeAudit(runId, makeDeps(db, { onStage }));
+      const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+      expect(run!.status).toBe("succeeded");
+    }
+  });
+});
+
 describe("executeAudit", () => {
   it("happy path writes report with score and succeeded status", async () => {
     const db = await createTestDb();

@@ -1,14 +1,33 @@
-import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditProgress } from "@/components/audit-progress";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const refresh = vi.fn();
+// Like Next, useRouter returns a stable object.
+const router = { refresh };
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
+
+const hook = vi.fn();
+vi.mock("@trigger.dev/react-hooks", () => ({ useRealtimeRun: (...a: unknown[]) => hook(...a) }));
 
 const props = { runId: "r1", domain: "example.com", siteUrl: "https://example.com/", initialError: "HUI could not complete this audit." } as const;
+const realtime = { triggerRunId: "run_1", token: "tok" };
+const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+const bad = (status: number) => ({ ok: false, status, json: async () => ({}) });
+
+beforeEach(() => {
+  refresh.mockReset();
+  hook.mockReset();
+  hook.mockReturnValue({ run: undefined, error: undefined });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("AuditProgress failed state", () => {
   it("free run: truthful copy with a link to request a new free audit for this site", () => {
-    render(<AuditProgress {...props} mode="free" initialStatus="failed" />);
+    render(<AuditProgress {...props} mode="free" initialStatus="failed" realtime={null} />);
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("HUI could not complete this audit.");
     expect(alert).not.toHaveTextContent(/dashboard/i);
@@ -17,7 +36,110 @@ describe("AuditProgress failed state", () => {
   });
 
   it("paid run: no free-audit offer", () => {
-    render(<AuditProgress {...props} mode="paid" initialStatus="failed" />);
+    render(<AuditProgress {...props} mode="paid" initialStatus="failed" realtime={null} />);
     expect(within(screen.getByRole("alert")).queryByRole("link", { name: /free audit/i })).toBeNull();
+  });
+});
+
+describe("AuditProgress live stages", () => {
+  const renderRunning = (rt: typeof realtime | null = realtime) =>
+    render(<AuditProgress {...props} mode="free" initialStatus="running" initialError={null} realtime={rt} />);
+
+  it("subscribes with the per-run token and shows no current marker before metadata arrives", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    renderRunning();
+    expect(hook).toHaveBeenCalledWith("run_1", expect.objectContaining({ accessToken: "tok", enabled: true }));
+    expect(document.querySelector('[aria-current="step"]')).toBeNull();
+  });
+
+  it("marks the stage from run metadata current and earlier ones done, and announces it", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    hook.mockReturnValue({ run: { status: "EXECUTING", metadata: { stage: "ai_review" } }, error: undefined });
+    renderRunning();
+    expect(document.querySelector('[aria-current="step"]')).toHaveTextContent("AI review");
+    const items = screen.getAllByRole("listitem");
+    expect(items[0]).toHaveAttribute("data-state", "done");
+    expect(items[2]).toHaveAttribute("data-state", "done");
+    expect(items[4]).toHaveAttribute("data-state", "todo");
+    expect(screen.getByTestId("stage-announcer")).toHaveAttribute("aria-live", "polite");
+    expect(screen.getByTestId("stage-announcer")).toHaveTextContent("AI review");
+  });
+
+  it("COMPLETED + DB succeeded: fetches once and refreshes the page", async () => {
+    const fetchMock = vi.fn(async () => ok({ status: "succeeded" }));
+    vi.stubGlobal("fetch", fetchMock);
+    hook.mockReturnValue({ run: { status: "COMPLETED", metadata: { stage: "scoring" } }, error: undefined });
+    renderRunning();
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("COMPLETED + DB failed: shows the failed UI with the fixed error", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ok({ status: "failed", error: "HUI could not complete this audit. Fixed copy." })));
+    hook.mockReturnValue({ run: { status: "COMPLETED", metadata: {} }, error: undefined });
+    renderRunning();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Fixed copy.");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("a crashed Trigger run resolves from the DB status too", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ok({ status: "failed", error: "HUI could not complete this audit." })));
+    hook.mockReturnValue({ run: { status: "CRASHED", metadata: {} }, error: undefined });
+    renderRunning();
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+});
+
+describe("AuditProgress polling fallback", () => {
+  const renderPolling = (rt: typeof realtime | null) =>
+    render(<AuditProgress {...props} mode="free" initialStatus="queued" initialError={null} realtime={rt} />);
+
+  it("realtime null: polls every 15s (not 3s) and refreshes when the run succeeds, then stops", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(ok({ status: "queued", realtime: null }))
+      .mockResolvedValue(ok({ status: "succeeded", realtime: null }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderPolling(null);
+    expect(hook).toHaveBeenCalledWith(undefined, expect.objectContaining({ enabled: false }));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(14_000)));
+    expect(fetchMock).not.toHaveBeenCalled();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("picks up a token from a poll and switches to realtime", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(async () => ok({ status: "running", realtime })));
+    renderPolling(null);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(hook).toHaveBeenLastCalledWith("run_1", expect.objectContaining({ accessToken: "tok", enabled: true }));
+  });
+
+  it("falls back to polling when the realtime hook errors", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => ok({ status: "running", realtime }));
+    vi.stubGlobal("fetch", fetchMock);
+    hook.mockReturnValue({ run: undefined, error: new Error("ws down") });
+    renderPolling(realtime);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 404])("%i stops polling and asks to sign in again", async (status) => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => bad(status));
+    vi.stubGlobal("fetch", fetchMock);
+    renderPolling(null);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(screen.getByText(/sign in again to see this audit/i)).toBeInTheDocument();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

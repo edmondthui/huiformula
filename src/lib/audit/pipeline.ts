@@ -14,6 +14,8 @@ import { cwvFindings, fetchCwv as fetchCwvImpl, type CwvResult } from "./cwv";
 import { categoryScore, computeScore, WEIGHTS } from "./score";
 import type { Category, Finding } from "./types";
 
+export type AuditStage = "crawling" | "checking" | "speed" | "ai_review" | "scoring";
+
 export interface AuditDeps {
   db: Db;
   crawl: typeof crawlSite;
@@ -30,6 +32,8 @@ export interface AuditDeps {
   claimId?: string;
   /** False while Trigger will retry a retryable error: the run then stays `running`. Default true. */
   isFinalAttempt?: boolean;
+  /** Called at the start of each phase that runs. Its errors are swallowed: progress reporting never fails a run. */
+  onStage?: (stage: AuditStage) => void | Promise<void>;
 }
 
 export interface NotMeasuredEntry {
@@ -170,7 +174,16 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
     .returning({ id: runs.id });
   if (claimed.length === 0) return;
 
+  const stage = async (name: AuditStage) => {
+    try {
+      await deps.onStage?.(name);
+    } catch {
+      // Progress is best-effort.
+    }
+  };
+
   const free = run.mode === "free";
+  await stage("crawling");
   const crawl = await deps.crawl(site.url, { maxPages: free ? 25 : 100 });
   const ok = crawl.pages.filter((p) => p.status >= 200 && p.status < 300);
 
@@ -189,6 +202,7 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
   const noEvidenceReason = crawl.blocked ? BLOCKED_REASON : crawl.robotsTxt.blocksAll ? ROBOTS_BLOCKED_REASON : NO_PAGES_REASON;
 
   if (!noEvidence) {
+    await stage("checking");
     const checks = runChecks(crawl);
     findings = checks.findings;
     measured = checks.measured;
@@ -196,6 +210,7 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
     let cwvResults: CwvResult[] = [];
     let performanceReason = "PageSpeed not configured";
     if (deps.pagespeedKey) {
+      await stage("speed");
       performanceReason = "PageSpeed could not measure any page";
       const urls = selectSamplePages(crawl, 5).map((p) => p.url);
       try {
@@ -215,6 +230,7 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
         return deps.recorder.record(step);
       },
     };
+    await stage("ai_review");
     const ai = await runAuditAiSteps({
       crawl,
       findings,
@@ -231,6 +247,7 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
     actionPlan = ai.actionPlan ?? [];
   }
 
+  await stage("scoring");
   const cats: Record<Category, number | null> = {
     technical: categoryScore(findings, "technical", measured.has("technical")),
     content: categoryScore(findings, "content", measured.has("content") || contentQuality !== null, contentQuality),

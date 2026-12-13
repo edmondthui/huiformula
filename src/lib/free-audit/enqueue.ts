@@ -1,4 +1,7 @@
 import { idempotencyKeys, tasks } from "@trigger.dev/sdk";
+import { eq } from "drizzle-orm";
+import { db, type Db } from "@/lib/db/client";
+import { runs } from "@/lib/db/schema";
 import type { auditRun } from "@/trigger/audit";
 
 /**
@@ -6,9 +9,16 @@ import type { auditRun } from "@/trigger/audit";
  * scoped to the parent run when called from inside a task), so the API route and the hourly
  * release dedupe against each other and a retried hand-off never double-runs.
  */
-export async function enqueueAuditRun(runId: string): Promise<void> {
+export async function enqueueAuditRun(runId: string, database: Db = db): Promise<void> {
   const idempotencyKey = await idempotencyKeys.create(runId, { scope: "global" });
-  await tasks.trigger<typeof auditRun>("audit-run", { runId }, { idempotencyKey });
+  const handle = await tasks.trigger<typeof auditRun>("audit-run", { runId }, { idempotencyKey });
+  // An idempotent re-trigger returns the same handle, so overwriting is harmless. The link powers
+  // live progress only: a failure to store it must never fail the hand-off.
+  try {
+    await database.update(runs).set({ triggerRunId: handle.id }).where(eq(runs.id, runId));
+  } catch {
+    // The page falls back to polling.
+  }
 }
 
 let warnedMissingCap = false;

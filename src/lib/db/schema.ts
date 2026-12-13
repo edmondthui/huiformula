@@ -46,6 +46,8 @@ export const runs = pgTable("runs", {
   internalError: text("internal_error"),
   /** Trigger run id that owns this run; makes claiming atomic across concurrent attempts. */
   claimedBy: text("claimed_by"),
+  /** Handle id of the Trigger.dev run executing this run; lets the owner subscribe to live progress. */
+  triggerRunId: text("trigger_run_id"),
   startedAt: timestamp("started_at", { withTimezone: true }),
   finishedAt: timestamp("finished_at", { withTimezone: true }),
   /** Set once when the owner was emailed that a free audit finished (exactly-once notify). */
