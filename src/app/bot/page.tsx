@@ -22,7 +22,7 @@ export default function BotPage() {
 
       <h2>How to block it</h2>
       <p>Add this to your robots.txt:</p>
-      <pre className="overflow-x-auto rounded-lg border bg-muted p-4 text-sm">{`User-agent: HUIbot\nDisallow: /`}</pre>
+      <pre className="overflow-x-auto rounded-2xl border border-ink-700/60 bg-ink-900/70 p-4 font-mono text-sm text-accent-300">{`User-agent: HUIbot\nDisallow: /`}</pre>
       <p>
         If your firewall or bot protection blocks HUIbot, audits of your site will report that they could not read your pages.
       </p>

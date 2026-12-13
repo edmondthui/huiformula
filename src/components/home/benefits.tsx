@@ -1,4 +1,6 @@
 import { Eye, KeyRound, PenLine, ShieldCheck, type LucideIcon } from "lucide-react";
+import { Reveal } from "@/components/reveal";
+import { Section, SectionHeading } from "@/components/ui/section-heading";
 import { type BenefitId, type Testimonial, testimonials as allTestimonials } from "@/content/proof";
 import { TestimonialCard } from "./testimonial-card";
 
@@ -54,42 +56,50 @@ const BENEFITS: Benefit[] = [
 ];
 
 function ProductFact({ fact }: { fact: Benefit["fact"] }) {
-  const Icon = fact.icon;
   return (
-    <div className="flex h-full gap-4 rounded-2xl border border-dashed bg-background p-6">
-      <Icon aria-hidden className="mt-0.5 size-5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
-      <div>
-        <p className="font-medium text-pretty">{fact.headline}</p>
-        <p className="mt-1 text-sm text-muted-foreground">{fact.detail}</p>
-      </div>
+    <div className="rounded-2xl border border-dashed border-ink-600 bg-ink-900/60 p-4">
+      <p className="text-sm font-medium text-fog-100">{fact.headline}</p>
+      <p className="mt-1 text-[13px] text-fog-500">{fact.detail}</p>
     </div>
   );
 }
 
 /**
- * Each benefit sits beside its proof: a real testimonial for that benefit when one exists in
+ * "Why" grid (design.md §4.3): 1px gaps on an ink field draw the rules between cells. Each benefit
+ * sits beside its proof: a real testimonial for that benefit when one exists in
  * `src/content/proof.ts`, otherwise an honest product fact.
  */
 export function Benefits({ testimonials = allTestimonials }: { testimonials?: Testimonial[] }) {
   return (
-    <section aria-labelledby="benefits-heading" className="mx-auto w-full max-w-5xl px-5 py-16 sm:py-24">
-      <h2 id="benefits-heading" className="max-w-2xl font-heading text-3xl font-semibold tracking-tight sm:text-4xl">
-        What you get
-      </h2>
-      <ul className="mt-12 divide-y border-y">
-        {BENEFITS.map((b) => {
+    <Section id="benefits" aria-labelledby="benefits-heading">
+      <SectionHeading
+        id="benefits-heading"
+        eyebrow="What you get"
+        title="SEO that keeps happening."
+        muted="Without you having to remember it."
+        intro="Four things HUI does for your site, each with the proof behind it."
+      />
+      <ul className="mt-14 grid gap-px overflow-hidden rounded-3xl border border-ink-700/60 bg-ink-700/40 sm:grid-cols-2">
+        {BENEFITS.map((b, i) => {
           const proof = testimonials.find((t) => t.benefitId === b.id);
+          const Icon = b.fact.icon;
           return (
-            <li key={b.id} className="grid gap-6 py-10 md:grid-cols-[1fr_1.1fr] md:gap-12">
-              <div>
-                <h3 className="font-heading text-xl font-semibold sm:text-2xl">{b.title}</h3>
-                <p className="mt-2 max-w-md text-muted-foreground">{b.body}</p>
+            <Reveal as="li" key={b.id} className="h-full" delay={i * 60}>
+              <div className="group relative flex h-full flex-col bg-ink-950/80 p-8 transition-colors duration-500 hover:bg-ink-900/80">
+                <span aria-hidden className="absolute inset-x-0 top-0 h-px scale-x-0 bg-gradient-to-r from-transparent via-accent-500/60 to-transparent transition-transform duration-500 group-hover:scale-x-100" />
+                <span aria-hidden className="flex size-10 items-center justify-center rounded-xl border border-ink-600 text-fog-300 transition-colors duration-300 group-hover:border-accent-500/30 group-hover:text-accent-400">
+                  <Icon className="size-[18px]" strokeWidth={1.75} />
+                </span>
+                <h3 className="mt-5 text-base font-semibold text-fog-100">{b.title}</h3>
+                <p className="mt-2.5 text-sm leading-relaxed text-fog-400">{b.body}</p>
+                <div className="mt-6 flex-1 content-end">
+                  {proof ? <TestimonialCard t={proof} /> : <ProductFact fact={b.fact} />}
+                </div>
               </div>
-              {proof ? <TestimonialCard t={proof} /> : <ProductFact fact={b.fact} />}
-            </li>
+            </Reveal>
           );
         })}
       </ul>
-    </section>
+    </Section>
   );
 }

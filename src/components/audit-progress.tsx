@@ -148,7 +148,7 @@ export function AuditProgress({
 
   if (status === "failed") {
     return (
-      <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 sm:p-8">
+      <div role="alert" className="rounded-3xl border border-rose-400/25 bg-rose-400/[0.06] p-6 sm:p-8">
         <h1 className="font-heading text-2xl font-semibold">The audit of {domain} did not finish</h1>
         {error ? <p className="mt-3 text-sm">{error}</p> : null}
         {mode === "free" ? (
@@ -183,7 +183,7 @@ export function AuditProgress({
       ) : null}
       <h1 className="font-heading text-3xl font-semibold break-all">{queued ? "Your audit is waiting its turn" : `Auditing ${domain}`}</h1>
       {queued ? (
-        <p role="status" className="mt-3 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-950">
+        <p role="status" className="mt-3 rounded-2xl border border-amber-400/25 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
           High demand: we&apos;ll email you when it&apos;s ready. You can close this page.
         </p>
       ) : (

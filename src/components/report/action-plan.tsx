@@ -14,10 +14,10 @@ export function quickWins(items: ActionPlanItem[]): ActionPlanItem[] {
 }
 
 const PRIORITY_STYLE: Record<ActionPlanItem["priority"], string> = {
-  critical: "bg-red-100 text-red-900",
-  high: "bg-orange-100 text-orange-900",
-  medium: "bg-yellow-100 text-yellow-900",
-  low: "bg-slate-100 text-slate-700",
+  critical: "border border-rose-400/25 bg-rose-400/10 text-rose-300",
+  high: "border border-orange-400/25 bg-orange-400/10 text-orange-300",
+  medium: "border border-amber-400/25 bg-amber-400/10 text-amber-300",
+  low: "border border-ink-600 bg-ink-800/60 text-fog-400",
 };
 
 function PriorityTag({ priority }: { priority: ActionPlanItem["priority"] }) {
@@ -28,7 +28,7 @@ export function QuickWins({ items }: { items: ActionPlanItem[] }) {
   const wins = quickWins(items);
   if (wins.length === 0) return null;
   return (
-    <section aria-labelledby="quick-wins" className="rounded-2xl border border-primary/20 bg-primary/[0.04] p-6 sm:p-8">
+    <section aria-labelledby="quick-wins" className="card-hairline glass rounded-3xl p-6 sm:p-8">
       <h2 id="quick-wins" className="font-heading text-xl font-semibold">Quick wins</h2>
       <p className="mt-1 text-sm text-muted-foreground">Low effort, start here.</p>
       <ol aria-label="Quick wins" className="mt-5 space-y-4">
@@ -63,7 +63,7 @@ export function ActionPlan({ items }: { items: ActionPlanItem[] }) {
   return (
     <section aria-labelledby="action-plan">
       <h2 id="action-plan" className="font-heading text-2xl font-semibold">Action plan</h2>
-      <ul className="mt-5 divide-y rounded-2xl border bg-card">
+      <ul className="mt-5 divide-y divide-ink-700/60 overflow-hidden rounded-3xl border border-ink-700/60 bg-ink-950/60">
         {sorted.map(({ item }) => (
           <li key={item.title} className="p-5">
             <details>

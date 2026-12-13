@@ -17,8 +17,9 @@ export function VerifyPanel() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-md flex-1 px-5 py-16">
-      <h1 className="font-heading text-3xl font-semibold">Check your inbox</h1>
+    <main className="mx-auto w-full max-w-md flex-1 px-5 py-20 sm:py-28">
+      <div className="card-hairline glass rounded-3xl px-6 py-10 sm:px-10">
+      <h1 className="text-3xl font-semibold">Check your inbox</h1>
       <p className="mt-3 text-muted-foreground">
         {email ? <>HUI sent a verification link to <span className="font-medium text-foreground">{email}</span>. </> : "HUI sent you a verification link. "}
         Open it to confirm your email{url ? <>, and your free audit of <span className="break-all font-medium text-foreground">{url}</span> starts automatically</> : null}.
@@ -27,7 +28,7 @@ export function VerifyPanel() {
         <div className="mt-6">
           <button
             type="button" onClick={resend}
-            className="h-10 rounded-lg border bg-card px-4 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="h-10 rounded-full border border-ink-600 px-4 text-sm text-fog-300 transition-colors hover:border-accent-500/40 hover:text-accent-400"
           >
             Resend the email
           </button>
@@ -36,6 +37,7 @@ export function VerifyPanel() {
           </p>
         </div>
       ) : null}
+      </div>
     </main>
   );
 }

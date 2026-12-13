@@ -5,10 +5,10 @@ import { Metric } from "./metric";
 import { WEIGHTS } from "@/lib/audit/score";
 
 const DOT: Record<FindingGroup["severity"], string> = {
-  critical: "bg-red-500",
-  high: "bg-orange-500",
-  medium: "bg-yellow-500",
-  low: "bg-slate-400",
+  critical: "bg-rose-400",
+  high: "bg-orange-400",
+  medium: "bg-amber-400",
+  low: "bg-fog-500",
 };
 
 export function CategorySection({
@@ -24,7 +24,7 @@ export function CategorySection({
 }) {
   const id = `cat-${category}`;
   return (
-    <section aria-labelledby={id} className="rounded-2xl border bg-card p-6 sm:p-8">
+    <section aria-labelledby={id} className="card-hairline glass rounded-3xl p-6 sm:p-8">
       <div className="flex items-start justify-between gap-4">
         <div>
           <h3 id={id} className="font-heading text-xl font-semibold">{CATEGORY_LABEL[category]}</h3>
@@ -36,7 +36,7 @@ export function CategorySection({
       </div>
 
       {entry ? (
-        <p className="mt-4 rounded-lg bg-muted px-3 py-2 text-sm">
+        <p className="mt-4 rounded-xl border border-ink-700/60 bg-ink-900/60 px-3 py-2 text-sm">
           {entry.partial ? `Partly assessed: ${entry.reason}` : `Not measured: ${entry.reason}`}
         </p>
       ) : null}

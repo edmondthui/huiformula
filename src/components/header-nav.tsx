@@ -1,29 +1,180 @@
 "use client";
 
+import { cn } from "cn";
+import { ArrowRight, ChartLine } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { Brand } from "@/components/brand";
+import { AuditCta } from "@/components/home/audit-cta";
 
-const LINK = "rounded hover:text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+type NavLink = { href: string; label: string; featured?: boolean };
 
-/**
- * The homepage has one goal (start the free audit), so its header carries a single quiet
- * secondary link. Other pages keep the full set.
- */
-export function HeaderNav() {
-  const isHome = usePathname() === "/";
+const LINKS: NavLink[] = [
+  { href: "/", label: "Home" },
+  { href: "/#how", label: "How it works" },
+  { href: "/#benefits", label: "What you get" },
+  { href: "/case-studies/snack-plushies", label: "Case study", featured: true },
+  { href: "/pricing", label: "Pricing" },
+  { href: "/#faq", label: "FAQ" },
+];
+
+const PILL = "relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-sm transition-colors duration-300";
+
+function isActive(pathname: string, href: string) {
+  if (href.includes("#")) return false;
+  return href === "/" ? pathname === "/" : pathname.startsWith(href);
+}
+
+function NavItem({ link, active, onClick }: { link: NavLink; active: boolean; onClick?: () => void }) {
   return (
-    <nav aria-label="Main" className="flex items-center gap-5 text-sm text-muted-foreground">
-      {isHome ? null : <Link href="/pricing" className={LINK}>Pricing</Link>}
-      <Link href="/sign-in" className={LINK}>Sign in</Link>
-    </nav>
+    <Link
+      href={link.href}
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        PILL,
+        active
+          ? "text-fog-100"
+          : link.featured
+            ? "border border-accent-500/30 bg-accent-500/[0.07] text-accent-300 hover:text-accent-200"
+            : "text-fog-400 hover:text-fog-100",
+      )}
+    >
+      {active ? <span aria-hidden className="absolute inset-0 rounded-full border border-accent-500/25 bg-accent-500/10" /> : null}
+      {link.featured && !active ? <ChartLine aria-hidden className="relative size-3.5" /> : null}
+      <span className="relative">{link.label}</span>
+    </Link>
+  );
+}
+
+/** Thin accent bar across the top that tracks scroll progress. */
+function ScrollProgress() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const el = ref.current;
+      if (!el) return;
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      el.style.transform = `scaleX(${max > 0 ? Math.min(1, window.scrollY / max) : 0})`;
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, []);
+  return (
+    <div
+      ref={ref}
+      aria-hidden
+      className="fixed inset-x-0 top-0 z-[100] h-0.5 origin-left bg-gradient-to-r from-accent-500 via-accent-300 to-cyan-glow"
+      style={{ transform: "scaleX(0)" }}
+    />
+  );
+}
+
+function Shell({ scrolled, children }: { scrolled: boolean; children: React.ReactNode }) {
+  return (
+    <header className="fixed inset-x-0 top-0 z-50 flex justify-center px-4 pt-3 sm:px-6">
+      <nav
+        aria-label="Main"
+        className={cn(
+          "flex w-full max-w-7xl items-center justify-between gap-3 rounded-full border px-4 py-2.5 transition-all duration-500 sm:gap-6 sm:px-5",
+          scrolled ? "glass-strong shadow-[0_12px_40px_-16px_rgba(0,0,0,0.8)]" : "border-transparent bg-transparent",
+        )}
+      >
+        {children}
+      </nav>
+    </header>
+  );
+}
+
+export function HeaderNav() {
+  const pathname = usePathname();
+  const isHome = pathname === "/";
+  const [scrolled, setScrolled] = useState(false);
+  // The menu is open only on the page it was opened on, so navigating closes it.
+  const [openOn, setOpenOn] = useState<string | null>(null);
+  const open = openOn === pathname;
+  const setOpen = (next: boolean | ((v: boolean) => boolean)) =>
+    setOpenOn((typeof next === "function" ? next(open) : next) ? pathname : null);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 12);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  return (
+    <>
+      <ScrollProgress />
+      <Shell scrolled={scrolled || open}>
+        <Brand />
+        <ul className="hidden items-center gap-1 xl:flex">
+          {LINKS.map((l) => (
+            <li key={l.href}><NavItem link={l} active={isActive(pathname, l.href)} /></li>
+          ))}
+        </ul>
+        <div className="flex shrink-0 items-center gap-2">
+          <Link
+            href="/sign-in"
+            className="hidden h-9 items-center rounded-full border border-ink-600 px-4 text-sm text-fog-300 transition-colors hover:border-accent-500/40 hover:text-accent-400 sm:flex"
+          >
+            Sign in
+          </Link>
+          <AuditCta href={isHome ? "#audit" : "/#audit"} size="nav" className="hidden xl:inline-flex" label="Free SEO audit" />
+          <button
+            type="button"
+            aria-label={open ? "Close menu" : "Open menu"}
+            aria-expanded={open}
+            aria-controls="mobile-menu"
+            onClick={() => setOpen((v) => !v)}
+            className="flex h-10 items-center justify-center gap-2 rounded-full border border-ink-500 bg-ink-900/70 px-3 text-fog-100 backdrop-blur-md transition-colors hover:border-accent-500/40 hover:text-accent-400 xl:hidden"
+          >
+            <span aria-hidden className="relative flex h-3 w-4 flex-col justify-between">
+              <span className={cn("block h-0.5 w-full origin-center rounded-full bg-current transition-transform duration-300", open && "translate-y-[5px] rotate-45")} />
+              <span className={cn("block h-0.5 w-full rounded-full bg-current transition-opacity duration-300", open && "opacity-0")} />
+              <span className={cn("block h-0.5 w-full origin-center rounded-full bg-current transition-transform duration-300", open && "-translate-y-[5px] -rotate-45")} />
+            </span>
+            <span className="text-sm font-medium">Menu</span>
+          </button>
+        </div>
+      </Shell>
+      {open ? (
+        <div id="mobile-menu" className="fixed inset-x-4 top-[calc(var(--nav-height)+0.25rem)] z-40 sm:inset-x-6 xl:hidden">
+          <div className="glass-strong mx-auto max-w-7xl rounded-3xl p-3 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+            <ul className="flex flex-col gap-1">
+              {LINKS.map((l) => (
+                <li key={l.href}><NavItem link={l} active={isActive(pathname, l.href)} onClick={() => setOpen(false)} /></li>
+              ))}
+              <li><NavItem link={{ href: "/sign-in", label: "Sign in" }} active={pathname === "/sign-in"} onClick={() => setOpen(false)} /></li>
+            </ul>
+            <AuditCta href={isHome ? "#audit" : "/#audit"} className="mt-3 w-full" onNavigate={() => setOpen(false)} />
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
 
 /** Rendered while the pathname resolves (dynamic routes under cacheComponents). */
 export function HeaderNavFallback() {
   return (
-    <nav aria-label="Main" className="flex items-center gap-5 text-sm text-muted-foreground">
-      <Link href="/sign-in" className={LINK}>Sign in</Link>
-    </nav>
+    <Shell scrolled={false}>
+      <Brand />
+      <Link href="/sign-in" className="flex h-9 items-center gap-2 rounded-full border border-ink-600 px-4 text-sm text-fog-300">
+        Sign in <ArrowRight aria-hidden className="size-4" />
+      </Link>
+    </Shell>
   );
 }

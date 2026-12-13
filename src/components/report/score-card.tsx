@@ -6,7 +6,7 @@ const R = 52;
 const C = 2 * Math.PI * R;
 
 function ScoreRing({ score }: { score: number | null }) {
-  const color = score === null ? "var(--border)" : `oklch(0.62 0.16 ${scoreHue(score)})`;
+  const color = score === null ? "var(--border)" : `oklch(0.8 0.17 ${scoreHue(score)})`;
   return (
     <div className="relative size-40 shrink-0" role="img" aria-label={score === null ? "Score not measured" : `Score ${score} out of 100`}>
       <svg viewBox="0 0 120 120" className="size-full -rotate-90">
@@ -36,13 +36,13 @@ export function ScoreCard({
   notMeasured: NotMeasuredEntry[];
 }) {
   return (
-    <section aria-label="Overall score" className="flex flex-col gap-6 rounded-2xl border bg-card p-6 sm:flex-row sm:items-center sm:p-8">
+    <section aria-label="Overall score" className="card-hairline glass flex flex-col gap-6 rounded-3xl p-6 sm:flex-row sm:items-center sm:p-8">
       <ScoreRing score={score} />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-heading text-xl font-semibold">Overall score</h2>
           {partial ? (
-            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-900">Partial</span>
+            <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2.5 py-0.5 text-xs font-medium text-amber-300">Partial</span>
           ) : null}
         </div>
         {partial ? (

@@ -74,7 +74,7 @@ export function AuditScan({ domain, showPlan = true }: { domain: string; showPla
 
   return (
     <div aria-hidden className="select-none">
-      <div className="overflow-hidden rounded-2xl border bg-card shadow-[0_1px_2px_oklch(0.2_0.05_270/0.06),0_12px_32px_-12px_oklch(0.2_0.05_270/0.18)]">
+      <div className="card-hairline glass-strong overflow-hidden rounded-3xl shadow-[0_40px_80px_-32px_rgba(0,0,0,0.9)]">
         {/* Browser chrome */}
         <div className="flex items-center gap-3 border-b bg-muted/60 px-4 py-2.5">
           <div className="flex gap-1.5">
@@ -82,7 +82,7 @@ export function AuditScan({ domain, showPlan = true }: { domain: string; showPla
             <span className="size-2.5 rounded-full bg-border" />
             <span className="size-2.5 rounded-full bg-border" />
           </div>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2.5 py-1 font-mono text-xs text-muted-foreground">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full border border-ink-600 bg-ink-950/60 px-3 py-1 font-mono text-xs text-muted-foreground">
             <Lock className="size-3 shrink-0" />
             <span className="truncate">{domain}</span>
             <span className="h-3.5 w-px shrink-0 animate-[hui-caret_1s_steps(1)_infinite] bg-foreground/60 motion-reduce:animate-none" />
@@ -142,7 +142,7 @@ export function AuditScan({ domain, showPlan = true }: { domain: string; showPla
               }
             >
               <span className="h-px w-5 bg-cta/50" />
-              <span className="rounded-full border border-cta/30 bg-card px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap text-foreground shadow-sm">
+              <span className="rounded-full border border-cta/30 bg-ink-900 px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap text-foreground shadow-sm">
                 {chip.label}
               </span>
             </div>

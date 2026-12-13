@@ -19,13 +19,13 @@ function AgainLink({ report }: { report: AuditReportView }) {
   );
 }
 
-const code = (text: string) => <code className="rounded bg-amber-100 px-1">{text}</code>;
+const code = (text: string) => <code className="rounded bg-amber-400/15 px-1 text-amber-200">{text}</code>;
 
 /** Shown instead of findings when nothing could be measured (blocked, robots.txt, or no page loaded). */
 function NoEvidenceNotice({ report, kind }: { report: AuditReportView; kind: NoEvidenceKind }) {
   const { domain } = report;
   return (
-    <section role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-6 sm:p-8">
+    <section role="alert" className="rounded-3xl border border-amber-400/25 bg-amber-400/[0.06] p-6 sm:p-8">
       {kind === "blocked" ? (
         <>
           <h2 className="font-heading text-xl font-semibold">{domain} blocked HUI&apos;s crawler</h2>
@@ -107,17 +107,21 @@ export function ReportView({ report }: { report: AuditReportView }) {
         </>
       ) : null}
 
-      <footer className="rounded-2xl bg-primary p-8 text-primary-foreground">
-        <h2 className="font-heading text-2xl font-semibold">Fix these automatically with HUI</h2>
-        <p className="mt-2 max-w-prose text-sm text-primary-foreground/80">
+      <footer className="card-hairline glass relative overflow-hidden rounded-[2rem] p-8 sm:p-10">
+        <div aria-hidden className="pointer-events-none absolute inset-0 opacity-90" style={{ background: "radial-gradient(70% 100% at 50% 0%, rgba(155,253,92,0.14) 0%, transparent 65%)" }} />
+        <div aria-hidden className="grid-lines absolute inset-0 opacity-40" />
+        <div className="relative">
+        <h2 className="text-2xl font-semibold sm:text-3xl">Fix these automatically with HUI</h2>
+        <p className="mt-2 max-w-prose text-sm leading-relaxed text-fog-400">
           HUI can apply the safe fixes to your site, with your approval, and keep checking it every day.
         </p>
         <Link
           href="/pricing"
-          className="mt-5 inline-flex h-10 items-center rounded-lg bg-background px-5 text-sm font-medium text-foreground outline-none transition-colors hover:bg-background/90 focus-visible:ring-3 focus-visible:ring-ring/60"
+          className="mt-6 inline-flex h-11 items-center rounded-full bg-accent-500 px-6 text-sm font-medium text-ink-950 transition-colors hover:bg-accent-400"
         >
           See what is coming
         </Link>
+        </div>
       </footer>
     </div>
   );

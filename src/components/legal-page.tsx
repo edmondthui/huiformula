@@ -1,11 +1,13 @@
 import type { ReactNode } from "react";
+import { PageHeader } from "@/components/ui/section-heading";
 
 export function LegalPage({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <main className="mx-auto w-full max-w-3xl flex-1 px-5 py-16">
-      <h1 className="font-heading text-4xl font-semibold tracking-tight">{title}</h1>
-      <p className="mt-2 text-sm text-muted-foreground">Last updated: December 13, 2026</p>
-      <div className="mt-8 space-y-4 leading-relaxed [&_h2]:mt-10 [&_h2]:font-heading [&_h2]:text-xl [&_h2]:font-semibold [&_a]:underline [&_a]:underline-offset-4 [&_ul]:list-disc [&_ul]:space-y-2 [&_ul]:pl-6">
+    <main className="mx-auto w-full max-w-3xl flex-1 px-5 py-24 sm:py-32 md:px-8">
+      <PageHeader eyebrow="Legal" title={title}>
+        <p className="text-sm text-fog-500">Last updated: December 13, 2026</p>
+      </PageHeader>
+      <div className="mt-10 space-y-4 text-[15px] leading-relaxed text-fog-300 [&_a]:text-fog-100 [&_a]:underline [&_a]:decoration-accent-500/40 [&_a]:underline-offset-4 [&_a:hover]:text-accent-400 [&_h2]:mt-12 [&_h2]:text-xl [&_h2]:font-semibold [&_strong]:text-fog-100 [&_ul]:list-disc [&_ul]:space-y-2 [&_ul]:pl-6 [&_li]:marker:text-accent-500">
         {children}
       </div>
     </main>

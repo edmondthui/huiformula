@@ -21,16 +21,17 @@ export function WaitlistForm() {
     }
   }
 
-  if (state === "done") return <p role="status" className="font-medium">Thanks. HUI will email you when paid plans open.</p>;
+  if (state === "done") return <p role="status" className="flex items-center gap-2 font-medium text-accent-300">Thanks. HUI will email you when paid plans open.</p>;
   return (
     <form onSubmit={onSubmit} className="max-w-md">
-      <label htmlFor="waitlist-email" className="mb-1 block text-sm font-medium">Email</label>
+      <label htmlFor="waitlist-email" className="mb-2 block text-xs font-semibold uppercase tracking-[0.14em] text-fog-500">Email</label>
       <div className="flex gap-2">
         <input
           id="waitlist-email" type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)}
-          className="h-11 flex-1 rounded-lg border bg-card px-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          placeholder="you@company.com"
+          className="h-11 min-w-0 flex-1 rounded-full border border-ink-600 bg-ink-950/60 px-4 text-sm text-fog-100 outline-none transition-colors placeholder:text-fog-600 focus:border-accent-500/60 focus-visible:outline-none"
         />
-        <button type="submit" disabled={state === "busy"} className="h-11 rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground outline-none hover:bg-primary/90 focus-visible:ring-3 focus-visible:ring-ring/60 disabled:opacity-60">
+        <button type="submit" disabled={state === "busy"} className="h-11 shrink-0 rounded-full bg-accent-500 px-5 text-sm font-medium text-ink-950 transition-colors hover:bg-accent-400 disabled:opacity-60">
           Notify me
         </button>
       </div>

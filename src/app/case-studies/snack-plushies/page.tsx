@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import { AuditCta } from "@/components/home/audit-cta";
+import { Eyebrow } from "@/components/ui/eyebrow";
 
 export const metadata: Metadata = {
   title: "Case study: Snack Plushies | HUI",
@@ -69,12 +70,17 @@ function CompareTable({ caption, head, data }: { caption: string; head: [string,
 export default function SnackPlushiesCaseStudy() {
   const max = Math.max(...monthlyClicks.map((m) => m.clicks));
   return (
-    <main className="mx-auto w-full max-w-3xl flex-1 px-5 py-16">
-      <Image src="/proof/snack-plushies-logo.png" alt="Snack Plushies logo" width={435} height={190} className="h-12 w-auto" />
-      <h1 className="mt-6 text-balance font-heading text-4xl font-semibold tracking-tight sm:text-5xl">
+    <main className="mx-auto w-full max-w-3xl flex-1 px-5 py-24 sm:py-32 md:px-8">
+      <div className="flex flex-wrap items-center gap-3">
+        <Eyebrow>Case study</Eyebrow>
+        <span className="rounded-full bg-fog-100 px-3 py-1.5">
+          <Image src="/proof/snack-plushies-logo.png" alt="Snack Plushies logo" width={435} height={190} className="h-6 w-auto" />
+        </span>
+      </div>
+      <h1 className="mt-6 text-4xl font-semibold leading-[1.08] tracking-[-0.035em] sm:text-5xl">
         Snack Plushies: from 59 to 668 clicks from Google in eight weeks
       </h1>
-      <p className="mt-4 rounded-lg border bg-muted p-4 text-sm leading-relaxed">
+      <p className="mt-6 rounded-2xl border border-accent-500/20 bg-accent-500/[0.06] p-4 text-sm leading-relaxed text-fog-300">
         Disclosure: Snack Plushies is owned by HUI&apos;s founder. It is the store where the workflow HUI runs was built and tested.
         Every number below comes from the store&apos;s own Google Search Console and Shopify reports.
       </p>
@@ -114,7 +120,7 @@ export default function SnackPlushiesCaseStudy() {
               <div key={m.month} className="flex h-full flex-1 flex-col items-center justify-end gap-1">
                 <span className="text-xs tabular-nums text-muted-foreground">{m.clicks}</span>
                 <div
-                  className={`w-full rounded-t ${m.after ? "bg-primary" : "bg-muted-foreground/30"} ${m.partial ? "opacity-80" : ""}`}
+                  className={`w-full rounded-t ${m.after ? "bg-gradient-to-t from-accent-600 to-accent-400" : "bg-ink-500"} ${m.partial ? "opacity-80" : ""}`}
                   style={{ height: `${(m.clicks / max) * 85}%` }}
                 />
               </div>
