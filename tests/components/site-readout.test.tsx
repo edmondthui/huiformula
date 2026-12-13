@@ -1,0 +1,106 @@
+import { render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { GscCard, parseGscFlash } from "@/components/site/gsc-card";
+import { DailyReadoutView, MissedRunBanner, ScoreTrend, formatDate } from "@/components/site/readout";
+import type { DailyReadout } from "@/lib/daily/readout-types";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+
+const categories = { technical: 90, content: 80, onPage: 70, schema: 60, performance: null, aiReadiness: 50, images: 40 };
+function readout(over: Partial<DailyReadout> = {}): DailyReadout {
+  return {
+    localDate: "2026-12-13", full: false, baseline: false, reachability: "ok", changes: [], regressions: [],
+    checks: { newFindings: [], resolvedCodes: ["missing-title|https://example.com/a?x=1|2"], keys: [] },
+    gsc: null, gscNotMeasured: "No Search Console data",
+    score: { score: 71, partial: true, categories, carried: [{ category: "content", from: "2026-12-01T10:00:00.000Z" }, { category: "aiReadiness", from: "2026-12-02" }] },
+    notMeasured: [{ what: "Speed", reason: "PageSpeed is not configured" }],
+    stats: {} as DailyReadout["stats"],
+    ...over,
+  };
+}
+const noop = () => {};
+
+describe("DailyReadoutView", () => {
+  it("renders a null performance as Not measured, never 0", () => {
+    render(<DailyReadoutView readout={readout()} />);
+    const row = within(screen.getByRole("region", { name: "Today's score" })).getByText("Speed").closest("li")!;
+    expect(row).toHaveTextContent("Not measured");
+    expect(row.textContent).not.toMatch(/\b0\b/);
+  });
+
+  it("labels partial and carried categories, formatting ISO and date-only sources", () => {
+    render(<DailyReadoutView readout={readout()} />);
+    expect(screen.getByText("Partial")).toBeInTheDocument();
+    expect(screen.getByText("carried from audit on Dec 1, 2026")).toBeInTheDocument();
+    expect(screen.getByText("carried from audit on Dec 2, 2026")).toBeInTheDocument();
+    expect(formatDate("2026-12-13")).toBe("Dec 13, 2026");
+  });
+
+  it("null score shows No score today with the reachability reason, not 0", () => {
+    render(<DailyReadoutView readout={readout({ reachability: "unreachable", score: { score: null, partial: true, categories, carried: [] } })} />);
+    expect(screen.getByText("No score today")).toBeInTheDocument();
+    expect(screen.getByText(/could not reach your site/i)).toBeInTheDocument();
+  });
+
+  it("splits resolved keys on the first pipe only", () => {
+    render(<DailyReadoutView readout={readout()} />);
+    expect(screen.getByText("missing-title")).toBeInTheDocument();
+    expect(screen.getByText("https://example.com/a?x=1|2")).toBeInTheDocument();
+  });
+
+  it("GSC headline with no previous period never renders '0 →'", () => {
+    const gsc = { hasData: true, clicks: { current: 12, previous: null }, impressions: { current: 300, previous: 200 }, lostQueries: [], quickWins: [], contentGaps: [] };
+    render(<DailyReadoutView readout={readout({ gsc })} />);
+    expect(screen.getByText(/No previous-period data/)).toBeInTheDocument();
+    expect(screen.getByText(/200 → 300/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/(^|\D)0\s*→/);
+  });
+
+  it("sections are collapsed by default", () => {
+    const { container } = render(<DailyReadoutView readout={readout()} />);
+    const details = container.querySelectorAll("details");
+    expect(details.length).toBeGreaterThan(0);
+    details.forEach((d) => expect(d.open).toBe(false));
+  });
+});
+
+describe("ScoreTrend / MissedRunBanner", () => {
+  it("null scores are gaps: not plotted", () => {
+    const { container } = render(
+      <ScoreTrend trend={[{ localDate: "a", score: 70, partial: false }, { localDate: "b", score: null, partial: true }, { localDate: "c", score: 80, partial: false }]} />,
+    );
+    expect(container.querySelectorAll("circle")).toHaveLength(2);
+    expect(container.querySelectorAll("polyline")).toHaveLength(0);
+    expect(screen.getByRole("img")).toHaveAccessibleName("Daily score trend: 2 of 3 days have a score");
+  });
+
+  it("banner shows the last failure", () => {
+    render(<MissedRunBanner missedRun={{ lastSuccessAt: "2026-12-10T05:00:00.000Z", lastFailure: "HUI could not complete this run." }} />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("No successful daily run since Dec 10, 2026.");
+    expect(alert).toHaveTextContent("HUI could not complete this run.");
+  });
+});
+
+describe("GscCard", () => {
+  const base = { siteId: "s1", flash: null, pickAction: noop } as const;
+  it("coming soon has no connect link", () => {
+    render(<GscCard {...base} gsc={{ state: "coming_soon", property: null, googleEmail: null }} />);
+    expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+  it("connect links to the GET connect route", () => {
+    render(<GscCard {...base} gsc={{ state: "connect", property: null, googleEmail: null }} />);
+    expect(screen.getByRole("link", { name: /connect search console/i })).toHaveAttribute("href", "/api/gsc/connect?siteId=s1");
+  });
+  it("picker lists properties in a form with the site id", () => {
+    const { container } = render(<GscCard {...base} gsc={{ state: "pick_property", property: null, googleEmail: "g@example.com" }} properties={["sc-domain:example.com"]} />);
+    expect(within(screen.getByRole("combobox")).getByText("sc-domain:example.com")).toBeInTheDocument();
+    expect(container.querySelector('input[name="siteId"]')).toHaveValue("s1");
+  });
+  it("shows the scope_denied copy", () => {
+    render(<GscCard {...base} flash={parseGscFlash("scope_denied")} gsc={{ state: "connect", property: null, googleEmail: null }} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Google didn't grant Search Console access. Reconnect and leave the Search Console box ticked.");
+    expect(parseGscFlash("bogus")).toBeNull();
+  });
+});
