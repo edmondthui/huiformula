@@ -86,7 +86,7 @@ Profit per site = subscription − HUI-paid cost. AI is on the customer's key (B
     - `dailyFailureNotifiedAt timestamptz`.
   - `pageState`: table `page_state` with columns `id, siteId, url, snapshot jsonb (PageSnapshot), etag text, lastModified text, contentHash text, lastStatus integer, firstSeenAt, lastSeenAt`, and a unique index `(site_id, url)`.
   - `pageChanges`: table `page_changes` with columns `id, runId, siteId, url, kind text ($type<ChangeKind>), before jsonb, after jsonb, regression boolean, createdAt`, and an index `(site_id, created_at)`.
-  - `dailyReadouts`: table `daily_readouts` with columns `id, runId unique, siteId, data jsonb ($type<DailyReadout>), createdAt`. `DailyReadout` is defined in Task 6. For now import it as a type from `src/lib/daily/readout-types.ts` and create that file with the interface from Task 6's Interfaces block.
+  - `dailyReadouts`: table `daily_readouts` with columns `id, runId unique, siteId, data jsonb not null, createdAt`. `data` is untyped here; Task 6 defines `DailyReadout` and uses it for reads and writes.
   - `gscConnections`: table `gsc_connections` with columns `id, siteId unique, accountId, googleEmail, property text null, refreshTokenEnc, status text ('active'|'revoked'|'error'), lastError text null, connectedAt, revokedNotifiedAt timestamptz null`.
   - `gscDailyTotals`: table `gsc_daily_totals` with columns `siteId, date (date string), clicks integer, impressions integer, ctr real, position real`, and a unique index `(site_id, date)`.
   - `gscWindows`: table `gsc_windows` with columns `siteId, window text ('current'|'previous'), startDate, endDate, rows jsonb ($type<GscRow[]>), fetchedAt`, and a unique index `(site_id, window)`. `GscRow` is `{ query: string; page: string; clicks: number; impressions: number; ctr: number; position: number }`, exported from schema.
@@ -239,7 +239,7 @@ Profit per site = subscription − HUI-paid cost. AI is on the customer's key (B
 ### Task 6: The daily run pipeline
 
 **Files:**
-- Create: `src/lib/daily/pipeline.ts`, `src/lib/daily/score.ts`, `src/lib/daily/readout-types.ts` (created in Task 1, finalized here)
+- Create: `src/lib/daily/pipeline.ts`, `src/lib/daily/score.ts`, `src/lib/daily/readout-types.ts`
 - Test: `tests/lib/daily/pipeline.test.ts`, `tests/lib/daily/score.test.ts`
 
 **Interfaces:**
@@ -298,7 +298,7 @@ Profit per site = subscription − HUI-paid cost. AI is on the customer's key (B
     - selects entitled, enabled sites with local `hour >= dailyHour`;
     - inserts `runs` rows with `type 'daily'`, `mode 'paid'`, `tokenBudget 0`, `localDate` and `full = isFullCrawlDay(...)`, using `ON CONFLICT DO NOTHING` on the partial unique index;
     - returns only the rows actually inserted.
-  - **Trigger task `daily-run`:** payload `{ runId }`, `machine: "small-1x"`, `maxDuration: 600`, queue `{ name: "daily-run", concurrencyLimit: 10 }`, the same retry policy as `audit-run`, and `onFailure` → `markRunAbandoned` + `notifyDailyOutcome` (Task 8).
+  - **Trigger task `daily-run`:** payload `{ runId }`, `machine: "small-1x"`, `maxDuration: 600`, queue `{ name: "daily-run", concurrencyLimit: 10 }`, the same retry policy as `audit-run`, and `onFailure` → `markRunAbandoned` (Task 8 adds the owner notification).
   - **Scheduled task `daily-loop-dispatch`:** cron `"7 * * * *"`. It calls `createDueDailyRuns`, then `tasks.batchTrigger("daily-run", ...)` in chunks of 100, each item with `idempotencyKey` `daily:{siteId}:{localDate}` (global scope). Then it stamps `triggerRunId` and `enqueuedAt` as `enqueueAuditRun` does.
 
 - [ ] **Step 1: Write failing tests:**
@@ -317,6 +317,7 @@ Profit per site = subscription − HUI-paid cost. AI is on the customer's key (B
 
 **Files:**
 - Create: `src/lib/daily/notify.ts`
+- Modify: `src/trigger/daily-run.ts` (call it at the end of `run` and in `onFailure`, best-effort)
 - Test: `tests/lib/daily/notify.test.ts`
 
 **Interfaces:**
@@ -341,7 +342,7 @@ Profit per site = subscription − HUI-paid cost. AI is on the customer's key (B
   - `src/app/sites/[siteId]/page.tsx`
   - `src/lib/daily/view.ts`
   - `src/components/site/readout.tsx`, `src/components/site/gsc-card.tsx`
-- Modify: `src/app/sites/[siteId]` loading/Suspense per `cacheComponents` (read `node_modules/next/dist/docs/` for dynamic APIs under Suspense first)
+- Note: `cacheComponents` is on, so session and DB reads go under `<Suspense>`. Read the matching guide in `node_modules/next/dist/docs/` first (AGENTS.md).
 - Test: `tests/lib/daily/view.test.ts`, `tests/components/site-readout.test.tsx`
 
 **Interfaces:**
