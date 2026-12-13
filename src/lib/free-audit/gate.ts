@@ -93,7 +93,7 @@ export async function requestFreeAudit(args: {
       await tx.insert(freeAuditClaims).values({ userId: user.id, domain: target.domain, ip, runId: run.id, createdAt: now });
 
       const reserved = await reserveSpend(tx as unknown as Db, day, FREE_TOKEN_BUDGET, dailyTokenCap);
-      if (reserved) await tx.update(runs).set({ spendReserved: true }).where(eq(runs.id, run.id));
+      if (reserved) await tx.update(runs).set({ spendReserved: true, spendDay: day }).where(eq(runs.id, run.id));
       return { runId: run.id, reserved };
     });
   } catch (err) {
@@ -109,7 +109,7 @@ export async function requestFreeAudit(args: {
   } catch {
     // Could not hand off to the worker: give the budget back and leave the run for the hourly release.
     await db.transaction(async (tx) => {
-      await tx.update(runs).set({ spendReserved: false }).where(eq(runs.id, result.runId));
+      await tx.update(runs).set({ spendReserved: false, spendDay: null }).where(eq(runs.id, result.runId));
       await releaseSpend(tx as unknown as Db, day, FREE_TOKEN_BUDGET);
     });
     return { kind: "queued", runId: result.runId };

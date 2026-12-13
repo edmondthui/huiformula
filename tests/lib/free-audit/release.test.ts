@@ -33,6 +33,8 @@ describe("releaseQueuedFreeAudits", () => {
     expect(enqueue.mock.calls.map((c) => c[0])).toEqual([r1, r2]);
     const [spend] = await db.select().from(platformSpendDaily);
     expect(spend.tokens).toBe(FREE_TOKEN_BUDGET * 2);
+    const [first] = await db.select({ d: runs.spendDay }).from(runs).where(eq(runs.id, r1));
+    expect(first.d).toBe("2026-12-12");
     // r3 still queued; a second pass with no headroom starts nothing
     expect(await releaseQueuedFreeAudits({ db, now: T0, dailyTokenCap: FREE_TOKEN_BUDGET * 2, enqueue })).toEqual([]);
     const [row] = await db.select().from(runs).where(eq(runs.id, r3));

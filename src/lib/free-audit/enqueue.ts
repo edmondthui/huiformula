@@ -10,8 +10,17 @@ import type { auditRun } from "@/trigger/audit";
  * scoped to the parent run when called from inside a task), so the API route and the hourly
  * release dedupe against each other and a retried hand-off never double-runs.
  */
-export async function enqueueAuditRun(runId: string, database: Db = db): Promise<void> {
+export async function enqueueAuditRun(runId: string, database: Db = db, opts: { fresh?: boolean } = {}): Promise<void> {
   const idempotencyKey = await idempotencyKeys.create(runId, { scope: "global" });
+  if (opts.fresh) {
+    // Retry of a stuck hand-off: forget the old key so Trigger creates a real new run instead of
+    // returning the stuck one. Best-effort; the atomic pipeline claim keeps a double run safe.
+    try {
+      await idempotencyKeys.reset("audit-run", idempotencyKey);
+    } catch (err) {
+      console.warn("idempotency key reset failed:", err instanceof Error ? err.name : "unknown error");
+    }
+  }
   const handle = await tasks.trigger<typeof auditRun>("audit-run", { runId }, { idempotencyKey });
   // An idempotent re-trigger returns the same handle, so overwriting is harmless. The link powers
   // live progress only: a failure to store it must never fail the hand-off.

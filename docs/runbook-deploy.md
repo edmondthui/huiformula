@@ -5,7 +5,7 @@ HUI runs as two deployables that share one Postgres database:
 - **Web app** on Vercel (Next.js): landing page, auth, `POST /api/free-audit`, report pages.
 - **Worker** on Trigger.dev v4: the `audit-run` task (crawl, checks, AI review, report) and
   the hourly `release-queued-free-audits` schedule, and the `reap-stuck-runs` schedule (every
-  10 minutes): a free run handed off but never started is re-triggered once, then failed cleanly
+  10 minutes at :05, :15, ...): a free run handed off but never started is re-triggered once, then failed cleanly
   (claim + spend released, owner emailed). Both schedules must be active in the HUI project.
 - The web app refuses to trigger audits (run stays queued, logs `Trigger.dev key does not belong
   to the HUI production project`) unless `TRIGGER_SECRET_KEY` can see the `release-queued-free-audits`

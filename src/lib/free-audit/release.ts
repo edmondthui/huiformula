@@ -28,7 +28,7 @@ export async function releaseQueuedFreeAudits(args: {
     const took = await db.transaction(async (tx) => {
       const flipped = await tx
         .update(runs)
-        .set({ spendReserved: true })
+        .set({ spendReserved: true, spendDay: day })
         .where(and(eq(runs.id, run.id), eq(runs.status, "queued"), eq(runs.spendReserved, false)))
         .returning({ id: runs.id });
       if (flipped.length === 0) return false; // another pass took it
@@ -47,7 +47,7 @@ export async function releaseQueuedFreeAudits(args: {
       started.push(run.id);
     } catch {
       await db.transaction(async (tx) => {
-        await tx.update(runs).set({ spendReserved: false }).where(eq(runs.id, run.id));
+        await tx.update(runs).set({ spendReserved: false, spendDay: null }).where(eq(runs.id, run.id));
         await releaseSpend(tx as unknown as Db, day, run.budget);
       });
       break; // the queue backend is unhappy; retry next hour

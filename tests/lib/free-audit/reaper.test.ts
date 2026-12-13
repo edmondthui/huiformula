@@ -59,23 +59,37 @@ describe("reapStuckRuns candidates", () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  it("treats a reserved run with enqueued_at NULL (pre-change row) as a candidate", async () => {
-    const id = await startedRun({ enqueuedAt: null, triggerRunId: null });
+  it("treats a legacy reserved run (enqueued_at NULL, trigger_run_id set) as a candidate", async () => {
+    const id = await startedRun({ enqueuedAt: null });
     expect((await reap()).requeued).toEqual([id]);
+  });
+
+  it("never touches a hand-off in flight (enqueued_at NULL and trigger_run_id NULL)", async () => {
+    const id = await startedRun({ enqueuedAt: null, triggerRunId: null });
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    expect((await get(id)).requeueCount).toBe(0);
+    expect(enqueue).not.toHaveBeenCalled();
   });
 });
 
 describe("reapStuckRuns trigger run state", () => {
-  it.each(["QUEUED", "DEQUEUED", "EXECUTING", "WAITING"])("skips a %s trigger run under 30 minutes old", async (status) => {
-    const id = await startedRun();
-    info = { status, createdAt: minsAgo(29) };
+  it.each(["EXECUTING", "WAITING"])("never treats a %s trigger run as stuck, however old", async (status) => {
+    const id = await startedRun({ enqueuedAt: minsAgo(60 * 10) });
+    info = { status, createdAt: minsAgo(60 * 10) };
     expect(await reap()).toEqual({ requeued: [], failed: [] });
     expect((await get(id)).requeueCount).toBe(0);
   });
 
-  it("treats an active trigger run older than 30 minutes as stuck", async () => {
-    const id = await startedRun();
-    info = { status: "QUEUED", createdAt: minsAgo(31) };
+  it.each(["QUEUED", "DEQUEUED", "DELAYED"])("%s is just backlog under 2 hours since enqueue", async (status) => {
+    const id = await startedRun({ enqueuedAt: minsAgo(119) });
+    info = { status, createdAt: minsAgo(119) };
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    expect((await get(id)).requeueCount).toBe(0);
+  });
+
+  it.each(["QUEUED", "DEQUEUED", "DELAYED"])("%s is stuck after 2 hours since enqueue", async (status) => {
+    const id = await startedRun({ enqueuedAt: minsAgo(121) });
+    info = { status, createdAt: minsAgo(121) };
     expect((await reap()).requeued).toEqual([id]);
   });
 
@@ -88,13 +102,26 @@ describe("reapStuckRuns trigger run state", () => {
     },
   );
 
-  it.each([["not found", null], ["retrieve throws", new Error("boom")]] as const)("%s is stuck", async (_n, v) => {
+  it("a 404 (null) is stuck", async () => {
     const id = await startedRun();
-    info = v;
+    info = null;
     expect((await reap()).requeued).toEqual([id]);
   });
 
-  it("no trigger_run_id is stuck", async () => {
+  it("any other retrieve error skips the run this pass: nothing changes, warning names the HUI run id", async () => {
+    const id = await startedRun({ requeueCount: 1 });
+    info = new Error("503 from trigger");
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    const run = await get(id);
+    expect(run.status).toBe("queued");
+    expect(run.requeueCount).toBe(1);
+    expect(run.spendReserved).toBe(true);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).toContain(id);
+  });
+
+  it("no trigger_run_id (with an old enqueued_at) is stuck", async () => {
     const id = await startedRun({ triggerRunId: null });
     expect((await reap()).requeued).toEqual([id]);
   });
@@ -133,6 +160,25 @@ describe("reapStuckRuns actions", () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
+  it("the gate records the reservation day", async () => {
+    const id = await startedRun();
+    expect((await get(id)).spendDay).toBe("2026-12-12");
+  });
+
+  it.each([["another day", "2026-12-11"], ["legacy NULL", null]] as const)(
+    "does not touch the spend totals when spend_day is %s, but still frees the run",
+    async (_n, day) => {
+      const id = await startedRun({ requeueCount: 1, spendDay: day });
+      expect(await reap()).toEqual({ requeued: [], failed: [id] });
+      const run = await get(id);
+      expect(run.spendReserved).toBe(false);
+      expect(run.status).toBe("failed");
+      const [spend] = await db.select().from(platformSpendDaily);
+      expect(spend!.tokens).toBe(FREE_TOKEN_BUDGET);
+      expect(notify).toHaveBeenCalledWith(id);
+    },
+  );
+
   it("spend release never goes below zero", async () => {
     const id = await startedRun({ requeueCount: 1 });
     await db.update(platformSpendDaily).set({ tokens: 10 });
@@ -169,6 +215,20 @@ describe("reapStuckRuns concurrency guard", () => {
     expect(notify).not.toHaveBeenCalled();
     const [spend] = await db.select().from(platformSpendDaily);
     expect(spend!.tokens).toBe(FREE_TOKEN_BUDGET);
+  });
+
+  it("does not re-trigger a run whose reservation was released concurrently", async () => {
+    const id = await startedRun();
+    const r = await reapStuckRuns({
+      db, now: NOW, enqueue, notify,
+      retrieveTriggerRun: async () => {
+        await db.update(runs).set({ spendReserved: false }).where(eq(runs.id, id));
+        return null;
+      },
+    });
+    expect(r.requeued).toEqual([]);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect((await get(id)).requeueCount).toBe(0);
   });
 
   it("does not re-trigger a run claimed concurrently", async () => {

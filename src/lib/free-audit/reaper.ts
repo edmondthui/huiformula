@@ -1,4 +1,4 @@
-import { and, eq, isNull, lt, or } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, lt, or } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { releaseFreeAuditClaim } from "./claim";
@@ -8,9 +8,11 @@ import { releaseSpend, utcDay } from "./spend";
 export const REAPED_RUN_MESSAGE = "This audit could not start. It did not use up your free audit.";
 
 const MIN_AGE_MS = 10 * 60 * 1000;
-const SLOW_LIMIT_MS = 30 * 60 * 1000;
-/** Trigger.dev run states in which the run is making progress (or about to). */
-const ACTIVE = new Set(["QUEUED", "DEQUEUED", "EXECUTING", "WAITING"]);
+const BACKLOG_LIMIT_MS = 2 * 60 * 60 * 1000;
+/** Executing runs are bounded by maxDuration / onFailure, so the reaper never touches them. */
+const RUNNING = new Set(["EXECUTING", "WAITING"]);
+/** Waiting for capacity: legitimately slow under backlog, stuck only after BACKLOG_LIMIT_MS. */
+const BACKLOGGED = new Set(["QUEUED", "DEQUEUED", "DELAYED"]);
 
 export interface TriggerRunInfo {
   status: string;
@@ -22,8 +24,9 @@ export interface TriggerRunInfo {
  * PENDING_VERSION, expired...) and unsticks them. First time: re-trigger once. Second time: fail
  * the run cleanly (fixed copy, claim + spend released, owner emailed).
  *
- * Note: the re-trigger uses the same global idempotency key. If Trigger dedupes it to the stuck
- * run, nothing changes and the next pass fails the run cleanly. That is acceptable.
+ * Re-triggering goes through the caller's `enqueue`, which resets the global idempotency key first
+ * (enqueueAuditRun fresh mode) so the retry is a real new Trigger run; the atomic pipeline claim
+ * keeps an accidental double run safe.
  *
  * Every write is guarded by `status = 'queued' AND claimed_by IS NULL`, so a run a worker claims
  * concurrently is never touched. Logs carry HUI run ids only.
@@ -31,6 +34,7 @@ export interface TriggerRunInfo {
 export async function reapStuckRuns(args: {
   db: Db;
   now: Date;
+  /** Resolves null ONLY when Trigger says the run does not exist (404); throws on any other error. */
   retrieveTriggerRun: (triggerRunId: string) => Promise<TriggerRunInfo | null>;
   enqueue: (runId: string) => Promise<void>;
   notify: (runId: string) => Promise<void>;
@@ -38,37 +42,46 @@ export async function reapStuckRuns(args: {
   const { db, now, retrieveTriggerRun, enqueue, notify } = args;
   const cutoff = new Date(now.getTime() - MIN_AGE_MS);
   const candidates = await db
-    .select({ id: runs.id, triggerRunId: runs.triggerRunId, requeueCount: runs.requeueCount, budget: runs.tokenBudget })
+    .select({ id: runs.id, triggerRunId: runs.triggerRunId, requeueCount: runs.requeueCount, budget: runs.tokenBudget, spendDay: runs.spendDay, enqueuedAt: runs.enqueuedAt })
     .from(runs)
     .where(
       and(
         eq(runs.status, "queued"),
         eq(runs.spendReserved, true),
         isNull(runs.claimedBy),
-        or(isNull(runs.enqueuedAt), lt(runs.enqueuedAt, cutoff)),
+        or(
+          lt(runs.enqueuedAt, cutoff),
+          // Pre-change rows only; a NULL enqueued_at without a trigger run is a hand-off in flight.
+          and(isNull(runs.enqueuedAt), isNotNull(runs.triggerRunId)),
+        ),
       ),
     );
 
   const requeued: string[] = [];
   const failed: string[] = [];
   for (const run of candidates) {
-    let reason: string | null = null; // null = healthy, just slow
+    let reason: string | null = null; // null = healthy (executing, or just slow)
     if (!run.triggerRunId) {
       reason = "no trigger run recorded";
     } else {
-      let info: TriggerRunInfo | null = null;
+      let info: TriggerRunInfo | null;
       try {
         info = await retrieveTriggerRun(run.triggerRunId);
       } catch {
-        info = null;
+        // Transient Trigger error: not evidence of a stuck run. Leave it for the next pass.
+        console.warn(`reaper: could not read Trigger state for run ${run.id}; skipping`);
+        continue;
       }
-      if (!info) reason = "trigger run not found or unreadable";
-      else if (!ACTIVE.has(info.status)) reason = `trigger run status ${info.status}`;
-      else if (now.getTime() - info.createdAt.getTime() >= SLOW_LIMIT_MS) reason = `trigger run still ${info.status} after 30 minutes`;
+      if (!info) reason = "trigger run not found";
+      else if (RUNNING.has(info.status)) reason = null;
+      else if (BACKLOGGED.has(info.status)) {
+        const since = run.enqueuedAt ?? info.createdAt;
+        if (now.getTime() - since.getTime() >= BACKLOG_LIMIT_MS) reason = `trigger run still ${info.status} after 2 hours`;
+      } else reason = `trigger run status ${info.status}`;
     }
     if (reason === null) continue;
 
-    const unclaimed = and(eq(runs.id, run.id), eq(runs.status, "queued"), isNull(runs.claimedBy));
+    const unclaimed = and(eq(runs.id, run.id), eq(runs.status, "queued"), isNull(runs.claimedBy), eq(runs.spendReserved, true));
     if (run.requeueCount === 0) {
       const bumped = await db
         .update(runs)
@@ -90,11 +103,13 @@ export async function reapStuckRuns(args: {
       const done = await tx
         .update(runs)
         .set({ status: "failed", error: REAPED_RUN_MESSAGE, internalError: `reaper: ${reason}`, finishedAt: now, spendReserved: false })
-        .where(and(unclaimed, eq(runs.spendReserved, true)))
+        .where(unclaimed)
         .returning({ id: runs.id });
       if (done.length === 0) return false;
       await releaseFreeAuditClaim(tx as unknown as Db, run.id, now);
-      await releaseSpend(tx as unknown as Db, utcDay(now), run.budget);
+      // Only give tokens back to the day row they were taken from; otherwise (other day, legacy
+      // NULL) leave the totals alone: failing closed on money beats guessing.
+      if (run.spendDay === utcDay(now)) await releaseSpend(tx as unknown as Db, run.spendDay, run.budget);
       return true;
     });
     if (!didFail) continue;

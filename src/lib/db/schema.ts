@@ -46,6 +46,8 @@ export const runs = pgTable("runs", {
   internalError: text("internal_error"),
   /** Trigger run id that owns this run; makes claiming atomic across concurrent attempts. */
   claimedBy: text("claimed_by"),
+  /** UTC day (YYYY-MM-DD) whose platform_spend_daily row holds this run's reservation; null = none/legacy. */
+  spendDay: date("spend_day", { mode: "string" }),
   /** Handle id of the Trigger.dev run executing this run; lets the owner subscribe to live progress. */
   triggerRunId: text("trigger_run_id"),
   /** When the Trigger.dev hand-off last returned; the stuck-run reaper measures age from here. */

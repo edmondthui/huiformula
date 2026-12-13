@@ -131,3 +131,27 @@ describe("enqueueAuditRun stamps enqueued_at", () => {
     expect(row!.enqueuedAt!.getTime()).toBeGreaterThanOrEqual(t0 - 1000);
   });
 });
+
+describe("enqueueAuditRun fresh mode", () => {
+  it("resets the global idempotency key before re-triggering; a failed reset does not block it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const order: string[] = [];
+    const reset = vi.fn(async () => { order.push("reset"); });
+    const trigger = vi.fn(async () => { order.push("trigger"); return { id: "run_new" }; });
+    vi.doMock("@trigger.dev/sdk", () => ({
+      idempotencyKeys: { create: vi.fn(async () => "key"), reset },
+      tasks: { trigger },
+    }));
+    const { enqueueAuditRun } = await import("@/lib/free-audit/enqueue");
+    const { createTestDb } = await import("../../helpers/db");
+    const db = await createTestDb();
+    await enqueueAuditRun("r1", db, { fresh: true });
+    expect(reset).toHaveBeenCalledWith("audit-run", "key");
+    expect(order).toEqual(["reset", "trigger"]);
+    reset.mockRejectedValueOnce(new Error("nope"));
+    await expect(enqueueAuditRun("r1", db, { fresh: true })).resolves.toBeUndefined();
+    expect(trigger).toHaveBeenCalledTimes(2);
+    await enqueueAuditRun("r1", db);
+    expect(reset).toHaveBeenCalledTimes(2);
+  });
+});

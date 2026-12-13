@@ -1,5 +1,5 @@
 {
-  "id": "9f5b99ad-8f38-4a44-97b2-34f18d2f6eef",
+  "id": "aebd2abc-c1ab-4eb4-b4aa-f92034d4cd7b",
   "prevId": "3a9f9185-389e-4fd0-b024-6c16d875590f",
   "version": "7",
   "dialect": "postgresql",
@@ -625,6 +625,12 @@
         "claimed_by": {
           "name": "claimed_by",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "spend_day": {
+          "name": "spend_day",
+          "type": "date",
           "primaryKey": false,
           "notNull": false
         },
