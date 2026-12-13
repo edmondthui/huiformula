@@ -17,6 +17,16 @@ export interface CrawlOptions {
   maxBytes?: number;
   fetchImpl?: FetchLike;
   userAgent?: string;
+  /** Stored pages keyed by canonical URL. Consulted only when `conditional` is true. */
+  previous?: ReadonlyMap<string, PreviousPage>;
+  /** Send If-None-Match / If-Modified-Since for URLs found in `previous`. Default false. */
+  conditional?: boolean;
+}
+
+export interface PreviousPage {
+  etag: string | null;
+  lastModified: string | null;
+  snapshot: PageSnapshot;
 }
 
 export type SkipReason = "robots" | "non_html" | "too_large" | "off_site" | "cap" | "error";
@@ -31,6 +41,12 @@ export interface CrawlResult {
   skipped: { url: string; reason: SkipReason; detail?: string }[];
   blocked: boolean;
   httpsRedirect: boolean | null;
+  /** fetches: page requests that got a response; notModified: those answered 304; bytes: page body bytes downloaded. */
+  stats: { fetches: number; notModified: number; bytes: number };
+  /** Validators from the response headers of each 2xx page fetched, keyed by final URL. */
+  validators: Map<string, { etag: string | null; lastModified: string | null }>;
+  /** URLs whose snapshot was reused from `previous` because of a 304. */
+  reused: Set<string>;
 }
 
 const DEFAULT_UA = "HUIbot/1.0 (+https://huiformula.com/bot)";
@@ -62,9 +78,9 @@ function decoderFor(contentType: string | null): TextDecoder {
 }
 
 /** Reads at most maxBytes of the body, cancelling the stream if there is more. */
-async function readBody(res: Response, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
+async function readBody(res: Response, maxBytes: number): Promise<{ text: string; truncated: boolean; bytes: number }> {
   const decoder = decoderFor(res.headers.get("content-type"));
-  if (!res.body) return { text: "", truncated: false };
+  if (!res.body) return { text: "", truncated: false, bytes: 0 };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -92,7 +108,7 @@ async function readBody(res: Response, maxBytes: number): Promise<{ text: string
     buf.set(c, off);
     off += c.length;
   }
-  return { text: decoder.decode(buf), truncated };
+  return { text: decoder.decode(buf), truncated, bytes: total };
 }
 
 type Hop =
@@ -129,23 +145,27 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
     started(Date.now());
   }
 
-  async function request(url: string): Promise<Response> {
+  async function request(url: string, extraHeaders?: Record<string, string>): Promise<Response> {
     await throttle(url);
     return fetchImpl(url, {
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
-      headers: { "User-Agent": userAgent, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5" },
+      headers: { "User-Agent": userAgent, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5", ...extraHeaders },
     });
   }
 
   /** Fetches url following same-site redirects manually (each hop goes through fetchImpl). */
-  async function fetchFollowing(url: string, allowed: (u: string) => boolean = () => true): Promise<Hop | { kind: "robots"; url: string }> {
+  async function fetchFollowing(
+    url: string,
+    allowed: (u: string) => boolean = () => true,
+    headersFor?: (u: string) => Record<string, string> | undefined,
+  ): Promise<Hop | { kind: "robots"; url: string }> {
     const chain: string[] = [];
     let current = url;
     for (;;) {
       let res: Response;
       try {
-        res = await request(current);
+        res = await request(current, headersFor?.(current));
       } catch (e) {
         return { kind: "error", detail: errMsg(e) };
       }
@@ -175,6 +195,21 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
     }
     return (await readBody(hop.res, cap)).text;
   }
+
+  const conditional = opts.conditional === true;
+  const previous = opts.previous;
+  const stats = { fetches: 0, notModified: 0, bytes: 0 };
+  const validators: CrawlResult["validators"] = new Map();
+  const reused = new Set<string>();
+  const validatorHeaders = (url: string): Record<string, string> | undefined => {
+    if (!conditional || !previous) return undefined;
+    const prev = previous.get(url);
+    if (!prev) return undefined;
+    const h: Record<string, string> = {};
+    if (prev.etag) h["If-None-Match"] = prev.etag;
+    if (prev.lastModified) h["If-Modified-Since"] = prev.lastModified;
+    return Object.keys(h).length > 0 ? h : undefined;
+  };
 
   const skipped: CrawlResult["skipped"] = [];
   const pages: PageSnapshot[] = [];
@@ -235,7 +270,7 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
   for (const u of sitemap.urls) enqueue(u);
 
   async function crawlOne(url: string): Promise<void> {
-    const hop = await fetchFollowing(url, robots.isAllowed);
+    const hop = await fetchFollowing(url, robots.isAllowed, validatorHeaders);
     if (hop.kind === "error") return void skipped.push({ url, reason: "error", detail: hop.detail });
     if (hop.kind === "off_site") return void skipped.push({ url, reason: "off_site", detail: hop.target });
     if (hop.kind === "robots") return void skipped.push({ url: hop.url, reason: "robots" });
@@ -248,17 +283,32 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
       }
       seen.add(finalUrl);
     }
+    stats.fetches++;
+    if (res.status === 304) {
+      await discard(res);
+      const prev = conditional ? previous?.get(finalUrl) : undefined;
+      if (!prev) return void skipped.push({ url: finalUrl, reason: "error", detail: "unexpected 304 Not Modified" });
+      stats.notModified++;
+      reused.add(finalUrl);
+      pages.push(prev.snapshot);
+      for (const link of prev.snapshot.internalLinks) if (isSameSite(link, origin)) enqueue(link);
+      return;
+    }
     const contentType = res.headers.get("content-type");
     if (!isHtmlType(contentType)) {
       observed.push({ status: res.status, challenge: false });
       await discard(res);
       return void skipped.push({ url: finalUrl, reason: "non_html", detail: contentType ?? undefined });
     }
-    let body: { text: string; truncated: boolean };
+    let body: { text: string; truncated: boolean; bytes: number };
     try {
       body = await readBody(res, maxBytes);
     } catch (e) {
       return void skipped.push({ url: finalUrl, reason: "error", detail: errMsg(e) });
+    }
+    stats.bytes += body.bytes;
+    if (res.status >= 200 && res.status < 300) {
+      validators.set(finalUrl, { etag: res.headers.get("etag"), lastModified: res.headers.get("last-modified") });
     }
     const lower = body.text.toLowerCase();
     observed.push({ status: res.status, challenge: CHALLENGE_MARKERS.some((m) => lower.includes(m)) });
@@ -318,5 +368,8 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
     skipped,
     blocked,
     httpsRedirect,
+    stats,
+    validators,
+    reused,
   };
 }

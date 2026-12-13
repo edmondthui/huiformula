@@ -46,6 +46,9 @@ function makeCrawl(overrides: Partial<CrawlResult> = {}): CrawlResult {
     skipped: [],
     blocked: false,
     httpsRedirect: true,
+    stats: { fetches: 0, notModified: 0, bytes: 0 },
+    validators: new Map(),
+    reused: new Set(),
     ...overrides,
   };
 }
