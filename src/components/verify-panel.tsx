@@ -1,0 +1,41 @@
+"use client";
+
+import { useSearchParams } from "next/navigation";
+import { useState } from "react";
+import { authClient } from "@/lib/auth/client";
+
+export function VerifyPanel() {
+  const params = useSearchParams();
+  const email = params.get("email") ?? "";
+  const url = params.get("url");
+  const [state, setState] = useState<"idle" | "sent" | "error">("idle");
+
+  async function resend() {
+    const callbackURL = url ? `/start?url=${encodeURIComponent(url)}` : "/";
+    const res = await authClient.sendVerificationEmail({ email, callbackURL });
+    setState(res.error ? "error" : "sent");
+  }
+
+  return (
+    <main className="mx-auto w-full max-w-md flex-1 px-5 py-16">
+      <h1 className="font-heading text-3xl font-semibold">Check your inbox</h1>
+      <p className="mt-3 text-muted-foreground">
+        {email ? <>HUI sent a verification link to <span className="font-medium text-foreground">{email}</span>. </> : "HUI sent you a verification link. "}
+        Open it to confirm your email{url ? <>, and your free audit of <span className="break-all font-medium text-foreground">{url}</span> starts automatically</> : null}.
+      </p>
+      {email ? (
+        <div className="mt-6">
+          <button
+            type="button" onClick={resend}
+            className="h-10 rounded-lg border bg-card px-4 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            Resend the email
+          </button>
+          <p role="status" className="mt-2 text-sm text-muted-foreground">
+            {state === "sent" ? "Sent. It can take a minute to arrive." : state === "error" ? "Could not resend right now. Try again shortly." : ""}
+          </p>
+        </div>
+      ) : null}
+    </main>
+  );
+}

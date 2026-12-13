@@ -29,6 +29,13 @@
       "when": 1797120224527,
       "tag": "0003_run_notified_at",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797120517882,
+      "tag": "0004_waitlist",
+      "breakpoints": true
     }
   ]
 }

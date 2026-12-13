@@ -116,6 +116,13 @@ export const platformSpendDaily = pgTable("platform_spend_daily", {
   tokens: integer("tokens").notNull().default(0),
 });
 
+/** Pricing-page email capture (placeholder until billing ships). */
+export const waitlist = pgTable("waitlist", {
+  id: id(),
+  email: text("email").notNull().unique(),
+  createdAt: createdAt(),
+});
+
 // Better Auth tables (generated with the Better Auth CLI; ids are text, `user.id` is the accountId for now).
 export const user = pgTable("user", {
   id: text("id").primaryKey(),

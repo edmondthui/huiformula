@@ -69,7 +69,7 @@ export class AuditRunError extends Error {
 }
 
 const CATEGORIES = Object.keys(WEIGHTS) as Category[];
-const BLOCKED_REASON = "Crawl blocked by the site (bot protection or access denied)";
+export const BLOCKED_REASON = "Crawl blocked by the site (bot protection or access denied)";
 const NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_SOCKET"]);
 const CHUNK = 500;
 

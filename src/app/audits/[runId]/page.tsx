@@ -1,0 +1,34 @@
+import { headers } from "next/headers";
+import { notFound, redirect } from "next/navigation";
+import { Suspense } from "react";
+import { AuditProgress } from "@/components/audit-progress";
+import { ReportView } from "@/components/report/report-view";
+import { getSessionUser } from "@/lib/auth/auth";
+import { db } from "@/lib/db/client";
+import { buildReportView, getOwnedRun } from "@/lib/report/view";
+
+// Session, DB and params are all request-time data: read only inside this component, under <Suspense>.
+async function AuditContent({ params }: { params: Promise<{ runId: string }> }) {
+  const { runId } = await params;
+  const user = await getSessionUser(await headers());
+  if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/audits/${runId}`)}`);
+
+  const run = await getOwnedRun(db, runId, user.id);
+  if (!run) notFound();
+
+  if (run.status === "succeeded") {
+    const report = await buildReportView(db, runId);
+    if (report) return <ReportView report={report} />;
+  }
+  return <AuditProgress runId={runId} domain={run.domain} initialStatus={run.status} initialError={run.error} />;
+}
+
+export default function AuditPage(props: PageProps<"/audits/[runId]">) {
+  return (
+    <main className="mx-auto w-full max-w-3xl flex-1 px-5 py-10 sm:py-14">
+      <Suspense fallback={<p role="status" className="text-muted-foreground">Loading your audit.</p>}>
+        <AuditContent params={props.params} />
+      </Suspense>
+    </main>
+  );
+}
