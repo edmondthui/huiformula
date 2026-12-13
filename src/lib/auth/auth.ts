@@ -16,12 +16,18 @@ export const auth = betterAuth({
     sendOnSignUp: true,
     autoSignInAfterVerification: true,
     sendVerificationEmail: async ({ user, url }) => {
-      // Not awaited per Better Auth guidance (avoids timing side channels); failures are swallowed.
-      void sendEmail({
-        to: user.email,
-        subject: "Verify your email for HUI",
-        html: `<p>Welcome to HUI. <a href="${url}">Verify your email</a> to request your free audit.</p>`,
-      }).catch(() => {});
+      // Awaited: on serverless a floating promise can be cut off when the response returns, and
+      // after() is not guaranteed available in Better Auth's callback context. Failures are
+      // logged (name only, no secrets) and do not break signup; the user can request a resend.
+      try {
+        await sendEmail({
+          to: user.email,
+          subject: "Verify your email for HUI",
+          html: `<p>Welcome to HUI. <a href="${url}">Verify your email</a> to request your free audit.</p>`,
+        });
+      } catch (err) {
+        console.error("verification email failed:", err instanceof Error ? err.name : "unknown");
+      }
     },
   },
   // Google is only enabled when both credentials are set.

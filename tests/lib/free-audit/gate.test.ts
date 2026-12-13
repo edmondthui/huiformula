@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { createTestDb } from "../../helpers/db";
 import type { Db } from "@/lib/db/client";
 import { freeAuditClaims, platformSpendDaily, runs } from "@/lib/db/schema";
-import { requestFreeAudit, FREE_TOKEN_BUDGET } from "@/lib/free-audit/gate";
+import { requestFreeAudit, mapUniqueViolation, FREE_TOKEN_BUDGET } from "@/lib/free-audit/gate";
 
 const NOW = new Date("2026-12-12T10:00:00Z");
 const CAP = 1_000_000;
@@ -50,7 +50,8 @@ describe("requestFreeAudit", () => {
     }
   });
 
-  it("concurrent claims of the same domain: exactly one wins", async () => {
+  // NOTE: PGlite serializes transactions, so this is NOT a true race; the real UNIQUE mapping is tested below.
+  it("same-domain claims issued together (serialized under PGlite): exactly one wins", async () => {
     const results = await Promise.all([
       ask({ user: verified("a"), ip: "2.2.2.1" }),
       ask({ user: verified("b"), ip: "2.2.2.2" }),
@@ -105,7 +106,8 @@ describe("requestFreeAudit", () => {
     expect(run.tokenBudget).toBe(FREE_TOKEN_BUDGET);
   });
 
-  it("concurrent starts never exceed the cap", async () => {
+  // NOTE: serialized under PGlite; asserts the cap arithmetic, not true parallelism.
+  it("starts issued together (serialized under PGlite) never exceed the cap", async () => {
     const cap = FREE_TOKEN_BUDGET * 2;
     const results = await Promise.all(
       [1, 2, 3, 4].map((i) => ask({ user: verified(`c${i}`), rawUrl: `conc${i}.com`, ip: `3.3.3.${i}`, dailyTokenCap: cap })),
@@ -122,5 +124,35 @@ describe("requestFreeAudit", () => {
     expect(d.kind).toBe("queued");
     const [spend] = await db.select().from(platformSpendDaily);
     expect(spend.tokens).toBe(0);
+  });
+
+  describe("mapUniqueViolation with real Postgres violations", () => {
+    async function seedClaim() {
+      const d = await ask({ user: verified("first"), rawUrl: "dup.com", ip: "5.5.5.5" });
+      const [claim] = await db.select().from(freeAuditClaims);
+      return { d, claim: claim! };
+    }
+    const dup = (claim: typeof freeAuditClaims.$inferSelect, over: Partial<typeof freeAuditClaims.$inferInsert>) =>
+      db.insert(freeAuditClaims).values({ userId: "x", domain: "x.com", ip: "1", runId: claim.runId, ...over });
+
+    it("duplicate domain -> domain_used", async () => {
+      const { claim } = await seedClaim();
+      const err = await dup(claim, { domain: "dup.com" }).then(() => null, (e: unknown) => e);
+      expect(err).not.toBeNull();
+      expect(mapUniqueViolation(err)).toBe("domain_used");
+    });
+    it("duplicate user_id -> account_used", async () => {
+      const { claim } = await seedClaim();
+      const err = await dup(claim, { userId: "first" }).then(() => null, (e: unknown) => e);
+      expect(err).not.toBeNull();
+      expect(mapUniqueViolation(err)).toBe("account_used");
+    });
+    it("handles flat node-postgres shapes, a wrapped cause, and ignores other errors", () => {
+      expect(mapUniqueViolation({ code: "23505", constraint: "free_audit_claims_user_id_unique" })).toBe("account_used");
+      expect(mapUniqueViolation({ code: "23505", constraint_name: "free_audit_claims_domain_unique" })).toBe("domain_used");
+      expect(mapUniqueViolation(new Error("wrapped", { cause: { code: "23505", detail: "Key (user_id)=(a) already exists." } }))).toBe("account_used");
+      expect(mapUniqueViolation(new Error("other"))).toBeNull();
+      expect(mapUniqueViolation({ code: "23503" })).toBeNull();
+    });
   });
 });

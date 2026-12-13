@@ -22,6 +22,13 @@
       "when": 1797119834203,
       "tag": "0002_auth_and_free_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797120224527,
+      "tag": "0003_run_notified_at",
+      "breakpoints": true
     }
   ]
 }

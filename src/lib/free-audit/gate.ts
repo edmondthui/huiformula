@@ -15,11 +15,17 @@ export const FREE_TOKEN_BUDGET = Math.round(estimateAuditTokens(25, 3) * 1.5);
 const IP_LIMIT = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function isUniqueViolation(err: unknown): string | null {
-  // Drizzle wraps driver errors; the Postgres error (code 23505) may be on `cause`.
-  for (let e: unknown = err, i = 0; e && typeof e === "object" && i < 4; e = (e as { cause?: unknown }).cause, i++) {
+/**
+ * Maps a Postgres unique violation (23505) to a denial reason, else null. Looks at the error and
+ * its `cause` chain (Drizzle wraps driver errors; PGlite and node-postgres/Neon differ in shape)
+ * and matches the constraint via `constraint` / `constraint_name` / `detail` / `message`.
+ */
+export function mapUniqueViolation(err: unknown): "domain_used" | "account_used" | null {
+  for (let e: unknown = err, i = 0; e && typeof e === "object" && i < 5; e = (e as { cause?: unknown }).cause, i++) {
     const pg = e as { code?: string; constraint?: string; constraint_name?: string; detail?: string; message?: string };
-    if (pg.code === "23505") return `${pg.constraint ?? pg.constraint_name ?? ""} ${pg.detail ?? ""} ${pg.message ?? ""}`;
+    if (pg.code !== "23505") continue;
+    const text = `${pg.constraint ?? ""} ${pg.constraint_name ?? ""} ${pg.detail ?? ""} ${pg.message ?? ""}`;
+    return text.includes("user_id") ? "account_used" : "domain_used";
   }
   return null;
 }
@@ -76,9 +82,9 @@ export async function requestFreeAudit(args: {
       return { runId: run.id, reserved };
     });
   } catch (err) {
-    const violation = isUniqueViolation(err);
-    if (violation === null) throw err;
-    return { kind: "denied", reason: violation.includes("user_id") ? "account_used" : "domain_used" };
+    const reason = mapUniqueViolation(err);
+    if (reason === null) throw err;
+    return { kind: "denied", reason };
   }
 
   if ("denied" in result) return { kind: "denied", reason: result.denied };

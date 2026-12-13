@@ -3,6 +3,7 @@ import { createTestDb } from "../../helpers/db";
 import type { Db } from "@/lib/db/client";
 import { requestFreeAudit } from "@/lib/free-audit/gate";
 import { notifyFreeAuditFinished } from "@/lib/free-audit/notify";
+import { eq } from "drizzle-orm";
 import { runs, user } from "@/lib/db/schema";
 
 let db: Db;
@@ -23,20 +24,39 @@ async function freeRun() {
 describe("notifyFreeAuditFinished", () => {
   it("emails the owner a link to the report", async () => {
     const runId = await freeRun();
+    await db.update(runs).set({ status: "succeeded" });
     const send = vi.fn<(m: { to: string; subject: string; html: string }) => Promise<void>>(async () => {});
-    await notifyFreeAuditFinished(db, runId, "succeeded", send);
+    await notifyFreeAuditFinished(db, runId, send);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ to: "a@b.co", subject: "Your HUI audit is ready" }));
     expect(send.mock.calls[0]![0].html).toContain(`https://hui.test/audits/${runId}`);
   });
+  it("sends nothing while the run is still queued or running", async () => {
+    const runId = await freeRun();
+    const send = vi.fn<(m: { to: string; subject: string; html: string }) => Promise<void>>(async () => {});
+    await notifyFreeAuditFinished(db, runId, send);
+    await db.update(runs).set({ status: "running" });
+    await notifyFreeAuditFinished(db, runId, send);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("sends once per run, with the message matching the DB status", async () => {
+    const runId = await freeRun();
+    await db.update(runs).set({ status: "failed" }).where(eq(runs.id, runId));
+    const send = vi.fn<(m: { to: string; subject: string; html: string }) => Promise<void>>(async () => {});
+    await notifyFreeAuditFinished(db, runId, send);
+    await notifyFreeAuditFinished(db, runId, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0].subject).toBe("Your HUI audit could not be completed");
+  });
   it("swallows email failures", async () => {
     const runId = await freeRun();
-    await expect(notifyFreeAuditFinished(db, runId, "failed", async () => { throw new Error("x"); })).resolves.toBeUndefined();
+    await db.update(runs).set({ status: "failed" });
+    await expect(notifyFreeAuditFinished(db, runId, async () => { throw new Error("x"); })).resolves.toBeUndefined();
   });
   it("skips paid runs", async () => {
     const runId = await freeRun();
-    await db.update(runs).set({ mode: "paid" });
+    await db.update(runs).set({ mode: "paid", status: "succeeded" });
     const send = vi.fn(async () => {});
-    await notifyFreeAuditFinished(db, runId, "succeeded", send);
+    await notifyFreeAuditFinished(db, runId, send);
     expect(send).not.toHaveBeenCalled();
   });
 });

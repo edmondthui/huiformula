@@ -19,7 +19,7 @@ export const auditRun = task({
   onFailure: async ({ payload }: { payload: { runId: string } }) => {
     await markRunAbandoned(db, payload.runId);
     // Final failure (abort or exhausted retries): tell the free-audit owner. Best-effort.
-    await notifyFreeAuditFinished(db, payload.runId, "failed");
+    await notifyFreeAuditFinished(db, payload.runId);
   },
   run: async (payload: { runId: string }, { ctx }) => {
     const [run] = await db.select().from(runs).where(eq(runs.id, payload.runId));
@@ -54,7 +54,7 @@ export const auditRun = task({
     };
     try {
       await executeAudit(payload.runId, deps);
-      await notifyFreeAuditFinished(db, payload.runId, "succeeded"); // best-effort, never throws
+      await notifyFreeAuditFinished(db, payload.runId); // best-effort, never throws
     } catch (err) {
       // executeAudit recorded the sanitized error (status failed unless a retry is coming).
       if (isRetryableError(err)) throw err; // Trigger retries; the run stays running meanwhile.

@@ -44,6 +44,8 @@ export const runs = pgTable("runs", {
   claimedBy: text("claimed_by"),
   startedAt: timestamp("started_at", { withTimezone: true }),
   finishedAt: timestamp("finished_at", { withTimezone: true }),
+  /** Set once when the owner was emailed that a free audit finished (exactly-once notify). */
+  notifiedAt: timestamp("notified_at", { withTimezone: true }),
 });
 
 export const runSteps = pgTable("run_steps", {
