@@ -1,3 +1,4 @@
+import { CaseStudyProof } from "@/components/case-study-proof";
 import { WaitlistForm } from "@/components/waitlist-form";
 
 export default function PricingPage() {
@@ -9,6 +10,7 @@ export default function PricingPage() {
         will tell you the day it opens.
       </p>
       <div className="mt-8"><WaitlistForm /></div>
+      <CaseStudyProof className="mt-12 border-t pt-6" />
     </main>
   );
 }

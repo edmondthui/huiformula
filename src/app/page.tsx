@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { AuditCta } from "@/components/home/audit-cta";
 import { Benefits } from "@/components/home/benefits";
+import { CaseStudyProof } from "@/components/case-study-proof";
 import { CaseStudies } from "@/components/home/case-studies";
 import { ExampleReport } from "@/components/home/example-report";
 import { Faq } from "@/components/home/faq";
@@ -33,6 +34,7 @@ export default function Home() {
             <p className="mt-3 text-sm text-muted-foreground">
               Free. No card. No AI key needed for the audit. You&apos;ll confirm your email first.
             </p>
+            <CaseStudyProof className="mt-6 max-w-xl border-t pt-5" />
           </div>
         </div>
         <ExampleReport />

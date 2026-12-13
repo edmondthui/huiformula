@@ -39,6 +39,10 @@ export type CaseStudy = {
   metric: { value: string; label: string };
   /** Full write-up, if published. */
   link?: string;
+  /** One-line result for proof lines elsewhere (hero, pricing), completing "<customer> …". */
+  headline?: string;
+  /** Short form of `disclosure` for those one-line placements. */
+  shortDisclosure?: string;
   /** Required when the business is connected to HUI, e.g. owned by its founder. Shown with the story. */
   disclosure?: string;
 };
@@ -63,6 +67,8 @@ export const caseStudies: CaseStudy[] = [
       "In the 28 days to December 9, Google sent 668 clicks, up from 59 in the 28 days before the work began. The site averaged a first-page position for 218 searches, up from 40. Orders from search went from 1 to 11 over eight weeks.",
     metric: { value: "11×", label: "clicks from Google search, 28 days vs. the 28 days before" },
     link: "/case-studies/snack-plushies",
+    headline: "went from 59 to 668 clicks from Google in eight weeks.",
+    shortDisclosure: "Our founder's own store.",
     disclosure: "Snack Plushies is owned by HUI's founder. It is where the workflow HUI runs was built and tested.",
   },
 ];

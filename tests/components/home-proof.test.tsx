@@ -66,3 +66,19 @@ describe("homepage proof", () => {
     expect(screen.getByAltText("Test Co logo")).toBeInTheDocument();
   });
 });
+
+describe("case study proof line", () => {
+  it("shows the headline, disclosure and link from proof.ts", async () => {
+    const { CaseStudyProof } = await import("@/components/case-study-proof");
+    render(<CaseStudyProof />);
+    expect(screen.getByText(/went from 59 to 668 clicks/)).toBeInTheDocument();
+    expect(screen.getByText(/Our founder's own store/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Read the case study" })).toHaveAttribute("href", "/case-studies/snack-plushies");
+  });
+
+  it("renders nothing without a case study", async () => {
+    const { CaseStudyProof } = await import("@/components/case-study-proof");
+    const { container } = render(<CaseStudyProof items={[]} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+});

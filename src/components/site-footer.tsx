@@ -10,6 +10,7 @@ export function SiteFooter() {
           <Link href="/privacy" className={link}>Privacy</Link>
           <Link href="/terms" className={link}>Terms</Link>
           <Link href="/pricing" className={link}>Pricing</Link>
+          <Link href="/case-studies/snack-plushies" className={link}>Case study</Link>
         </nav>
         <p>
           Contact: <a href="mailto:hello@postearthholdings.com" className={link}>hello@postearthholdings.com</a>
