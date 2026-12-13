@@ -94,6 +94,19 @@ describe("runChecks", () => {
       const home = makePage({ url: "https://example.com/home", redirectChain: ["https://example.com/"], robotsMeta: "noindex" });
       expect(find(makeCrawl({ pages: [about("/a"), home] }), "NOINDEX_HOME")).toHaveLength(1);
     });
+    it("home page not checked (HTTP 500): no NOINDEX_HOME from another noindex page", () => {
+      const pages = [makePage({ status: 500 }), about("/a", { robotsMeta: "noindex" })];
+      expect(find(makeCrawl({ pages }), "NOINDEX_HOME")).toHaveLength(0);
+    });
+    it("home page not checked: an http:// non-home page is not NO_HTTPS, a short non-home page is THIN", () => {
+      const pages = [
+        makePage({ status: 500 }),
+        makePage({ url: "http://example.com/a", isHttps: false }),
+        about("/b", { wordCount: 100 }),
+      ];
+      expect(find(makeCrawl({ startUrl: "http://example.com/", pages, httpsRedirect: null }), "NO_HTTPS")).toHaveLength(0);
+      expect(find(makeCrawl({ pages }), "THIN_CONTENT").map((f) => f.url)).toEqual(["https://example.com/b"]);
+    });
     it("NOINDEX_PAGE only for noindex pages listed in the sitemap", () => {
       const pages = [makePage(), about("/a", { robotsMeta: "noindex" }), about("/b", { robotsMeta: "noindex" })];
       const f = find(makeCrawl({ pages, sitemap: { found: true, urls: ["https://example.com/a/"], errors: [] } }), "NOINDEX_PAGE");

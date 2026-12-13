@@ -8,13 +8,17 @@ export const trimSlash = (u: string): string => u.replace(/\/+$/, "");
 export const hasNoindex = (p: PageSnapshot): boolean =>
   /noindex/i.test(p.robotsMeta ?? "") || /noindex/i.test(p.xRobotsTag ?? "");
 
-/** The crawl's first page: the one requested at startUrl, following its redirect chain to the final URL. */
+/**
+ * The crawl's first page: the one requested at startUrl, following its redirect chain to the
+ * final URL. Null when the start page is not among the checked pages (e.g. it returned 500):
+ * callers then skip home-page checks rather than judging some other page as the home page.
+ */
 export function findStartPage(crawl: CrawlResult, checked: PageSnapshot[]): PageSnapshot | null {
   const start = trimSlash(crawl.startUrl);
   const match = checked.find(
     (p) => trimSlash(p.url) === start || p.redirectChain.some((hop) => trimSlash(hop) === start),
   );
-  return match ?? checked[0] ?? null;
+  return match ?? null;
 }
 
 export function pathOf(url: string): string {
