@@ -9,7 +9,7 @@ describe("legal pages", () => {
     render(<PrivacyPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Privacy Policy" })).toBeTruthy();
     expect(screen.getByText("Last updated: December 13, 2026")).toBeTruthy();
-    expect(screen.getByText(/HUIbot/)).toBeTruthy();
+    expect(screen.getByText(/identifies itself as HUIbot/)).toBeTruthy();
   });
 
   it("renders the terms of service", () => {
