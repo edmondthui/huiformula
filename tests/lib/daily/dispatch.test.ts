@@ -1,14 +1,24 @@
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDueDailyRuns, dispatchDailyRuns, localDateAndHour, type DueDailyRun } from "@/lib/daily/dispatch";
 import { isFullCrawlDay } from "@/lib/daily/pipeline";
 import type { Db } from "@/lib/db/client";
-import { runs, sites } from "@/lib/db/schema";
+import { runs, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
+const savedBeta = process.env.HUI_BETA_EMAILS;
 let db: Db;
 beforeEach(async () => {
   db = await createTestDb();
+  process.env.HUI_BETA_EMAILS = "owner@example.com";
+  await db.insert(user).values([
+    { id: "acct", name: "Owner", email: "owner@example.com" },
+    { id: "plain", name: "Plain", email: "plain@example.com" },
+  ]);
+});
+afterEach(() => {
+  if (savedBeta === undefined) delete process.env.HUI_BETA_EMAILS;
+  else process.env.HUI_BETA_EMAILS = savedBeta;
 });
 
 async function addSite(over: Partial<typeof sites.$inferInsert> = {}) {
@@ -80,6 +90,12 @@ describe("createDueDailyRuns", () => {
     expect(await allRuns()).toHaveLength(0);
   });
 
+  it("daily_enabled site owned by a non-beta account gets no run (cost guard)", async () => {
+    await addSite({ accountId: "plain" });
+    expect(await createDueDailyRuns(db, at("2026-12-13T15:07:00Z"))).toEqual([]);
+    expect(await allRuns()).toHaveLength(0);
+  });
+
   it("invalid timezone falls back to UTC", async () => {
     await addSite({ timezone: "Not/AZone", dailyHour: 5 });
     expect(await createDueDailyRuns(db, at("2026-12-13T04:07:00Z"))).toEqual([]);
@@ -132,7 +148,7 @@ describe("dispatchDailyRuns", () => {
   });
 
   it("a failing chunk does not stop later chunks, and chunks hold at most 100 runs", async () => {
-    const many = Array.from({ length: 250 }, (_, i) => ({ accountId: "a", url: `https://s${i}.com`, domain: `s${i}.com`, dailyEnabled: true, timezone: "UTC", dailyHour: 0 }));
+    const many = Array.from({ length: 250 }, (_, i) => ({ accountId: "acct", url: `https://s${i}.com`, domain: `s${i}.com`, dailyEnabled: true, timezone: "UTC", dailyHour: 0 }));
     await db.insert(sites).values(many);
     vi.spyOn(console, "error").mockImplementation(() => {});
     const sizes: number[] = [];

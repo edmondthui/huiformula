@@ -15,6 +15,8 @@ export const WORKER_ENV = [
   "HUI_FREE_API_KEY",
   "HUI_FREE_BASE_URL",
   "HUI_FREE_DAILY_TOKEN_CAP",
+  // isSiteEntitled() (src/lib/daily/entitlement.ts) gates daily runs on this list in the dispatcher.
+  "HUI_BETA_EMAILS",
   "PAGESPEED_API_KEY",
   // gscClient() (src/lib/gsc/oauth.ts) reads the GSC_* pair first, then the shared sign-in pair; the worker refreshes tokens with it.
   "GSC_GOOGLE_CLIENT_ID",
