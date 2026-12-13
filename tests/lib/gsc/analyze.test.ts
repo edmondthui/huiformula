@@ -40,6 +40,20 @@ describe("analyzeGsc", () => {
     expect(r.lostQueries[0]).toMatchObject({ clicksBefore: 40, clicksNow: 0, positionBefore: 2 });
   });
 
+  it("lost query absent from a complete current list: 0 clicks, null position", () => {
+    const prev = [row({ query: "gone", clicks: 20, position: 2 })];
+    const r = analyzeGsc([row({ query: "other", clicks: 1 })], prev, noPages);
+    expect(r.lostQueries).toEqual([
+      { query: "gone", page: "https://a.test/", clicksBefore: 20, clicksNow: 0, positionBefore: 2, positionNow: null },
+    ]);
+  });
+
+  it("lost query absent from a truncated (1000-row) current list is skipped as unknown", () => {
+    const cur = Array.from({ length: 1000 }, (_, i) => row({ query: `q${i}`, clicks: 1 }));
+    const r = analyzeGsc(cur, [row({ query: "gone", clicks: 20, position: 2 })], noPages);
+    expect(r.lostQueries).toEqual([]);
+  });
+
   it("quickWins position and impression boundaries", () => {
     const cur = [
       row({ query: "p4", position: 4, impressions: 50 }),

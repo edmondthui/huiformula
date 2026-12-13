@@ -24,7 +24,14 @@ export interface GscData {
   totals: GscTotals[];
   current: GscRow[];
   previous: GscRow[];
+  /** The date ranges actually queried (inclusive, YYYY-MM-DD). */
+  windows: { current: GscWindow; previous: GscWindow };
   calls: number;
+}
+
+export interface GscWindow {
+  start: string;
+  end: string;
 }
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -118,21 +125,25 @@ export async function fetchGscData(args: {
     return query(f, args.accessToken, args.property, body);
   };
 
+  const windows = {
+    current: { start: addDays(today, -30), end: addDays(today, -3) },
+    previous: { start: addDays(today, -58), end: addDays(today, -31) },
+  };
   const totalsRows = await run({ startDate: start, endDate: addDays(today, -1), dimensions: ["date"] });
-  const current = await run({ startDate: addDays(today, -30), endDate: addDays(today, -3), dimensions: ["query", "page"], rowLimit: 1000 });
-  const previous = await run({ startDate: addDays(today, -58), endDate: addDays(today, -31), dimensions: ["query", "page"], rowLimit: 1000 });
+  const current = await run({ startDate: windows.current.start, endDate: windows.current.end, dimensions: ["query", "page"], rowLimit: 1000 });
+  const previous = await run({ startDate: windows.previous.start, endDate: windows.previous.end, dimensions: ["query", "page"], rowLimit: 1000 });
 
   return {
     totals: totalsRows.map((r) => ({ date: r.keys[0], clicks: r.clicks, impressions: r.impressions, ctr: r.ctr, position: r.position })),
     current: toRows(current),
     previous: toRows(previous),
+    windows,
     calls,
   };
 }
 
 /** Upserts daily totals and replaces both windows. Pass a transaction for atomicity. */
 export async function saveGscData(tx: Db, siteId: string, data: GscData, now: Date): Promise<void> {
-  const today = now.toISOString().slice(0, 10);
   if (data.totals.length > 0) {
     await tx
       .insert(gscDailyTotals)
@@ -148,8 +159,8 @@ export async function saveGscData(tx: Db, siteId: string, data: GscData, now: Da
       });
   }
   const windows = [
-    { window: "current" as const, startDate: addDays(today, -30), endDate: addDays(today, -3), rows: data.current },
-    { window: "previous" as const, startDate: addDays(today, -58), endDate: addDays(today, -31), rows: data.previous },
+    { window: "current" as const, startDate: data.windows.current.start, endDate: data.windows.current.end, rows: data.current },
+    { window: "previous" as const, startDate: data.windows.previous.start, endDate: data.windows.previous.end, rows: data.previous },
   ];
   for (const w of windows) {
     await tx

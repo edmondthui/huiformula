@@ -54,6 +54,10 @@ describe("fetchGscData", () => {
     expect(out.totals).toEqual([{ date: "2026-12-01", clicks: 5, impressions: 100, ctr: 0.05, position: 7.5 }]);
     expect(out.current[0]).toEqual({ query: "q", page: "https://a.test/", clicks: 3, impressions: 40, ctr: 0.075, position: 4 });
     expect(out.previous).toEqual([]);
+    expect(out.windows).toEqual({
+      current: { start: "2026-11-13", end: "2026-12-10" },
+      previous: { start: "2026-10-16", end: "2026-11-12" },
+    });
   });
 
   it("starts totals 3 days before lastStoredDate, floored at today-90", async () => {

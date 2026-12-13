@@ -11,7 +11,7 @@ export interface GscInsights {
     clicksBefore: number;
     clicksNow: number;
     positionBefore: number;
-    positionNow: number;
+    positionNow: number | null;
   }[];
   quickWins: { query: string; page: string; position: number; impressions: number }[];
   contentGaps: { query: string; impressions: number; bestPosition: number }[];
@@ -30,15 +30,18 @@ export function analyzeGsc(
     return { hasData: false, clicks: null, impressions: null, lostQueries: [], quickWins: [], contentGaps: [] };
   }
 
+  // Search Console returns at most 1000 rows; a full list means absent pairs are unknown, not lost.
+  const truncated = current.length >= 1000;
   const now = new Map(current.map((r) => [`${r.query}\u0000${r.page}`, r]));
   const lostQueries = previous
     .filter((p) => p.clicks >= 10)
-    .map((p) => {
+    .flatMap((p) => {
       const c = now.get(`${p.query}\u0000${p.page}`);
-      // A pair absent from the current window has 0 clicks; its position is unknown, so the old one is kept.
-      return { p, clicksNow: c?.clicks ?? 0, positionNow: c?.position ?? p.position };
+      if (c) return [{ p, clicksNow: c.clicks, positionNow: c.position as number | null }];
+      // Absent from a complete list: no impressions, 0 clicks, position not measured.
+      return truncated ? [] : [{ p, clicksNow: 0, positionNow: null as number | null }];
     })
-    .filter((x) => x.clicksNow <= x.p.clicks * 0.5 || x.positionNow - x.p.position >= 3)
+    .filter((x) => x.clicksNow <= x.p.clicks * 0.5 || (x.positionNow !== null && x.positionNow - x.p.position >= 3))
     .sort((a, b) => b.p.clicks - b.clicksNow - (a.p.clicks - a.clicksNow))
     .slice(0, TOP)
     .map((x) => ({
