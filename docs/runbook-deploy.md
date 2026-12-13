@@ -48,6 +48,11 @@ Do **not** put another proxy/CDN in front of Vercel without revisiting `clientIp
 (`src/lib/free-audit/handler.ts`): behind an extra proxy the first hop could be
 client-controlled.
 
+## Free-tier AI model and spend notes
+
+- Set `HUI_FREE_MODEL` to a **non-reasoning** model (or one with thinking disabled). Reasoning/thinking tokens count against each step's `maxOutputTokens` (business type 300, per-page 500-600, action plan 4,500) and would truncate output, producing partial reports.
+- `HUI_FREE_DAILY_TOKEN_CAP` bounds *reservations* (80,178 tokens per free audit), not billed tokens. Estimates assume ~3 chars/token for ASCII and 1 token per non-ASCII char; adversarial content can exceed that by up to one call per run, so worst-case real spend is about 1.4x the cap. Typical runs use far less (local e2e: 11,615). Released (failed) audits do not refund their reservation.
+
 ## Order of steps (first deploy)
 
 1. Create the Neon database; note the pooled URL.
