@@ -4,11 +4,21 @@ import { fetchCwv } from "@/lib/audit/cwv";
 import { isRetryableError, markRunAbandoned } from "@/lib/audit/pipeline";
 import { crawlSite } from "@/lib/crawl/crawler";
 import { executeDailyRun, type DailyDeps } from "@/lib/daily/pipeline";
+import { notifyDailyOutcome } from "@/lib/daily/notify";
 import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { fetchGscData, refreshAccessToken } from "@/lib/gsc/client";
 
 const MAX_ATTEMPTS = 3;
+
+/** Owner notification must never fail or retry the run; log the error name only. */
+async function notifyBestEffort(runId: string): Promise<void> {
+  try {
+    await notifyDailyOutcome(db, runId);
+  } catch (err) {
+    console.warn("daily notification failed", err instanceof Error ? err.name : "unknown");
+  }
+}
 
 export const dailyRun = task({
   id: "daily-run",
@@ -16,9 +26,10 @@ export const dailyRun = task({
   maxDuration: 600,
   queue: { name: "daily-run", concurrencyLimit: 10 },
   retry: { maxAttempts: MAX_ATTEMPTS, factor: 2, minTimeoutInMs: 1_000, maxTimeoutInMs: 30_000, randomize: true },
-  // Covers timeouts / crashes / exhausted retries: never leave the run queued or running. Task 8 adds the owner notification.
+  // Covers timeouts / crashes / exhausted retries: never leave the run queued or running. Then emails the owner (best-effort).
   onFailure: async ({ payload }: { payload: { runId: string } }) => {
     await markRunAbandoned(db, payload.runId);
+    await notifyBestEffort(payload.runId);
   },
   run: async (payload: { runId: string }, { ctx }) => {
     const [run] = await db.select({ id: runs.id }).from(runs).where(eq(runs.id, payload.runId));
@@ -37,6 +48,7 @@ export const dailyRun = task({
     };
     try {
       await executeDailyRun(payload.runId, deps);
+      await notifyBestEffort(payload.runId);
     } catch (err) {
       // executeDailyRun recorded the sanitized error (status failed unless a retry is coming).
       if (isRetryableError(err)) throw err; // Trigger retries; the run stays running meanwhile.
