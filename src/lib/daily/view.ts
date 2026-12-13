@@ -5,6 +5,15 @@ import { isGscBetaUser } from "@/lib/gsc/oauth";
 import type { DailyReadout } from "./readout-types";
 
 const MISSED_AFTER_MS = 48 * 3_600_000;
+/**
+ * R19: a site with daily checks off has nothing to miss. Otherwise missed = no success ever,
+ * or the last success is more than 48 h old.
+ */
+export function isMissedRun(site: { dailyEnabled: boolean; lastDailySuccessAt: Date | null }, now: Date): boolean {
+  const last = site.lastDailySuccessAt;
+  return site.dailyEnabled && (last === null || now.getTime() - last.getTime() > MISSED_AFTER_MS);
+}
+
 const TREND_DAYS = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -41,8 +50,7 @@ export async function buildSiteView(db: Db, siteId: string, accountId: string, n
   const readouts = rows.map((r) => ({ localDate: r.localDate ?? (r.data as DailyReadout).localDate, data: r.data as DailyReadout }));
 
   const last = site.lastDailySuccessAt;
-  // R19: a site with daily checks off has nothing to miss.
-  const stale = site.dailyEnabled && (last === null || now.getTime() - last.getTime() > MISSED_AFTER_MS);
+  const stale = isMissedRun(site, now);
   let missedRun: SiteView["missedRun"] = null;
   if (stale) {
     const [failed] = await db

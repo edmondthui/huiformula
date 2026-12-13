@@ -1,0 +1,105 @@
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { isMissedRun } from "@/lib/daily/view";
+import type { DailyReadout } from "@/lib/daily/readout-types";
+import type { Db } from "@/lib/db/client";
+import { auditReports, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
+
+export interface SiteCard {
+  siteId: string;
+  domain: string;
+  score: { value: number | null; partial: boolean; source: "daily" | "audit"; at: string } | null; // null = never scored
+  scoreReason: string | null;
+  daily: {
+    enabled: boolean;
+    lastRunStatus: "succeeded" | "failed" | "running" | "queued" | null;
+    lastRunAt: string | null;
+    missed: boolean;
+  };
+  gscConnected: boolean;
+  latestAuditRunId: string | null;
+}
+
+const REACHABILITY_REASON = {
+  unreachable: "HUI couldn't reach the site",
+  blocked: "The site blocked HUI's crawler",
+} as const;
+
+/** Why the latest daily score is null: the readout's own reason when it has one, else fixed copy. */
+function nullScoreReason(readout: DailyReadout): string | null {
+  if (readout.reachability === "ok") return readout.notMeasured[0]?.reason ?? null;
+  const own = readout.notMeasured.find((n) => n.reason)?.reason;
+  return own ?? REACHABILITY_REASON[readout.reachability];
+}
+
+/** One card per site the account owns (duplicates by domain are listed separately), ordered by domain then created. */
+export async function listSiteCards(db: Db, accountId: string, now: Date): Promise<SiteCard[]> {
+  const owned = await db
+    .select()
+    .from(sites)
+    .where(eq(sites.accountId, accountId))
+    .orderBy(asc(sites.domain), asc(sites.createdAt));
+  if (owned.length === 0) return [];
+  const ids = owned.map((s) => s.id);
+
+  const [lastRuns, dailyRows, auditRows, conns] = await Promise.all([
+    db
+      .selectDistinctOn([runs.siteId], { siteId: runs.siteId, status: runs.status, localDate: runs.localDate, finishedAt: runs.finishedAt, startedAt: runs.startedAt })
+      .from(runs)
+      .where(and(inArray(runs.siteId, ids), eq(runs.type, "daily")))
+      .orderBy(runs.siteId, desc(runs.localDate)),
+    db
+      .selectDistinctOn([runs.siteId], { siteId: runs.siteId, localDate: runs.localDate, data: dailyReadouts.data })
+      .from(runs)
+      .innerJoin(dailyReadouts, eq(dailyReadouts.runId, runs.id))
+      .where(and(inArray(runs.siteId, ids), eq(runs.type, "daily"), eq(runs.status, "succeeded")))
+      .orderBy(runs.siteId, desc(runs.localDate)),
+    db
+      .selectDistinctOn([runs.siteId], { siteId: runs.siteId, runId: runs.id, score: auditReports.score, partial: auditReports.partial, finishedAt: runs.finishedAt, createdAt: auditReports.createdAt })
+      .from(runs)
+      .innerJoin(auditReports, eq(auditReports.runId, runs.id))
+      .where(and(inArray(runs.siteId, ids), eq(runs.type, "audit"), eq(runs.status, "succeeded")))
+      .orderBy(runs.siteId, desc(runs.finishedAt)),
+    db
+      .select({ siteId: gscConnections.siteId, status: gscConnections.status, property: gscConnections.property })
+      .from(gscConnections)
+      .where(inArray(gscConnections.siteId, ids)),
+  ]);
+
+  const lastRunBySite = new Map(lastRuns.map((r) => [r.siteId, r]));
+  const dailyBySite = new Map(dailyRows.map((r) => [r.siteId, r]));
+  const auditBySite = new Map(auditRows.map((r) => [r.siteId, r]));
+  const gscBySite = new Map(conns.map((c) => [c.siteId, c]));
+
+  return owned.map((site): SiteCard => {
+    const daily = dailyBySite.get(site.id);
+    const audit = auditBySite.get(site.id);
+    const last = lastRunBySite.get(site.id);
+    const gsc = gscBySite.get(site.id);
+
+    let score: SiteCard["score"] = null;
+    let scoreReason: string | null = null;
+    if (daily) {
+      const readout = daily.data as DailyReadout;
+      score = { value: readout.score.score, partial: readout.score.partial, source: "daily", at: daily.localDate ?? readout.localDate };
+      if (readout.score.score === null) scoreReason = nullScoreReason(readout);
+    } else if (audit) {
+      score = { value: audit.score, partial: audit.partial, source: "audit", at: (audit.finishedAt ?? audit.createdAt).toISOString() };
+    }
+
+    const lastAt = last ? (last.finishedAt ?? last.startedAt) : null;
+    return {
+      siteId: site.id,
+      domain: site.domain,
+      score,
+      scoreReason,
+      daily: {
+        enabled: site.dailyEnabled,
+        lastRunStatus: last?.status ?? null,
+        lastRunAt: lastAt ? lastAt.toISOString() : (last?.localDate ?? null),
+        missed: isMissedRun(site, now),
+      },
+      gscConnected: gsc?.status === "active" && !!gsc.property,
+      latestAuditRunId: audit?.runId ?? null,
+    };
+  });
+}
