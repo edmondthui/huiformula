@@ -70,8 +70,12 @@ export async function createDueDailyRuns(db: Db, now: Date): Promise<DueDailyRun
   return created;
 }
 
+function previousDay(localDate: string): string {
+  return new Date(Date.parse(`${localDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+}
+
 /**
- * Today's daily runs that were created but never handed to Trigger (an earlier tick failed after the insert).
+ * Today's (and the previous local day's, for a Run now pressed after the last tick) daily runs that were created but never handed to Trigger (an earlier tick failed after the insert).
  * The unique index stops re-creation, so the dispatcher must pick these up explicitly.
  */
 export async function unenqueuedDailyRuns(db: Db, now: Date): Promise<DueDailyRun[]> {
@@ -81,7 +85,11 @@ export async function unenqueuedDailyRuns(db: Db, now: Date): Promise<DueDailyRu
     .innerJoin(sites, eq(sites.id, runs.siteId))
     .where(and(eq(runs.type, "daily"), eq(runs.status, "queued"), isNull(runs.enqueuedAt)));
   return rows
-    .filter((r) => r.localDate !== null && r.localDate === localDateAndHour(r.timezone, now).localDate)
+    .filter((r) => {
+      if (r.localDate === null) return false;
+      const today = localDateAndHour(r.timezone, now).localDate;
+      return r.localDate === today || r.localDate === previousDay(today);
+    })
     .map((r) => ({ runId: r.runId, siteId: r.siteId, localDate: r.localDate as string }));
 }
 

@@ -74,6 +74,12 @@ describe("createRunNow", () => {
     expect(await createRunNow(db, siteId, now)).toEqual({ kind: "exists", status: "queued" });
     expect(await db.select().from(runs)).toHaveLength(1);
   });
+  it("concurrent presses create exactly one run", async () => {
+    const now = new Date("2027-01-10T08:00:00Z");
+    const results = await Promise.all([createRunNow(db, siteId, now), createRunNow(db, siteId, now)]);
+    expect(results.filter((r) => r.kind === "created")).toHaveLength(1);
+    expect(await db.select().from(runs)).toHaveLength(1);
+  });
   it("reports exists when the scheduled run already exists for the local date", async () => {
     await db.insert(runs).values({ siteId, type: "daily", mode: "paid", tokenBudget: 0, localDate: "2027-01-10", status: "succeeded" });
     expect(await createRunNow(db, siteId, new Date("2027-01-10T20:00:00Z"))).toEqual({ kind: "exists", status: "succeeded" });

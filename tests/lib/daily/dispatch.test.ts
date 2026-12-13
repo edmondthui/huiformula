@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDueDailyRuns, dispatchDailyRuns, localDateAndHour, type DueDailyRun } from "@/lib/daily/dispatch";
+import { createDueDailyRuns, dispatchDailyRuns, unenqueuedDailyRuns, localDateAndHour, type DueDailyRun } from "@/lib/daily/dispatch";
 import { isFullCrawlDay } from "@/lib/daily/pipeline";
 import type { Db } from "@/lib/db/client";
 import { runs, sites, user } from "@/lib/db/schema";
@@ -136,13 +136,13 @@ describe("dispatchDailyRuns", () => {
     expect((await allRuns())[0].enqueuedAt).not.toBeNull();
   });
 
-  it("does not re-pick a previous local date's unenqueued run", async () => {
+  it("does not re-pick a run two local dates old", async () => {
     await addSite();
     vi.spyOn(console, "error").mockImplementation(() => {});
     await dispatchDailyRuns({ db, now: at("2026-12-13T10:07:00Z"), trigger: vi.fn().mockRejectedValue(new Error("x")) });
     const trigger = vi.fn(ok);
-    // Next local date, before the daily hour: yesterday's run is stale and not handed over.
-    const res = await dispatchDailyRuns({ db, now: at("2026-12-14T08:07:00Z"), trigger });
+    // Two local dates later, before the daily hour: the run is stale and not handed over.
+    const res = await dispatchDailyRuns({ db, now: at("2026-12-15T08:07:00Z"), trigger });
     expect(res.enqueued).toBe(0);
     expect(trigger).not.toHaveBeenCalled();
   });
@@ -174,5 +174,17 @@ describe("dispatchDailyRuns", () => {
     expect(trigger).not.toHaveBeenCalled();
     const [audit] = await db.select().from(runs).where(eq(runs.type, "audit"));
     expect(audit.enqueuedAt).toBeNull();
+  });
+});
+
+describe("unenqueuedDailyRuns", () => {
+  it("picks up an unenqueued queued run of the previous local date but not older ones", async () => {
+    const s = await addSite({ dailyEnabled: false });
+    await db.insert(runs).values([
+      { siteId: s.id, type: "daily", mode: "paid", tokenBudget: 0, localDate: "2027-01-09" },
+      { siteId: s.id, type: "daily", mode: "paid", tokenBudget: 0, localDate: "2027-01-08" },
+    ]);
+    const found = await unenqueuedDailyRuns(db, at("2027-01-10T15:00:00Z"));
+    expect(found.map((r) => r.localDate)).toEqual(["2027-01-09"]);
   });
 });
