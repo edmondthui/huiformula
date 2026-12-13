@@ -7,6 +7,9 @@ import { releaseSpend, utcDay } from "./spend";
 /** R21 fixed user-facing copy; the raw reason goes to internal_error only. */
 export const REAPED_RUN_MESSAGE = "This audit could not start. It did not use up your free audit.";
 
+/** Reaped non-free (beta) runs never touched a free-audit claim, so say only that nothing was charged. */
+export const REAPED_NON_FREE_MESSAGE = "This audit could not start. Nothing was charged.";
+
 const MIN_AGE_MS = 10 * 60 * 1000;
 const BACKLOG_LIMIT_MS = 2 * 60 * 60 * 1000;
 /** Executing runs are bounded by maxDuration / onFailure, so the reaper never touches them. */
@@ -42,7 +45,7 @@ export async function reapStuckRuns(args: {
   const { db, now, retrieveTriggerRun, enqueue, notify } = args;
   const cutoff = new Date(now.getTime() - MIN_AGE_MS);
   const candidates = await db
-    .select({ id: runs.id, triggerRunId: runs.triggerRunId, requeueCount: runs.requeueCount, budget: runs.tokenBudget, spendDay: runs.spendDay, enqueuedAt: runs.enqueuedAt })
+    .select({ id: runs.id, triggerRunId: runs.triggerRunId, requeueCount: runs.requeueCount, budget: runs.tokenBudget, spendDay: runs.spendDay, enqueuedAt: runs.enqueuedAt, mode: runs.mode })
     .from(runs)
     .where(
       and(
@@ -102,7 +105,7 @@ export async function reapStuckRuns(args: {
     const didFail = await db.transaction(async (tx) => {
       const done = await tx
         .update(runs)
-        .set({ status: "failed", error: REAPED_RUN_MESSAGE, internalError: `reaper: ${reason}`, finishedAt: now, spendReserved: false })
+        .set({ status: "failed", error: run.mode === "free" ? REAPED_RUN_MESSAGE : REAPED_NON_FREE_MESSAGE, internalError: `reaper: ${reason}`, finishedAt: now, spendReserved: false })
         .where(unclaimed)
         .returning({ id: runs.id });
       if (done.length === 0) return false;

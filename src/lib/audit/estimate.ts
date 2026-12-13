@@ -13,6 +13,9 @@ import {
 /** Free audits AI-review a sample of this many pages. */
 export const FREE_SAMPLE_SIZE = 3;
 
+/** Beta audits AI-review a sample of this many pages. */
+export const BETA_SAMPLE_SIZE = 8;
+
 /**
  * maxOutputTokens per AI step (passed to the model call; counted in every estimate).
  * - business_type: one enum, a confidence and a 1-2 sentence summary (~100 tokens) -> 300.

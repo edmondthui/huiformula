@@ -4,7 +4,7 @@ import { createTestDb } from "../../helpers/db";
 import type { Db } from "@/lib/db/client";
 import { freeAuditClaims, platformSpendDaily, runs, sites } from "@/lib/db/schema";
 import { requestFreeAudit, FREE_TOKEN_BUDGET } from "@/lib/free-audit/gate";
-import { REAPED_RUN_MESSAGE, reapStuckRuns, type TriggerRunInfo } from "@/lib/free-audit/reaper";
+import { REAPED_NON_FREE_MESSAGE, REAPED_RUN_MESSAGE, reapStuckRuns, type TriggerRunInfo } from "@/lib/free-audit/reaper";
 
 const NOW = new Date("2026-12-12T12:00:00Z");
 const minsAgo = (m: number) => new Date(NOW.getTime() - m * 60_000);
@@ -169,6 +169,8 @@ describe("reapStuckRuns actions", () => {
     await db.insert(platformSpendDaily).values({ day: "2026-12-12", tokens: 1000 });
     expect(await reap()).toEqual({ requeued: [], failed: [run!.id] });
     expect((await get(run!.id)).status).toBe("failed");
+    expect((await get(run!.id)).error).toBe(REAPED_NON_FREE_MESSAGE);
+    expect(REAPED_NON_FREE_MESSAGE).not.toContain("free audit");
     const [spend] = await db.select().from(platformSpendDaily);
     expect(spend!.tokens).toBe(0);
   });
