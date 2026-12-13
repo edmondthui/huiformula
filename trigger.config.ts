@@ -3,7 +3,7 @@ import { syncEnvVars } from "@trigger.dev/build/extensions/core";
 
 // Worker env vars copied from the deploying shell's environment (see docs/runbook-deploy.md).
 // Only names listed here are sent; unset ones are skipped.
-const WORKER_ENV = [
+export const WORKER_ENV = [
   "DATABASE_URL",
   "BETTER_AUTH_URL",
   "RESEND_API_KEY",
@@ -16,6 +16,11 @@ const WORKER_ENV = [
   "HUI_FREE_BASE_URL",
   "HUI_FREE_DAILY_TOKEN_CAP",
   "PAGESPEED_API_KEY",
+  // gscClient() (src/lib/gsc/oauth.ts) reads the GSC_* pair first, then the shared sign-in pair; the worker refreshes tokens with it.
+  "GSC_GOOGLE_CLIENT_ID",
+  "GSC_GOOGLE_CLIENT_SECRET",
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
 ] as const;
 
 export default defineConfig({

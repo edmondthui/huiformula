@@ -3,7 +3,7 @@ import { and, eq, ne } from "drizzle-orm";
 import { fetchCwv } from "@/lib/audit/cwv";
 import { isRetryableError, markRunAbandoned } from "@/lib/audit/pipeline";
 import { crawlSite } from "@/lib/crawl/crawler";
-import { executeDailyRun, type DailyDeps } from "@/lib/daily/pipeline";
+import { DAILY_RUN_FAILED_MESSAGE, executeDailyRun, type DailyDeps } from "@/lib/daily/pipeline";
 import { notifyDailyOutcome } from "@/lib/daily/notify";
 import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
@@ -28,7 +28,7 @@ export const dailyRun = task({
   retry: { maxAttempts: MAX_ATTEMPTS, factor: 2, minTimeoutInMs: 1_000, maxTimeoutInMs: 30_000, randomize: true },
   // Covers timeouts / crashes / exhausted retries: never leave the run queued or running. Then emails the owner (best-effort).
   onFailure: async ({ payload }: { payload: { runId: string } }) => {
-    await markRunAbandoned(db, payload.runId);
+    await markRunAbandoned(db, payload.runId, () => new Date(), DAILY_RUN_FAILED_MESSAGE);
     await notifyBestEffort(payload.runId);
   },
   run: async (payload: { runId: string }, { ctx }) => {

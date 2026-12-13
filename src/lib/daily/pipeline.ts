@@ -111,7 +111,7 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
   } else {
     const before = new Map([...state].map(([url, s]) => [url, s.snapshot]));
     // A baseline has nothing to compare with: every page would be "new".
-    changes = baseline ? [] : diffCrawl(before, crawl, { full });
+    changes = baseline ? [] : diffCrawl(before, crawl, { full, maxPages: DAILY_MAX_PAGES });
     ({ findings, measured } = runChecks(crawl));
 
     if (full && deps.pagespeedKey) {

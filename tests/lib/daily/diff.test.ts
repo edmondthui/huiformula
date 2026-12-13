@@ -59,7 +59,7 @@ const prevOf = (p: PageSnapshot) =>
     [HOME, page(HOME)],
   ]);
 const run = (before: PageSnapshot, after: PageSnapshot, full = false) =>
-  diffCrawl(prevOf(before), crawlOf([after]), { full });
+  diffCrawl(prevOf(before), crawlOf([after]), { full, maxPages: 100 });
 
 describe("diffCrawl", () => {
   it("same contentHash, no validators: zero changes", () => {
@@ -67,7 +67,7 @@ describe("diffCrawl", () => {
   });
 
   it("emits new_page, never a regression", () => {
-    const out = diffCrawl(new Map(), crawlOf([page(A)]), { full: true });
+    const out = diffCrawl(new Map(), crawlOf([page(A)]), { full: true, maxPages: 100 });
     expect(out).toEqual([{ url: A, kind: "new_page", before: null, after: 200, regression: false }]);
   });
 
@@ -125,24 +125,32 @@ describe("diffCrawl", () => {
   });
 
   it("absent from a full crawl, sitemap and links is removed_page", () => {
-    const out = diffCrawl(prevOf(page(A)), crawlOf([page(HOME)]), { full: true });
+    const out = diffCrawl(prevOf(page(A)), crawlOf([page(HOME)]), { full: true, maxPages: 100 });
     expect(out).toEqual([{ url: A, kind: "removed_page", before: 200, after: null, regression: true }]);
   });
 
   it("absent page is not removed when not a full crawl, in sitemap, or linked", () => {
     const home = page(HOME);
-    expect(diffCrawl(prevOf(page(A)), crawlOf([home]), { full: false })).toEqual([]);
+    expect(diffCrawl(prevOf(page(A)), crawlOf([home]), { full: false, maxPages: 100 })).toEqual([]);
     const inMap = crawlOf([home], { sitemap: { found: true, urls: [A], errors: [] } });
-    expect(diffCrawl(prevOf(page(A)), inMap, { full: true })).toEqual([]);
+    expect(diffCrawl(prevOf(page(A)), inMap, { full: true, maxPages: 100 })).toEqual([]);
     const linked = crawlOf([page(HOME, { internalLinks: [A] })]);
-    expect(diffCrawl(prevOf(page(A)), linked, { full: true })).toEqual([]);
+    expect(diffCrawl(prevOf(page(A)), linked, { full: true, maxPages: 100 })).toEqual([]);
   });
 
   it("page absent because of cap/error/robots skip is not removed_page", () => {
     for (const reason of ["cap", "error", "robots"] as const) {
       const c = crawlOf([page(HOME)], { skipped: [{ url: A, reason }] });
-      expect(diffCrawl(prevOf(page(A)), c, { full: true })).toEqual([]);
+      expect(diffCrawl(prevOf(page(A)), c, { full: true, maxPages: 100 })).toEqual([]);
     }
+  });
+
+  it("a crawl that hit its page cap does not report absent pages as removed", () => {
+    const pages = [page(HOME), page("https://e.com/b")];
+    const removed = (maxPages: number) =>
+      diffCrawl(prevOf(page(A)), crawlOf(pages), { full: true, maxPages }).filter((c) => c.kind === "removed_page");
+    expect(removed(2)).toEqual([]);
+    expect(removed(3)).toHaveLength(1);
   });
 
   it("a page that never was 2xx is not removed_page", () => {
@@ -156,14 +164,14 @@ describe("diffCrawl", () => {
 
   it("a never-2xx page absent from a full crawl is not removed_page", () => {
     const c = crawlOf([page(HOME)]);
-    expect(diffCrawl(prevOf(page(A, { status: 404 })), c, { full: true })).toEqual([]);
+    expect(diffCrawl(prevOf(page(A, { status: 404 })), c, { full: true, maxPages: 100 })).toEqual([]);
     const skipped = crawlOf([page(HOME)], { skipped: [{ url: A, reason: "cap" }] });
-    expect(diffCrawl(prevOf(page(A, { status: 404 })), skipped, { full: true })).toEqual([]);
+    expect(diffCrawl(prevOf(page(A, { status: 404 })), skipped, { full: true, maxPages: 100 })).toEqual([]);
   });
 
   it("sitemap lookup compares canonical forms", () => {
     const c = crawlOf([page(HOME)], { sitemap: { found: true, urls: ["https://e.com/a#frag"], errors: [] } });
-    expect(diffCrawl(prevOf(page(A)), c, { full: true })).toEqual([]);
+    expect(diffCrawl(prevOf(page(A)), c, { full: true, maxPages: 100 })).toEqual([]);
   });
 
   it("jsonld_broken is per block: adding a bad block beside a good one does not fire", () => {

@@ -24,7 +24,7 @@ No real values belong in this file or in the repo. Set them in each platform's d
 | `RESEND_API_KEY` | required | required | Vercel: verification emails. Worker: "audit ready / could not be completed" emails. |
 | `EMAIL_FROM` | required | required | e.g. `HUI <hello@huiformula.com>`; domain verified in Resend. |
 | `EMAIL_REPLY_TO` | optional | optional | Reply-to address on every email (e.g. `hello@postearthholdings.com`); omitted when unset. |
-| `HUI_MASTER_KEY` | set | set | base64 of 32 bytes. Not read by Plan 1 code; Plan 2 (BYOK key encryption) needs the same value in both. Generate once, never rotate casually. |
+| `HUI_MASTER_KEY` | required | required (listed in `WORKER_ENV`) | base64 of 32 bytes. Vercel encrypts BYOK keys and Search Console refresh tokens (in `/api/gsc/callback`) with it; the worker decrypts them. The values **must be identical**: a mismatch makes every daily run report "Search Console was unavailable today". Generate once, never rotate casually. |
 | `HUI_FREE_PROVIDER` | not used | required | `anthropic`, `google`, `openai` or `openai_compatible`. |
 | `HUI_FREE_MODEL` | not used | required | HUI's cheap model id for free audits. |
 | `HUI_FREE_API_KEY` | not used | required | Provider key for free audits. Never logged; scrubbed from stored errors. |
@@ -67,7 +67,10 @@ client-controlled.
 2. `DATABASE_URL=... pnpm db:migrate`.
 3. Trigger.dev: create the project, set the worker env vars above in the **prod** environment,
    then deploy the worker: `TRIGGER_PROJECT_REF=<ref> npx trigger.dev@<installed @trigger.dev/sdk version> deploy`
-   (requires `trigger.dev login`). Check the `release-queued-free-audits` schedule is active.
+   (requires `trigger.dev login`). Check the `release-queued-free-audits`, `daily-loop-dispatch` (hourly, :07) and `prune-data`
+   (daily, 03:17 UTC) schedules are active in the dashboard. Confirm `GSC_GOOGLE_CLIENT_ID`,
+   `GSC_GOOGLE_CLIENT_SECRET` and `HUI_MASTER_KEY` reached the worker (they are in `WORKER_ENV` in
+   `trigger.config.ts`, copied from the deploying shell, so export them before running `deploy`).
 4. Resend: verify the sending domain; set `RESEND_API_KEY` / `EMAIL_FROM`.
 5. Google OAuth (optional): create the OAuth client with the callback URL above.
 6. Vercel: set the Vercel env vars above (Production), deploy, attach `huiformula.com`.
@@ -88,6 +91,7 @@ credentials. A local bundle check of the task files:
 
 ```sh
 node_modules/.pnpm/esbuild@*/node_modules/esbuild/bin/esbuild src/trigger/audit.ts src/trigger/release-queued-free-audits.ts src/trigger/reap-stuck-runs.ts \
+  src/trigger/daily-loop-dispatch.ts src/trigger/daily-run.ts src/trigger/prune-data.ts \
   --bundle --platform=node --format=esm --target=node20 --outdir=/tmp/hui-trigger-bundle --external:pg-native \
   --banner:js="import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
 ```
@@ -130,12 +134,26 @@ Both scripts below read `DATABASE_URL` from the environment (export it first, as
 ### Turn daily checks on for a site
 
 ```sh
-pnpm enable-daily example.com --hour 5 --tz America/New_York
+pnpm enable-daily example.com --account owner@example.com --hour 5 --tz America/New_York
+pnpm enable-daily example.com --site-id <uuid>
 ```
 
-Matches existing sites by exact domain (lowercased), sets `daily_enabled`, and sets `--tz` (IANA name,
-validated) and `--hour` (0-23) when given; otherwise the site's current values are kept. Prints each
-updated site (id, domain, timezone, hour). Exits non-zero when no site matches. It never creates sites.
+Matches existing sites by exact domain (lowercased) and requires a scope, so another user's free-audit
+row for the same domain is never touched:
+
+- `--account <email>`: only sites owned by the user with that email (case-insensitive).
+- `--site-id <uuid>`: exactly that site.
+- `--all`: needed only when more than one site still matches; without it the script refuses and exits non-zero.
+- `--hour 0-23` and `--tz <IANA name>` are validated and optional; otherwise the site's current values are kept.
+
+It sets `daily_enabled`, prints each updated site (id, domain, timezone, hour), exits non-zero on bad
+arguments or when nothing (or too much) matches, and never creates sites.
+
+### Getting the first daily run (dogfood)
+
+1. Run `enable-daily` as above with `--hour` set to the current local hour in the site's timezone (or the next one).
+2. The next `daily-loop-dispatch` tick (at :07) creates that day's run and triggers it. No hand-inserted rows are needed.
+3. The first run for a site is the baseline crawl (no diff, no "changes" email); the second day onward reports changes.
 
 ### Cost report
 

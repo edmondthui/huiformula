@@ -63,12 +63,17 @@ export async function failRunMisconfigured(db: Db, runId: string, now: () => Dat
  * onFailure handler: a run whose task died (timeout, crash, exhausted retries) is not left
  * queued/running; its free-audit claim is released. Never touches succeeded/failed runs.
  */
-export async function markRunAbandoned(db: Db, runId: string, now: () => Date = () => new Date()): Promise<void> {
+export async function markRunAbandoned(
+  db: Db,
+  runId: string,
+  now: () => Date = () => new Date(),
+  message = "Audit did not complete",
+): Promise<void> {
   const at = now();
   await db.transaction(async (tx) => {
     const failed = await tx
       .update(runs)
-      .set({ status: "failed", error: "Audit did not complete", internalError: "task failed: timeout, crash or retries exhausted", finishedAt: at })
+      .set({ status: "failed", error: message, internalError: "task failed: timeout, crash or retries exhausted", finishedAt: at })
       .where(and(eq(runs.id, runId), inArray(runs.status, ["queued", "running"])))
       .returning({ id: runs.id });
     if (failed.length > 0) await releaseFreeAuditClaim(tx, runId, at);

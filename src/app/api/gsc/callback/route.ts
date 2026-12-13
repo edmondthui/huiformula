@@ -18,6 +18,7 @@ import {
   safeEqual,
   verifyState,
 } from "@/lib/gsc/oauth";
+import { clearGscData } from "@/lib/gsc/reset";
 
 type TokenResponse = { scope?: string; access_token?: string; refresh_token?: string; id_token?: string };
 
@@ -82,7 +83,7 @@ export async function GET(req: Request): Promise<Response> {
   // Granular consent lets the user untick Search Console access; such a token is useless to us.
   if (!(tokens.scope ?? "").split(/\s+/).includes(GSC_READ_SCOPE)) return done("scope_denied");
 
-  const googleEmail = emailFromIdToken(tokens.id_token);
+  const googleEmail = emailFromIdToken(tokens.id_token)?.toLowerCase() ?? null;
   if (!tokens.refresh_token || !tokens.access_token || !googleEmail) return done("error");
 
   let property: string | null = null;
@@ -97,13 +98,18 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   const refreshTokenEnc = encryptSecret(tokens.refresh_token);
-  await db
-    .insert(gscConnections)
-    .values({ siteId: site.id, accountId: user.id, googleEmail, property, refreshTokenEnc })
-    .onConflictDoUpdate({
-      target: gscConnections.siteId,
-      set: { accountId: user.id, googleEmail, property, refreshTokenEnc, status: "active", lastError: null, connectedAt: new Date(), revokedNotifiedAt: null },
-    });
+  await db.transaction(async (tx) => {
+    const [prev] = await tx.select({ property: gscConnections.property }).from(gscConnections).where(eq(gscConnections.siteId, site.id)).limit(1);
+    await tx
+      .insert(gscConnections)
+      .values({ siteId: site.id, accountId: user.id, googleEmail, property, refreshTokenEnc })
+      .onConflictDoUpdate({
+        target: gscConnections.siteId,
+        set: { accountId: user.id, googleEmail, property, refreshTokenEnc, status: "active", lastError: null, connectedAt: new Date(), revokedNotifiedAt: null },
+      });
+    // A different property (or a different Google account behind it) must not inherit the old one's numbers.
+    if (!prev || prev.property !== property) await clearGscData(tx, site.id);
+  });
 
   return done(property ? "connected" : "no_property");
 }

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { gscConnections, sites } from "@/lib/db/schema";
+import { gscConnections, gscDailyTotals, gscWindows, sites } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({ db: null as unknown, user: { id: "acct" } as { id: string } | null, list: [] as string[] }));
@@ -56,5 +56,28 @@ describe("selectGscProperty", () => {
   it("a listed property is saved and redirects to ?gsc=connected", async () => {
     await expect(selectGscProperty(form("sc-domain:example.com"))).rejects.toThrow(`REDIRECT:/sites/${siteId}?gsc=connected`);
     expect(await saved()).toBe("sc-domain:example.com");
+  });
+
+  describe("stored GSC data", () => {
+    const seed = async () => {
+      await db.insert(gscDailyTotals).values({ siteId, date: "2026-12-01", clicks: 1, impressions: 2, ctr: 0.5, position: 3 });
+      await db.insert(gscWindows).values({ siteId, window: "current", startDate: "2026-11-01", endDate: "2026-11-28", rows: [] });
+    };
+    const count = async () => (await db.select().from(gscDailyTotals)).length + (await db.select().from(gscWindows)).length;
+
+    it("is deleted when the property changes", async () => {
+      await db.update(gscConnections).set({ property: "https://example.com/" });
+      await seed();
+      await expect(selectGscProperty(form("sc-domain:example.com"))).rejects.toThrow("REDIRECT");
+      expect(await saved()).toBe("sc-domain:example.com");
+      expect(await count()).toBe(0);
+    });
+
+    it("is kept when the same property is re-selected", async () => {
+      await db.update(gscConnections).set({ property: "sc-domain:example.com" });
+      await seed();
+      await expect(selectGscProperty(form("sc-domain:example.com"))).rejects.toThrow("REDIRECT");
+      expect(await count()).toBe(2);
+    });
   });
 });

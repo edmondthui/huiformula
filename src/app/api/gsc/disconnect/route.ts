@@ -1,9 +1,10 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { getSessionUser } from "@/lib/auth/auth";
 import { decryptSecret } from "@/lib/crypto/secrets";
 import { db } from "@/lib/db/client";
 import { gscConnections, sites } from "@/lib/db/schema";
 import { GOOGLE_REVOKE_URL } from "@/lib/gsc/oauth";
+import { clearGscData } from "@/lib/gsc/reset";
 
 /** POST /api/gsc/disconnect { siteId } -> { ok: true }. Revokes the token best-effort, then deletes the row. 404 unless you own the site. */
 export async function POST(req: Request): Promise<Response> {
@@ -14,7 +15,7 @@ export async function POST(req: Request): Promise<Response> {
   const siteId = typeof body?.siteId === "string" ? body.siteId : "";
   const [row] = /^[0-9a-f-]{36}$/i.test(siteId)
     ? await db
-        .select({ id: gscConnections.id, refreshTokenEnc: gscConnections.refreshTokenEnc, googleEmail: gscConnections.googleEmail })
+        .select({ id: gscConnections.id, siteId: gscConnections.siteId, refreshTokenEnc: gscConnections.refreshTokenEnc, googleEmail: gscConnections.googleEmail })
         .from(gscConnections)
         .innerJoin(sites, eq(sites.id, gscConnections.siteId))
         .where(and(eq(gscConnections.siteId, siteId), eq(sites.accountId, user.id)))
@@ -27,7 +28,7 @@ export async function POST(req: Request): Promise<Response> {
   const [shared] = await db
     .select({ id: gscConnections.id })
     .from(gscConnections)
-    .where(and(eq(gscConnections.googleEmail, row.googleEmail), ne(gscConnections.id, row.id)))
+    .where(and(sql`lower(${gscConnections.googleEmail}) = ${row.googleEmail.toLowerCase()}`, ne(gscConnections.id, row.id)))
     .limit(1);
   if (process.env.GSC_GOOGLE_CLIENT_ID && !shared) {
     try {
@@ -40,6 +41,9 @@ export async function POST(req: Request): Promise<Response> {
       // Best effort: the row is deleted regardless.
     }
   }
-  await db.delete(gscConnections).where(eq(gscConnections.id, row.id));
+  await db.transaction(async (tx) => {
+    await tx.delete(gscConnections).where(eq(gscConnections.id, row.id));
+    await clearGscData(tx, row.siteId);
+  });
   return Response.json({ ok: true });
 }

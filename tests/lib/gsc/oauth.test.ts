@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { decryptSecret } from "@/lib/crypto/secrets";
-import { gscConnections, sites } from "@/lib/db/schema";
+import { gscConnections, gscDailyTotals, gscWindows, sites } from "@/lib/db/schema";
 import { buildAuthUrl, emailFromIdToken, isGscBetaUser, pickProperty, signState, verifyState } from "@/lib/gsc/oauth";
 import { createTestDb } from "../../helpers/db";
 
@@ -218,6 +218,36 @@ describe("routes", () => {
     expect(rows[0]).toMatchObject({ googleEmail: "g@example.com", status: "active", lastError: null });
   });
 
+  async function seedGscData() {
+    await state.db.insert(gscDailyTotals).values({ siteId, date: "2026-12-01", clicks: 1, impressions: 2, ctr: 0.5, position: 3 });
+    await state.db.insert(gscWindows).values({ siteId, window: "current", startDate: "2026-11-01", endDate: "2026-11-28", rows: [] });
+  }
+  const gscDataCount = async () => (await state.db.select().from(gscDailyTotals)).length + (await state.db.select().from(gscWindows)).length;
+
+  it("callback lowercases the stored Google email", async () => {
+    mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "Mixed.Case@Example.com", email_verified: true }) });
+    const { cookie, nonce } = await startFlow();
+    await cb(cookie, nonce);
+    const [row] = await state.db.select().from(gscConnections);
+    expect(row!.googleEmail).toBe("mixed.case@example.com");
+  });
+
+  it("callback clears stored GSC data when the property changes, keeps it when unchanged", async () => {
+    const idt = idToken({ email: "g@example.com", email_verified: true });
+    await state.db.insert(gscConnections).values({ siteId, accountId: "owner", googleEmail: "g@example.com", refreshTokenEnc: "x", property: "https://example.com/" });
+    await seedGscData();
+    mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idt });
+    let flow = await startFlow();
+    await cb(flow.cookie, flow.nonce); // picks sc-domain:example.com, differs from the stored URL-prefix property
+    expect(await gscDataCount()).toBe(0);
+
+    await seedGscData();
+    mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idt });
+    flow = await startFlow();
+    await cb(flow.cookie, flow.nonce); // same property again
+    expect(await gscDataCount()).toBe(2);
+  });
+
   describe("disconnect revoke policy (R12)", () => {
     const post = () => disconnect(new Request("https://hui.test/api/gsc/disconnect", { method: "POST", body: JSON.stringify({ siteId }) }));
     async function seedConn(email = "g@x.com") {
@@ -240,6 +270,23 @@ describe("routes", () => {
       expect(await (await post()).json()).toEqual({ ok: true });
       expect(revokes(m)).toHaveLength(1);
       expect(await state.db.select().from(gscConnections)).toHaveLength(0);
+    });
+
+    it("disconnect deletes the site's stored GSC data with the connection", async () => {
+      mockGoogle({});
+      await seedConn();
+      await seedGscData();
+      await post();
+      expect(await gscDataCount()).toBe(0);
+    });
+
+    it("shared Google account check is case-insensitive", async () => {
+      const m = mockGoogle({});
+      await seedConn("g@x.com");
+      const [other] = await state.db.insert(sites).values({ accountId: "owner", url: "https://b.com", domain: "b.com" }).returning();
+      await state.db.insert(gscConnections).values({ siteId: other!.id, accountId: "owner", googleEmail: "G@X.com", refreshTokenEnc: "x" });
+      await post();
+      expect(revokes(m)).toHaveLength(0);
     });
 
     it("shared Google account: deletes without revoking", async () => {

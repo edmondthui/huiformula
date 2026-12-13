@@ -68,7 +68,7 @@ function diffPage(before: PageSnapshot, after: PageSnapshot): PageChange[] {
 export function diffCrawl(
   prev: ReadonlyMap<string, PageSnapshot>,
   crawl: CrawlResult,
-  opts: { full: boolean },
+  opts: { full: boolean; maxPages: number },
 ): PageChange[] {
   const changes: PageChange[] = [];
   const today = new Map(crawl.pages.map((p) => [p.url, p]));
@@ -84,7 +84,11 @@ export function diffCrawl(
     changes.push(...diffPage(before, page));
   }
 
-  if (opts.full) {
+  // Absence proves nothing unless the crawl was complete: a cap or error skip, or a full page budget,
+  // means some pages were never reached (and so their links never seen).
+  const complete =
+    crawl.pages.length < opts.maxPages && !crawl.skipped.some((s) => s.reason === "cap" || s.reason === "error");
+  if (opts.full && complete) {
     // Sitemap <loc> values are raw strings; page URLs are canonicalized, so compare in canonical form.
     const sitemap = new Set(crawl.sitemap.urls.map((u) => canonicalizeLink(u, crawl.origin) ?? u));
     const skipped = new Set(crawl.skipped.map((s) => s.url));

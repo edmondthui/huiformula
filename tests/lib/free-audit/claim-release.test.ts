@@ -97,6 +97,16 @@ describe("free audit claim release (R17)", () => {
     expect((await claimOf(other)).releasedAt).toBeNull();
   });
 
+  it("markRunAbandoned writes the default audit copy, or the one given", async () => {
+    const a = await startedRun();
+    await markRunAbandoned(db, a, () => NOW);
+    expect((await db.select().from(runs).where(eq(runs.id, a)))[0]!.error).toBe("Audit did not complete");
+
+    const b = await startedRun("u8", "daily.com", "8.8.8.8");
+    await markRunAbandoned(db, b, () => NOW, "custom copy");
+    expect((await db.select().from(runs).where(eq(runs.id, b)))[0]!.error).toBe("custom copy");
+  });
+
   it.each([
     ["blocked by bot protection", emptyCrawl({ blocked: true })],
     ["robots.txt blocks HUIbot", emptyCrawl({ robotsTxt: { found: true, raw: "User-agent: *\nDisallow: /", blocksAll: true, blockedAiCrawlers: [] } })],
