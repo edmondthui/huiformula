@@ -90,15 +90,15 @@ describe("createDueDailyRuns", () => {
 });
 
 describe("dispatchDailyRuns", () => {
-  const ok = (chunk: DueDailyRun[]) => Promise.resolve(chunk.map((r) => `trig_${r.runId}`));
+  const ok = (_chunk: DueDailyRun[]) => Promise.resolve();
 
-  it("hands new runs to Trigger and stamps triggerRunId and enqueuedAt", async () => {
+  it("hands new runs to Trigger and stamps enqueuedAt only", async () => {
     await addSite();
     const trigger = vi.fn(ok);
     const res = await dispatchDailyRuns({ db, now: at("2026-12-13T10:07:00Z"), trigger });
     expect(res).toEqual({ created: 1, enqueued: 1, failedChunks: 0 });
     const [row] = await allRuns();
-    expect(row.triggerRunId).toBe(`trig_${row.id}`);
+    expect(row.triggerRunId).toBeNull(); // the daily-run task stamps its own id
     expect(row.enqueuedAt).not.toBeNull();
     // Next tick: nothing created, nothing pending.
     const again = await dispatchDailyRuns({ db, now: at("2026-12-13T11:07:00Z"), trigger });
@@ -139,7 +139,7 @@ describe("dispatchDailyRuns", () => {
     const trigger = vi.fn(async (chunk: DueDailyRun[]) => {
       sizes.push(chunk.length);
       if (sizes.length === 2) throw new Error("secret-token-xyz");
-      return chunk.map(() => null);
+      return;
     });
     const res = await dispatchDailyRuns({ db, now: at("2026-12-13T10:07:00Z"), trigger });
     expect(sizes).toEqual([100, 100, 50]);

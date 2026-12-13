@@ -1,5 +1,5 @@
 import { AbortTaskRunError, task } from "@trigger.dev/sdk";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { fetchCwv } from "@/lib/audit/cwv";
 import { isRetryableError, markRunAbandoned } from "@/lib/audit/pipeline";
 import { crawlSite } from "@/lib/crawl/crawler";
@@ -23,6 +23,8 @@ export const dailyRun = task({
   run: async (payload: { runId: string }, { ctx }) => {
     const [run] = await db.select({ id: runs.id }).from(runs).where(eq(runs.id, payload.runId));
     if (!run) throw new AbortTaskRunError(`run ${payload.runId} not found`);
+    // The batch hand-off returns no per-item ids (R17), so the run records its own Trigger id. Never touches a succeeded run.
+    await db.update(runs).set({ triggerRunId: ctx.run.id }).where(and(eq(runs.id, payload.runId), ne(runs.status, "succeeded")));
     const deps: DailyDeps = {
       db,
       crawl: crawlSite,

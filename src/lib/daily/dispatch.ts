@@ -74,8 +74,8 @@ export async function unenqueuedDailyRuns(db: Db, now: Date): Promise<DueDailyRu
 export interface DispatchDeps {
   db: Db;
   now: Date;
-  /** Hands one chunk to Trigger; resolves to the Trigger run id per item (same order) or null when unknown. */
-  trigger: (chunk: DueDailyRun[]) => Promise<(string | null)[]>;
+  /** Hands one chunk to Trigger. Per-item run ids are not available (R17): the daily-run task stamps its own trigger_run_id. */
+  trigger: (chunk: DueDailyRun[]) => Promise<void>;
 }
 
 /** One hourly tick: create due runs, then hand every still-unenqueued run of today to Trigger in chunks. */
@@ -90,9 +90,8 @@ export async function dispatchDailyRuns(deps: DispatchDeps): Promise<{ created: 
   let failedChunks = 0;
   for (let i = 0; i < all.length; i += DISPATCH_CHUNK_SIZE) {
     const chunk = all.slice(i, i + DISPATCH_CHUNK_SIZE);
-    let handles: (string | null)[];
     try {
-      handles = await deps.trigger(chunk);
+      await deps.trigger(chunk);
     } catch (err) {
       // A failed chunk must not stop later ones; its runs stay unenqueued and the next tick picks them up.
       failedChunks += 1;
@@ -101,11 +100,11 @@ export async function dispatchDailyRuns(deps: DispatchDeps): Promise<{ created: 
     }
     enqueued += chunk.length;
     // The stamp is liveness bookkeeping; a failure to store it must never fail the hand-off.
-    for (const [idx, item] of chunk.entries()) {
+    for (const item of chunk) {
       try {
         await db
           .update(runs)
-          .set({ triggerRunId: handles[idx] ?? null, enqueuedAt: new Date() })
+          .set({ enqueuedAt: new Date() })
           .where(eq(runs.id, item.runId));
       } catch (err) {
         console.error("daily run stamp failed:", err instanceof Error ? err.name : "unknown error");
