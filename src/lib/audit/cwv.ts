@@ -89,6 +89,9 @@ export async function fetchCwv(
   return results;
 }
 
+/** Every finding code cwvFindings can emit (all in the performance category). */
+export const CWV_FINDING_CODES: ReadonlySet<string> = new Set(["POOR_LCP", "POOR_INP", "POOR_CLS"]);
+
 export function cwvFindings(results: CwvResult[]): { findings: Finding[]; performanceScore: number | null } {
   const findings: Finding[] = [];
   const scores: number[] = [];

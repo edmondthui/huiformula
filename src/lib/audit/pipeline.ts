@@ -129,28 +129,56 @@ export async function executeAudit(runId: string, deps: AuditDeps): Promise<void
     const message = sanitizeError(raw, secrets);
     const retryable = isRetryableError(err);
     const willRetry = retryable && deps.isFinalAttempt === false;
-    // Only the claimer may touch the row, and never a succeeded run.
-    const mine = and(eq(runs.id, runId), ne(runs.status, "succeeded"), eq(runs.claimedBy, claimId));
-    try {
-      const at = deps.now();
-      await db.transaction(async (tx) => {
-        const updated = await tx
-          .update(runs)
-          .set(
-            willRetry
-              ? { internalError: message }
-              : { status: "failed", error: RUN_FAILED_MESSAGE, internalError: message, finishedAt: at },
-          )
-          .where(mine)
-          .returning({ id: runs.id });
-        // The run has ended failed: give the free audit back (R17).
-        if (!willRetry && updated.length > 0) await releaseFreeAuditClaim(tx, runId, at);
-      });
-    } catch {
-      // Could not even record the failure; still surface the original error below.
-    }
+    await recordRunFailure(db, runId, { claimId, internalError: message, userError: RUN_FAILED_MESSAGE, willRetry, now: deps.now });
     throw new AuditRunError(message, retryable);
   }
+}
+
+/**
+ * Records a pipeline failure on a run. Only the claimer may touch the row, and never a succeeded
+ * run. While Trigger will retry, only internal_error is updated and the run stays `running`;
+ * otherwise the run is failed with fixed user copy (R21) and its free-audit claim released (R17).
+ * Never throws: a failure to record must not hide the original error.
+ */
+export async function recordRunFailure(
+  db: Db,
+  runId: string,
+  args: { claimId: string; internalError: string; userError: string; willRetry: boolean; now: () => Date },
+): Promise<void> {
+  const { claimId, internalError, userError, willRetry } = args;
+  const mine = and(eq(runs.id, runId), ne(runs.status, "succeeded"), eq(runs.claimedBy, claimId));
+  try {
+    const at = args.now();
+    await db.transaction(async (tx) => {
+      const updated = await tx
+        .update(runs)
+        .set(willRetry ? { internalError } : { status: "failed", error: userError, internalError, finishedAt: at })
+        .where(mine)
+        .returning({ id: runs.id });
+      // The run has ended failed: give the free audit back (R17). No-op for runs without a claim.
+      if (!willRetry && updated.length > 0) await releaseFreeAuditClaim(tx, runId, at);
+    });
+  } catch {
+    // Could not even record the failure; the caller still surfaces the original error.
+  }
+}
+
+/**
+ * Atomic claim: a fresh run, or a retry attempt by the same execution. Anything else
+ * (succeeded, failed, owned by another execution) returns false and must do no work.
+ */
+export async function claimRun(db: Db, runId: string, claimId: string, at: Date): Promise<boolean> {
+  const claimed = await db
+    .update(runs)
+    .set({ status: "running", claimedBy: claimId, startedAt: at, finishedAt: null, error: null, internalError: null })
+    .where(
+      and(
+        eq(runs.id, runId),
+        or(eq(runs.status, "queued"), and(eq(runs.status, "running"), eq(runs.claimedBy, claimId))),
+      ),
+    )
+    .returning({ id: runs.id });
+  return claimed.length > 0;
 }
 
 async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promise<void> {
@@ -160,19 +188,7 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
   const [site] = await db.select().from(sites).where(eq(sites.id, run.siteId));
   if (!site) throw new Error(`site for run ${runId} not found`);
 
-  // Atomic claim: a fresh run, or a retry attempt by the same Trigger run. Anything else
-  // (succeeded, failed, owned by another execution) does no work.
-  const claimed = await db
-    .update(runs)
-    .set({ status: "running", claimedBy: claimId, startedAt: deps.now(), finishedAt: null, error: null, internalError: null })
-    .where(
-      and(
-        eq(runs.id, runId),
-        or(eq(runs.status, "queued"), and(eq(runs.status, "running"), eq(runs.claimedBy, claimId))),
-      ),
-    )
-    .returning({ id: runs.id });
-  if (claimed.length === 0) return;
+  if (!(await claimRun(db, runId, claimId, deps.now()))) return;
 
   const stage = async (name: AuditStage) => {
     try {
