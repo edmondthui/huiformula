@@ -21,6 +21,14 @@ export async function notifyFreeAuditFinished(db: Db, runId: string, send: Send 
       .where(eq(runs.id, runId));
     if (!row || row.mode !== "free" || (row.status !== "succeeded" && row.status !== "failed")) return;
 
+    // Without an absolute base URL the link would be relative (useless in an email): skip, and
+    // leave notified_at unset so a later call with the env configured can still send.
+    const base = (process.env.BETTER_AUTH_URL ?? "").trim().replace(/\/$/, "");
+    if (!base) {
+      console.warn("BETTER_AUTH_URL is not set; skipping the free-audit email");
+      return;
+    }
+
     const claimed = await db
       .update(runs)
       .set({ notifiedAt: new Date() })
@@ -28,7 +36,6 @@ export async function notifyFreeAuditFinished(db: Db, runId: string, send: Send 
       .returning({ id: runs.id });
     if (claimed.length === 0) return; // already notified (or status changed)
 
-    const base = (process.env.BETTER_AUTH_URL ?? "").replace(/\/$/, "");
     const link = `${base}/audits/${runId}`;
     try {
       await send(

@@ -22,6 +22,20 @@ async function freeRun() {
 }
 
 describe("notifyFreeAuditFinished", () => {
+  it("without BETTER_AUTH_URL: warns, sends nothing (never a relative link), and does not claim the notify", async () => {
+    delete process.env.BETTER_AUTH_URL;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const runId = await freeRun();
+    await db.update(runs).set({ status: "succeeded" });
+    const send = vi.fn<(m: { to: string; subject: string; html: string }) => Promise<void>>(async () => {});
+    await notifyFreeAuditFinished(db, runId, send);
+    expect(send).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("BETTER_AUTH_URL"));
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run!.notifiedAt).toBeNull();
+    warn.mockRestore();
+  });
+
   it("emails the owner a link to the report", async () => {
     const runId = await freeRun();
     await db.update(runs).set({ status: "succeeded" });
