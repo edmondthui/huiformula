@@ -1,4 +1,6 @@
+import { Suspense } from "react";
 import { UrlForm } from "@/components/url-form";
+import { UrlFormFromQuery } from "@/components/url-form-from-query";
 
 const CHECKS = [
   ["Crawlability and indexing", "Can Google reach and index your pages?"],
@@ -21,7 +23,9 @@ export default function Home() {
             measure something, it says so instead of guessing.
           </p>
           <div className="mt-8">
-            <UrlForm />
+            <Suspense fallback={<UrlForm />}>
+              <UrlFormFromQuery />
+            </Suspense>
             <p className="mt-3 text-sm text-muted-foreground">One free audit per site. You will confirm your email first.</p>
           </div>
         </div>

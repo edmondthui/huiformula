@@ -6,6 +6,7 @@ import type { StepRecorder } from "@/lib/ai/run-ai-step";
 import type { crawlSite } from "@/lib/crawl/crawler";
 import type { Db } from "@/lib/db/client";
 import { auditReports, findings as findingsTable, pageSnapshots, runs, sites } from "@/lib/db/schema";
+import { releaseFreeAuditClaim } from "@/lib/free-audit/claim";
 import { runAuditAiSteps, selectSamplePages } from "./ai-steps";
 import { FREE_SAMPLE_SIZE } from "./estimate";
 import { runChecks } from "./checks";
@@ -38,20 +39,36 @@ export interface NotMeasuredEntry {
   partial?: true;
 }
 
-/** Marks a run failed with a fixed, secret-free message (misconfiguration is never retryable). */
+/**
+ * Marks a run failed with a fixed, secret-free message (misconfiguration is never retryable)
+ * and releases its free-audit claim in the same transaction.
+ */
 export async function failRunMisconfigured(db: Db, runId: string, now: () => Date, message = "Audit service misconfigured"): Promise<void> {
-  await db
-    .update(runs)
-    .set({ status: "failed", error: message, finishedAt: now() })
-    .where(and(eq(runs.id, runId), ne(runs.status, "succeeded")));
+  const at = now();
+  await db.transaction(async (tx) => {
+    const failed = await tx
+      .update(runs)
+      .set({ status: "failed", error: message, finishedAt: at })
+      .where(and(eq(runs.id, runId), ne(runs.status, "succeeded")))
+      .returning({ id: runs.id });
+    if (failed.length > 0) await releaseFreeAuditClaim(tx, runId, at);
+  });
 }
 
-/** onFailure handler: a run whose task died (timeout, crash, exhausted retries) is not left queued/running. Never touches succeeded/failed runs. */
+/**
+ * onFailure handler: a run whose task died (timeout, crash, exhausted retries) is not left
+ * queued/running; its free-audit claim is released. Never touches succeeded/failed runs.
+ */
 export async function markRunAbandoned(db: Db, runId: string, now: () => Date = () => new Date()): Promise<void> {
-  await db
-    .update(runs)
-    .set({ status: "failed", error: "Audit did not complete", finishedAt: now() })
-    .where(and(eq(runs.id, runId), inArray(runs.status, ["queued", "running"])));
+  const at = now();
+  await db.transaction(async (tx) => {
+    const failed = await tx
+      .update(runs)
+      .set({ status: "failed", error: "Audit did not complete", finishedAt: at })
+      .where(and(eq(runs.id, runId), inArray(runs.status, ["queued", "running"])))
+      .returning({ id: runs.id });
+    if (failed.length > 0) await releaseFreeAuditClaim(tx, runId, at);
+  });
 }
 
 /**
@@ -71,6 +88,8 @@ export class AuditRunError extends Error {
 
 const CATEGORIES = Object.keys(WEIGHTS) as Category[];
 export const BLOCKED_REASON = "Crawl blocked by the site (bot protection or access denied)";
+export const ROBOTS_BLOCKED_REASON = "robots.txt blocks HUIbot from this site";
+export const NO_PAGES_REASON = "No pages could be fetched successfully";
 const NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_SOCKET"]);
 const CHUNK = 500;
 
@@ -107,10 +126,16 @@ export async function executeAudit(runId: string, deps: AuditDeps): Promise<void
     // Only the claimer may touch the row, and never a succeeded run.
     const mine = and(eq(runs.id, runId), ne(runs.status, "succeeded"), eq(runs.claimedBy, claimId));
     try {
-      await db
-        .update(runs)
-        .set(willRetry ? { error: message } : { status: "failed", error: message, finishedAt: deps.now() })
-        .where(mine);
+      const at = deps.now();
+      await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(runs)
+          .set(willRetry ? { error: message } : { status: "failed", error: message, finishedAt: at })
+          .where(mine)
+          .returning({ id: runs.id });
+        // The run has ended failed: give the free audit back (R17).
+        if (!willRetry && updated.length > 0) await releaseFreeAuditClaim(tx, runId, at);
+      });
     } catch {
       // Could not even record the failure; still surface the original error below.
     }
@@ -154,7 +179,8 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
 
   const stepStatus = new Map<string, string>();
   const noEvidence = crawl.blocked || ok.length === 0;
-  const noEvidenceReason = crawl.blocked ? BLOCKED_REASON : "No pages could be fetched successfully";
+  // robots.txt disallowing HUIbot leaves no pages and no error statuses: say so, not "no pages".
+  const noEvidenceReason = crawl.blocked ? BLOCKED_REASON : crawl.robotsTxt.blocksAll ? ROBOTS_BLOCKED_REASON : NO_PAGES_REASON;
 
   if (!noEvidence) {
     const checks = runChecks(crawl);
@@ -259,6 +285,9 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
       actionPlan,
       notMeasured,
     });
-    await tx.update(runs).set({ status: "succeeded", finishedAt: deps.now() }).where(eq(runs.id, runId));
+    const at = deps.now();
+    await tx.update(runs).set({ status: "succeeded", finishedAt: at }).where(eq(runs.id, runId));
+    // Blocked / no pages: nothing was measured, so the free audit is given back (R17).
+    if (noEvidence) await releaseFreeAuditClaim(tx, runId, at);
   });
 }

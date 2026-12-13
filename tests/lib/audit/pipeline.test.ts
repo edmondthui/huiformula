@@ -189,6 +189,20 @@ describe("executeAudit", () => {
     expect(await db.select().from(runSteps).where(eq(runSteps.runId, runId))).toHaveLength(0);
   });
 
+  it("robots.txt disallowing HUIbot → every category carries the robots reason, not 'no pages'", async () => {
+    const db = await createTestDb();
+    const runId = await seed(db);
+    const robotsTxt = { found: true, raw: "User-agent: *\nDisallow: /", blocksAll: true, blockedAiCrawlers: [] };
+    const deps = makeDeps(db, {
+      crawl: vi.fn(async () => crawlResult({ robotsTxt, pages: [], skipped: [{ url: `${O}/`, reason: "robots" }] })),
+    });
+    await executeAudit(runId, deps);
+    const [report] = await db.select().from(auditReports).where(eq(auditReports.runId, runId));
+    const nm = report!.notMeasured as { reason: string }[];
+    expect(nm).toHaveLength(7);
+    expect(nm.every((n) => n.reason === "robots.txt blocks HUIbot from this site")).toBe(true);
+  });
+
   it("crash mid-run → failed with sanitized error and no secret in error column", async () => {
     const db = await createTestDb();
     const runId = await seed(db);

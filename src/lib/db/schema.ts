@@ -7,9 +7,10 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -99,17 +100,27 @@ export const auditReports = pgTable("audit_reports", {
   createdAt: createdAt(),
 });
 
-export const freeAuditClaims = pgTable("free_audit_claims", {
-  id: id(),
-  // One free audit per account; the constraint makes that race-safe.
-  userId: text("user_id").notNull().unique(),
-  domain: text("domain").notNull().unique(),
-  ip: text("ip").notNull(),
-  runId: uuid("run_id")
-    .notNull()
-    .references(() => runs.id),
-  createdAt: createdAt(),
-});
+export const freeAuditClaims = pgTable(
+  "free_audit_claims",
+  {
+    id: id(),
+    userId: text("user_id").notNull(),
+    domain: text("domain").notNull(),
+    ip: text("ip").notNull(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => runs.id),
+    createdAt: createdAt(),
+    /** Set when the free run failed or found no evidence (blocked / no pages): the claim no longer counts (R17). */
+    releasedAt: timestamp("released_at", { withTimezone: true }),
+  },
+  // One active free audit per account and per domain; the partial unique indexes make that race-safe.
+  // Index names contain the column name: mapUniqueViolation relies on it.
+  (t) => [
+    uniqueIndex("free_audit_claims_user_id_active").on(t.userId).where(sql`${t.releasedAt} is null`),
+    uniqueIndex("free_audit_claims_domain_active").on(t.domain).where(sql`${t.releasedAt} is null`),
+  ],
+);
 
 export const platformSpendDaily = pgTable("platform_spend_daily", {
   day: date("day").primaryKey(),

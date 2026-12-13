@@ -20,7 +20,16 @@ async function AuditContent({ params }: { params: Promise<{ runId: string }> }) 
     const report = await buildReportView(db, runId);
     if (report) return <ReportView report={report} />;
   }
-  return <AuditProgress runId={runId} domain={run.domain} initialStatus={run.status} initialError={run.error} />;
+  return (
+    <AuditProgress
+      runId={runId}
+      domain={run.domain}
+      siteUrl={run.siteUrl}
+      mode={run.mode}
+      initialStatus={run.status}
+      initialError={run.error}
+    />
+  );
 }
 
 export default function AuditPage(props: PageProps<"/audits/[runId]">) {

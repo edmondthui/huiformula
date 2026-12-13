@@ -17,7 +17,8 @@ const baseReport: AuditReportView = {
   domain: "example.com",
   score: 62,
   partial: true,
-  blocked: false,
+  mode: "free",
+  noEvidence: null,
   categoryScores: { technical: 80, content: 55, onPage: 70, schema: null, performance: null, aiReadiness: 40, images: 90 },
   businessType: "SaaS",
   actionPlan: [],
@@ -77,19 +78,43 @@ describe("quick wins", () => {
 });
 
 describe("ReportView", () => {
-  it("blocked report shows unblock instructions", () => {
+  it("blocked report shows unblock instructions and a truthful re-request link", () => {
     render(
       <ReportView
         report={{
           ...baseReport,
           score: null,
-          blocked: true,
+          noEvidence: "blocked",
           notMeasured: [{ category: "technical", reason: "Crawl blocked by the site (bot protection or access denied)" }],
         }}
       />,
     );
-    expect(screen.getByRole("alert")).toHaveTextContent(/allow HUIbot/);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/allow HUIbot/);
+    expect(alert).not.toHaveTextContent(/dashboard/i);
+    const link = within(alert).getByRole("link", { name: /request a new free audit for this site/i });
+    expect(link).toHaveAttribute("href", "/?url=https%3A%2F%2Fexample.com");
     expect(screen.getAllByText(/HUIbot/).length).toBeGreaterThan(1);
+  });
+
+  it("robots.txt blocking HUIbot shows the robots notice, not 'no pages'", () => {
+    render(<ReportView report={{ ...baseReport, score: null, noEvidence: "robots", notMeasured: [] }} />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/robots\.txt/);
+    expect(alert).toHaveTextContent(/Disallow: \//);
+    expect(within(alert).getByRole("link", { name: /request a new free audit/i })).toBeInTheDocument();
+  });
+
+  it("no page fetched shows a no-pages notice with the re-request link", () => {
+    render(<ReportView report={{ ...baseReport, score: null, noEvidence: "no_pages", notMeasured: [] }} />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/could not load any page/i);
+    expect(within(alert).getByRole("link", { name: /request a new free audit/i })).toBeInTheDocument();
+  });
+
+  it("a paid run's notice does not offer a free audit", () => {
+    render(<ReportView report={{ ...baseReport, mode: "paid", score: null, noEvidence: "blocked", notMeasured: [] }} />);
+    expect(within(screen.getByRole("alert")).queryByRole("link", { name: /free audit/i })).toBeNull();
   });
 
   it("marks a partly assessed category instead of Not measured", () => {

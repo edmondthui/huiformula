@@ -38,12 +38,30 @@ describe("buildReportView", () => {
     });
     const view = await buildReportView(db, run.id);
     expect(view?.score).toBeNull();
-    expect(view?.blocked).toBe(false);
+    expect(view?.noEvidence).toBeNull();
+    expect(view?.mode).toBe("free");
     expect(view?.domain).toBe("example.com");
     expect(view?.findingGroups.map((g) => g.code)).toEqual(["no_https", "title_missing"]);
     const title = view!.findingGroups[1];
     expect(title).toMatchObject({ severity: "high", occurrences: 3 });
     expect(title.urls).toEqual(["https://example.com/a", "https://example.com/b"]);
+  });
+});
+
+describe("buildReportView noEvidence", () => {
+  it.each([
+    ["Crawl blocked by the site (bot protection or access denied)", "blocked"],
+    ["robots.txt blocks HUIbot from this site", "robots"],
+    ["No pages could be fetched successfully", "no_pages"],
+  ])("reason %s -> %s", async (reason, kind) => {
+    const { db, run } = await seed();
+    await db.insert(auditReports).values({
+      runId: run.id, score: null, partial: true,
+      categoryScores: { technical: null, content: null, onPage: null, schema: null, performance: null, aiReadiness: null, images: null },
+      businessType: null, actionPlan: [],
+      notMeasured: [{ category: "technical", reason }],
+    });
+    expect((await buildReportView(db, run.id))?.noEvidence).toBe(kind);
   });
 });
 

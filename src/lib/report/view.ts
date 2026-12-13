@@ -1,6 +1,6 @@
 import { asc, eq } from "drizzle-orm";
 import type { ActionPlanItem } from "@/lib/audit/ai-steps";
-import { BLOCKED_REASON } from "@/lib/audit/pipeline";
+import { BLOCKED_REASON, NO_PAGES_REASON, ROBOTS_BLOCKED_REASON } from "@/lib/audit/pipeline";
 import type { Category, Severity } from "@/lib/audit/types";
 import type { Db } from "@/lib/db/client";
 import { auditReports, findings, runs, sites } from "@/lib/db/schema";
@@ -26,10 +26,14 @@ export interface AuditReportView {
   runId: string;
   siteUrl: string;
   domain: string;
+  mode: "free" | "paid";
   score: number | null;
   partial: boolean;
-  /** True when the site refused our crawler; the report then has no measured categories. */
-  blocked: boolean;
+  /**
+   * Why nothing could be measured, or null for a normal report: the site refused our crawler
+   * (blocked), its robots.txt disallows HUIbot (robots), or no page loaded (no_pages).
+   */
+  noEvidence: NoEvidenceKind | null;
   categoryScores: Record<Category, number | null>;
   businessType: string | null;
   actionPlan: ActionPlanItem[];
@@ -37,12 +41,20 @@ export interface AuditReportView {
   findingGroups: FindingGroup[];
 }
 
+export type NoEvidenceKind = "blocked" | "robots" | "no_pages";
+
+const NO_EVIDENCE: [string, NoEvidenceKind][] = [
+  [BLOCKED_REASON, "blocked"],
+  [ROBOTS_BLOCKED_REASON, "robots"],
+  [NO_PAGES_REASON, "no_pages"],
+];
+
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
 /** Report for a run plus its findings grouped by code (worst severity first), or null if no report exists yet. */
 export async function buildReportView(db: Db, runId: string): Promise<AuditReportView | null> {
   const [row] = await db
-    .select({ report: auditReports, siteUrl: sites.url, domain: sites.domain })
+    .select({ report: auditReports, siteUrl: sites.url, domain: sites.domain, mode: runs.mode })
     .from(auditReports)
     .innerJoin(runs, eq(runs.id, auditReports.runId))
     .innerJoin(sites, eq(sites.id, runs.siteId))
@@ -76,9 +88,10 @@ export async function buildReportView(db: Db, runId: string): Promise<AuditRepor
     runId,
     siteUrl: row.siteUrl,
     domain: row.domain,
+    mode: row.mode,
     score: report.score,
     partial: report.partial,
-    blocked: report.score === null && notMeasured.some((n) => n.reason === BLOCKED_REASON),
+    noEvidence: report.score === null ? (NO_EVIDENCE.find(([reason]) => notMeasured.some((n) => n.reason === reason))?.[1] ?? null) : null,
     categoryScores: report.categoryScores as Record<Category, number | null>,
     businessType: report.businessType,
     actionPlan: report.actionPlan as ActionPlanItem[],
@@ -90,6 +103,7 @@ export async function buildReportView(db: Db, runId: string): Promise<AuditRepor
 }
 
 export interface RunOwnerView {
+  mode: "free" | "paid";
   status: "queued" | "running" | "succeeded" | "failed";
   tokensUsed: number;
   error: string | null;
@@ -108,6 +122,7 @@ export async function getOwnedRun(db: Db, runId: string, accountId: string): Pro
     .where(eq(runs.id, runId));
   if (!row || row.accountId !== accountId) return null;
   return {
+    mode: row.run.mode,
     status: row.run.status,
     tokensUsed: row.run.tokensUsed,
     error: row.run.error,

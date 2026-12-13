@@ -1,4 +1,4 @@
-import { and, count, eq, gt } from "drizzle-orm";
+import { and, count, eq, gt, isNull } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { freeAuditClaims, runs, sites } from "@/lib/db/schema";
 import { estimateAuditTokens, FREE_SAMPLE_SIZE } from "@/lib/audit/estimate";
@@ -21,14 +21,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Maps a Postgres unique violation (23505) to a denial reason, else null. Looks at the error and
- * its `cause` chain (Drizzle wraps driver errors; PGlite and node-postgres/Neon differ in shape)
- * and matches the constraint via `constraint` / `constraint_name` / `detail` / `message`.
+ * its `cause` chain (Drizzle wraps driver errors; PGlite and node-postgres differ in shape).
+ * The constraint / index name (`constraint`, `constraint_name`) decides when present; only
+ * without one does it fall back to `detail` / `message`.
  */
 export function mapUniqueViolation(err: unknown): "domain_used" | "account_used" | null {
   for (let e: unknown = err, i = 0; e && typeof e === "object" && i < 5; e = (e as { cause?: unknown }).cause, i++) {
     const pg = e as { code?: string; constraint?: string; constraint_name?: string; detail?: string; message?: string };
     if (pg.code !== "23505") continue;
-    const text = `${pg.constraint ?? ""} ${pg.constraint_name ?? ""} ${pg.detail ?? ""} ${pg.message ?? ""}`;
+    const name = pg.constraint || pg.constraint_name;
+    const text = name ?? `${pg.detail ?? ""} ${pg.message ?? ""}`;
     return text.includes("user_id") ? "account_used" : "domain_used";
   }
   return null;
@@ -59,10 +61,19 @@ export async function requestFreeAudit(args: {
   let result: TxResult;
   try {
     result = await db.transaction(async (tx): Promise<TxResult> => {
-      const [domainClaim] = await tx.select({ id: freeAuditClaims.id }).from(freeAuditClaims).where(eq(freeAuditClaims.domain, target.domain));
+      // Released claims (failed / no-evidence runs, R17) do not count for domain or account...
+      const active = isNull(freeAuditClaims.releasedAt);
+      const [domainClaim] = await tx
+        .select({ id: freeAuditClaims.id })
+        .from(freeAuditClaims)
+        .where(and(eq(freeAuditClaims.domain, target.domain), active));
       if (domainClaim) return { denied: "domain_used" };
-      const [userClaim] = await tx.select({ id: freeAuditClaims.id }).from(freeAuditClaims).where(eq(freeAuditClaims.userId, user.id));
+      const [userClaim] = await tx
+        .select({ id: freeAuditClaims.id })
+        .from(freeAuditClaims)
+        .where(and(eq(freeAuditClaims.userId, user.id), active));
       if (userClaim) return { denied: "account_used" };
+      // ...but every claim row, released or not, counts toward the per-IP daily limit.
       const since = new Date(now.getTime() - DAY_MS);
       const [{ n }] = await tx
         .select({ n: count() })
@@ -78,7 +89,7 @@ export async function requestFreeAudit(args: {
         .insert(runs)
         .values({ siteId: site.id, type: "audit", mode: "free", status: "queued", tokenBudget: FREE_TOKEN_BUDGET })
         .returning({ id: runs.id });
-      // The UNIQUE constraints on domain / user_id are the real guarantee under concurrency.
+      // The partial UNIQUE indexes on domain / user_id (active claims) are the real guarantee under concurrency.
       await tx.insert(freeAuditClaims).values({ userId: user.id, domain: target.domain, ip, runId: run.id, createdAt: now });
 
       const reserved = await reserveSpend(tx as unknown as Db, day, FREE_TOKEN_BUDGET, dailyTokenCap);

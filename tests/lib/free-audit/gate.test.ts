@@ -148,11 +148,20 @@ describe("requestFreeAudit", () => {
       expect(mapUniqueViolation(err)).toBe("account_used");
     });
     it("handles flat node-postgres shapes, a wrapped cause, and ignores other errors", () => {
-      expect(mapUniqueViolation({ code: "23505", constraint: "free_audit_claims_user_id_unique" })).toBe("account_used");
-      expect(mapUniqueViolation({ code: "23505", constraint_name: "free_audit_claims_domain_unique" })).toBe("domain_used");
+      expect(mapUniqueViolation({ code: "23505", constraint: "free_audit_claims_user_id_active" })).toBe("account_used");
+      expect(mapUniqueViolation({ code: "23505", constraint_name: "free_audit_claims_domain_active" })).toBe("domain_used");
       expect(mapUniqueViolation(new Error("wrapped", { cause: { code: "23505", detail: "Key (user_id)=(a) already exists." } }))).toBe("account_used");
       expect(mapUniqueViolation(new Error("other"))).toBeNull();
       expect(mapUniqueViolation({ code: "23503" })).toBeNull();
+    });
+    it("the constraint name decides before detail/message", () => {
+      const domainIdx = { code: "23505", constraint: "free_audit_claims_domain_active", detail: "Key (domain)=(user_id.example) already exists." };
+      expect(mapUniqueViolation(domainIdx)).toBe("domain_used");
+    });
+    it("the real violation names the new partial index", async () => {
+      const { claim } = await seedClaim();
+      const err = (await dup(claim, { userId: "first" }).then(() => null, (e: unknown) => e)) as { cause?: { constraint?: string } };
+      expect(JSON.stringify(err?.cause ?? err)).toContain("free_audit_claims_user_id_active");
     });
   });
 });

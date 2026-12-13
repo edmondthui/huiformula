@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
 
 type Status = "queued" | "running" | "succeeded" | "failed";
 
@@ -22,11 +23,15 @@ function elapsed(seconds: number): string {
 export function AuditProgress({
   runId,
   domain,
+  siteUrl,
+  mode,
   initialStatus,
   initialError,
 }: {
   runId: string;
   domain: string;
+  siteUrl: string;
+  mode: "free" | "paid";
   initialStatus: Status;
   initialError: string | null;
 }) {
@@ -61,8 +66,17 @@ export function AuditProgress({
       <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 sm:p-8">
         <h1 className="font-heading text-2xl font-semibold">The audit of {domain} did not finish</h1>
         {error ? <p className="mt-3 text-sm">{error}</p> : null}
-        <p className="mt-3 text-sm text-muted-foreground">Try again later. A failed audit does not use up anything you cannot retry.</p>
-        <Link href="/" className="mt-5 inline-block text-sm font-medium underline underline-offset-4">Back to HUI</Link>
+        {mode === "free" ? (
+          <p className="mt-3 text-sm">
+            This did not use up your free audit.{" "}
+            <Link href={freeAuditAgainHref(siteUrl)} className="font-medium underline underline-offset-4">
+              {FREE_AUDIT_AGAIN_TEXT}
+            </Link>
+            .
+          </p>
+        ) : (
+          <Link href="/" className="mt-5 inline-block text-sm font-medium underline underline-offset-4">Back to HUI</Link>
+        )}
       </div>
     );
   }

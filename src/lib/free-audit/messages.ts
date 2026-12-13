@@ -6,3 +6,10 @@ export const DENIAL_MESSAGE: Record<string, string> = {
   email_unverified: "Verify your email address first, then your free audit will start.",
   invalid_url: "That does not look like a website address HUI can audit.",
 };
+
+/** Where a user re-requests a free audit after a failed / no-evidence run released its claim (R17). */
+export function freeAuditAgainHref(siteUrl: string): string {
+  return `/?url=${encodeURIComponent(siteUrl)}`;
+}
+
+export const FREE_AUDIT_AGAIN_TEXT = "You can request a new free audit for this site";
