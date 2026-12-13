@@ -89,3 +89,45 @@ describe("enqueueAuditRun when the link cannot be stored", () => {
     expect(err).toHaveBeenCalledWith("trigger_run_id update failed:", "Error");
   });
 });
+
+describe("enqueueAuditRunFromWeb", () => {
+  it("does not trigger when the key is not HUI's, and triggers once it is", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const trigger = vi.fn(async () => ({ id: "run_abc" }));
+    let hasSchedule = false;
+    vi.doMock("@trigger.dev/sdk", () => ({
+      idempotencyKeys: { create: vi.fn(async () => "k") },
+      tasks: { trigger },
+      schedules: { list: () => ({ async *[Symbol.asyncIterator]() { if (hasSchedule) yield { task: "release-queued-free-audits" }; } }) },
+    }));
+    const { enqueueAuditRunFromWeb } = await import("@/lib/free-audit/enqueue");
+    const { TriggerMisconfiguredError } = await import("@/lib/free-audit/trigger-guard");
+    const { createTestDb } = await import("../../helpers/db");
+    const db = await createTestDb();
+    await expect(enqueueAuditRunFromWeb("r1", db)).rejects.toBeInstanceOf(TriggerMisconfiguredError);
+    expect(trigger).not.toHaveBeenCalled();
+    hasSchedule = true;
+    await enqueueAuditRunFromWeb("r1", db);
+    expect(trigger).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("enqueueAuditRun stamps enqueued_at", () => {
+  it("sets enqueuedAt when the trigger call returns", async () => {
+    vi.doMock("@trigger.dev/sdk", () => ({
+      idempotencyKeys: { create: vi.fn(async () => "k") },
+      tasks: { trigger: vi.fn(async () => ({ id: "run_abc" })) },
+    }));
+    const { enqueueAuditRun } = await import("@/lib/free-audit/enqueue");
+    const { createTestDb } = await import("../../helpers/db");
+    const { runs, sites } = await import("@/lib/db/schema");
+    const { eq } = await import("drizzle-orm");
+    const db = await createTestDb();
+    const [site] = await db.insert(sites).values({ accountId: "a1", url: "https://example.com", domain: "example.com" }).returning();
+    const [run] = await db.insert(runs).values({ siteId: site!.id, type: "audit", mode: "free", tokenBudget: 1000 }).returning();
+    const t0 = Date.now();
+    await enqueueAuditRun(run!.id, db);
+    const [row] = await db.select().from(runs).where(eq(runs.id, run!.id));
+    expect(row!.enqueuedAt!.getTime()).toBeGreaterThanOrEqual(t0 - 1000);
+  });
+});

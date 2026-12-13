@@ -2,6 +2,7 @@ import { idempotencyKeys, tasks } from "@trigger.dev/sdk";
 import { eq } from "drizzle-orm";
 import { db, type Db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
+import { assertTriggerProject } from "./trigger-guard";
 import type { auditRun } from "@/trigger/audit";
 
 /**
@@ -15,10 +16,20 @@ export async function enqueueAuditRun(runId: string, database: Db = db): Promise
   // An idempotent re-trigger returns the same handle, so overwriting is harmless. The link powers
   // live progress only: a failure to store it must never fail the hand-off.
   try {
-    await database.update(runs).set({ triggerRunId: handle.id }).where(eq(runs.id, runId));
+    await database.update(runs).set({ triggerRunId: handle.id, enqueuedAt: new Date() }).where(eq(runs.id, runId));
   } catch (err) {
     console.error("trigger_run_id update failed:", err instanceof Error ? err.name : "unknown error");
   }
+}
+
+/**
+ * Website entry point: verifies the Trigger.dev key belongs to the HUI project before the first
+ * trigger in this process (a wrong key "succeeds" into another project and strands the run).
+ * Not for use inside a Trigger task, where the project is by definition correct.
+ */
+export async function enqueueAuditRunFromWeb(runId: string, database: Db = db): Promise<void> {
+  await assertTriggerProject();
+  await enqueueAuditRun(runId, database);
 }
 
 let warnedMissingCap = false;

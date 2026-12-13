@@ -48,6 +48,10 @@ export const runs = pgTable("runs", {
   claimedBy: text("claimed_by"),
   /** Handle id of the Trigger.dev run executing this run; lets the owner subscribe to live progress. */
   triggerRunId: text("trigger_run_id"),
+  /** When the Trigger.dev hand-off last returned; the stuck-run reaper measures age from here. */
+  enqueuedAt: timestamp("enqueued_at", { withTimezone: true }),
+  /** How many times the reaper re-triggered this run (it re-triggers once, then fails the run). */
+  requeueCount: integer("requeue_count").notNull().default(0),
   startedAt: timestamp("started_at", { withTimezone: true }),
   finishedAt: timestamp("finished_at", { withTimezone: true }),
   /** Set once when the owner was emailed that a free audit finished (exactly-once notify). */
