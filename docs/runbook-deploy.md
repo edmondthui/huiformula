@@ -30,6 +30,8 @@ No real values belong in this file or in the repo. Set them in each platform's d
 | `HUI_FREE_API_KEY` | not used | required | Provider key for free audits. Never logged; scrubbed from stored errors. |
 | `HUI_FREE_BASE_URL` | not used | only for `openai_compatible` | Provider base URL. |
 | `HUI_FREE_DAILY_TOKEN_CAP` | required | required | Global daily token cap for free audits. Vercel: the gate reserves each new free run against it. Worker: the hourly release starts queued runs under it. Unset/invalid = cap 0: every free audit queues (fail closed; one warning per process). Each free run reserves `FREE_TOKEN_BUDGET` (80,178 tokens today, derived in `src/lib/audit/estimate.ts`), so cap / 80,178 = free audits started per day. |
+| `GSC_GOOGLE_CLIENT_ID` / `GSC_GOOGLE_CLIENT_SECRET` | required for GSC connect | required (token refresh) | Google OAuth client for Search Console (scopes `openid email webmasters.readonly`). Falls back to `GOOGLE_CLIENT_ID/SECRET` when unset. Redirect URI: `https://huiformula.com/api/gsc/callback`. |
+| `HUI_GSC_BETA_EMAILS` | required for GSC connect | not used | Comma-separated emails (case-insensitive) allowed to connect Search Console until Google verifies the app. Everyone else sees "coming soon". |
 | `PAGESPEED_API_KEY` | not used | optional | Without it the performance category is "Not measured". |
 | `TRIGGER_SECRET_KEY` | required | provided by Trigger | Vercel uses it to trigger `audit-run`. Use the **prod** environment key. |
 | `TRIGGER_PROJECT_REF` | not needed at runtime | build/deploy time | Read by `trigger.config.ts` when running the Trigger CLI. |
