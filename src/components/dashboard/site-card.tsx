@@ -10,7 +10,7 @@ function ScoreLine({ card }: { card: SiteCardData }) {
     return (
       <div className="text-sm">
         <p className="font-medium">No score today</p>
-        {card.scoreReason ? <p className="text-muted-foreground">{card.scoreReason}</p> : null}
+        <p className="text-muted-foreground">{card.scoreReason ?? "Not measured"}</p>
       </div>
     );
   }

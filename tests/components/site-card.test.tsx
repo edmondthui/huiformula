@@ -33,6 +33,12 @@ describe("SiteCard", () => {
     expect(screen.queryByText("0")).toBeNull();
   });
 
+  it("says not measured when a null score has no reason", () => {
+    renderCard(card({ score: { value: null, partial: false, source: "daily", at: "2026-12-12" }, scoreReason: null }));
+    expect(screen.getByText("No score today")).toBeTruthy();
+    expect(screen.getByText("Not measured")).toBeTruthy();
+  });
+
   it("renders Not scored yet when never scored, and no report link", () => {
     renderCard(card({ score: null, latestAuditRunId: null, gscConnected: false, daily: { enabled: false, lastRunStatus: null, lastRunAt: null, missed: false } }));
     expect(screen.getByText("Not scored yet")).toBeTruthy();

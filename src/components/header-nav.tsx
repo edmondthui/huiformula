@@ -98,7 +98,7 @@ function Shell({ scrolled, children }: { scrolled: boolean; children: React.Reac
   );
 }
 
-export function HeaderNav({ dashboardLink }: { dashboardLink?: React.ReactNode }) {
+export function HeaderNav({ authPill, authMenuItem }: { authPill: React.ReactNode; authMenuItem: React.ReactNode }) {
   const pathname = usePathname();
   const isHome = pathname === "/";
   const [scrolled, setScrolled] = useState(false);
@@ -126,13 +126,7 @@ export function HeaderNav({ dashboardLink }: { dashboardLink?: React.ReactNode }
           ))}
         </ul>
         <div className="flex shrink-0 items-center gap-2">
-          {dashboardLink}
-          <Link
-            href="/sign-in"
-            className="hidden h-9 items-center rounded-full border border-ink-600 px-4 text-sm text-fog-300 transition-colors hover:border-accent-500/40 hover:text-accent-400 sm:flex"
-          >
-            Sign in
-          </Link>
+          {authPill}
           <AuditCta href={isHome ? "#audit" : "/#audit"} size="nav" className="hidden xl:inline-flex" label="Free SEO audit" />
           <button
             type="button"
@@ -158,7 +152,7 @@ export function HeaderNav({ dashboardLink }: { dashboardLink?: React.ReactNode }
               {LINKS.map((l) => (
                 <li key={l.href}><NavItem link={l} active={isActive(pathname, l.href)} onClick={() => setOpen(false)} /></li>
               ))}
-              <li><NavItem link={{ href: "/sign-in", label: "Sign in" }} active={pathname === "/sign-in"} onClick={() => setOpen(false)} /></li>
+              <li onClick={() => setOpen(false)}>{authMenuItem}</li>
             </ul>
             <AuditCta href={isHome ? "#audit" : "/#audit"} className="mt-3 w-full" onNavigate={() => setOpen(false)} />
           </div>
