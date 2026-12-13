@@ -1,0 +1,105 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { pruneSiteData } from "@/lib/daily/prune";
+import type { Db } from "@/lib/db/client";
+import { dailyReadouts, gscDailyTotals, pageChanges, pageSnapshots, runs, sites } from "@/lib/db/schema";
+import { createTestDb } from "../../helpers/db";
+
+const NOW = new Date("2026-12-13T03:17:00Z");
+const daysAgo = (d: number) => new Date(NOW.getTime() - d * 86_400_000);
+
+let db: Db;
+beforeEach(async () => {
+  db = await createTestDb();
+});
+
+async function addSite(domain = "example.com") {
+  const [s] = await db.insert(sites).values({ accountId: "a", url: `https://${domain}`, domain }).returning();
+  return s;
+}
+async function addRun(siteId: string, over: Partial<typeof runs.$inferInsert> = {}) {
+  const [r] = await db.insert(runs).values({ siteId, type: "audit", mode: "paid", tokenBudget: 1, ...over }).returning();
+  return r;
+}
+const snap = (runId: string, n = 1) => db.insert(pageSnapshots).values(Array.from({ length: n }, (_, i) => ({ runId, url: `https://x/${i}`, data: {} })));
+
+describe("pruneSiteData", () => {
+  it("keeps the latest 2 audit runs' snapshots per site (any status), deletes older ones", async () => {
+    const a = await addSite("a.com");
+    const b = await addSite("b.com");
+    const a1 = await addRun(a.id, { startedAt: daysAgo(30), status: "succeeded" });
+    const a2 = await addRun(a.id, { startedAt: daysAgo(20), status: "succeeded" });
+    const a3 = await addRun(a.id, { startedAt: daysAgo(10), status: "failed" });
+    const b1 = await addRun(b.id, { startedAt: daysAgo(40), status: "succeeded" });
+    const daily = await addRun(a.id, { type: "daily", startedAt: daysAgo(1) });
+    for (const r of [a1, a2, a3, b1, daily]) await snap(r.id, 2);
+
+    const res = await pruneSiteData(db, NOW);
+    expect(res.snapshots).toBe(2);
+    const left = (await db.select().from(pageSnapshots)).map((s) => s.runId);
+    expect(left.filter((id) => id === a1.id)).toHaveLength(0);
+    for (const r of [a2, a3, b1, daily]) expect(left.filter((id) => id === r.id)).toHaveLength(2);
+  });
+
+  it("falls back to enqueuedAt, and a run with no timestamps does not displace a real one", async () => {
+    const a = await addSite();
+    const old = await addRun(a.id, { enqueuedAt: daysAgo(50) });
+    const mid = await addRun(a.id, { startedAt: daysAgo(5) });
+    const recent = await addRun(a.id, { enqueuedAt: daysAgo(2) });
+    const never = await addRun(a.id, {});
+    for (const r of [old, mid, recent, never]) await snap(r.id);
+    await pruneSiteData(db, NOW);
+    const left = (await db.select().from(pageSnapshots)).map((s) => s.runId).sort();
+    expect(left).toEqual([mid.id, recent.id].sort());
+  });
+
+  it("deletes page_changes older than 90 days, keeps newer", async () => {
+    const s = await addSite();
+    const r = await addRun(s.id, { type: "daily" });
+    await db.insert(pageChanges).values([
+      { runId: r.id, siteId: s.id, url: "https://x/old", kind: "content_changed", createdAt: daysAgo(91) },
+      { runId: r.id, siteId: s.id, url: "https://x/new", kind: "content_changed", createdAt: daysAgo(89) },
+    ]);
+    const res = await pruneSiteData(db, NOW);
+    expect(res.changes).toBe(1);
+    expect((await db.select().from(pageChanges)).map((c) => c.url)).toEqual(["https://x/new"]);
+  });
+
+  it("deletes readouts older than 90 days except each site's latest", async () => {
+    const a = await addSite("a.com");
+    const b = await addSite("b.com");
+    const mk = async (siteId: string, days: number) => {
+      const r = await addRun(siteId, { type: "daily" });
+      const [row] = await db.insert(dailyReadouts).values({ runId: r.id, siteId, data: {}, createdAt: daysAgo(days) }).returning();
+      return row;
+    };
+    const a200 = await mk(a.id, 200);
+    const a100 = await mk(a.id, 100); // latest for a, but older than 90 days: kept
+    const b95 = await mk(b.id, 95);
+    const b10 = await mk(b.id, 10);
+    const res = await pruneSiteData(db, NOW);
+    expect(res.readouts).toBe(2); // a200 and b95
+    const left = (await db.select().from(dailyReadouts)).map((x) => x.id).sort();
+    expect(left).toEqual([a100.id, b10.id].sort());
+    expect(left).not.toContain(a200.id);
+    expect(left).not.toContain(b95.id);
+  });
+
+  it("deletes gsc_daily_totals older than 480 days only", async () => {
+    const s = await addSite();
+    await db.insert(gscDailyTotals).values([
+      { siteId: s.id, date: "2025-08-01", clicks: 1, impressions: 1, ctr: 1, position: 1 }, // ~499 days
+      { siteId: s.id, date: "2025-09-01", clicks: 1, impressions: 1, ctr: 1, position: 1 }, // ~468 days
+    ]);
+    await pruneSiteData(db, NOW);
+    expect((await db.select().from(gscDailyTotals)).map((t) => t.date)).toEqual(["2025-09-01"]);
+  });
+
+  it("deletes more than one 5,000-row batch", async () => {
+    const s = await addSite();
+    const r = await addRun(s.id, { type: "daily" });
+    const rows = Array.from({ length: 5100 }, (_, i) => ({ runId: r.id, siteId: s.id, url: `https://x/${i}`, kind: "content_changed" as const, createdAt: daysAgo(120) }));
+    for (let i = 0; i < rows.length; i += 1000) await db.insert(pageChanges).values(rows.slice(i, i + 1000));
+    expect((await pruneSiteData(db, NOW)).changes).toBe(5100);
+    expect(await db.select().from(pageChanges)).toHaveLength(0);
+  });
+});

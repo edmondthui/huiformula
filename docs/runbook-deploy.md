@@ -117,3 +117,40 @@ BETTER_AUTH_SECRET=local-dev-secret-0123456789abcdef BETTER_AUTH_URL=http://loca
 # Stop everything you started
 $PG/pg_ctl -D $DIR/data stop -m fast
 ```
+
+## Daily loop operations
+
+Scheduled tasks on the worker: `daily-loop-dispatch` (hourly, :07) and `prune-data` (daily, 03:17 UTC).
+`prune-data` is data retention: it deletes snapshots of audit runs except each site's latest 2, page
+changes and daily readouts older than 90 days (keeping the latest readout per site), and Search
+Console daily totals older than 480 days.
+
+Both scripts below read `DATABASE_URL` from the environment (export it first, as for `e2e:local`).
+
+### Turn daily checks on for a site
+
+```sh
+pnpm enable-daily example.com --hour 5 --tz America/New_York
+```
+
+Matches existing sites by exact domain (lowercased), sets `daily_enabled`, and sets `--tz` (IANA name,
+validated) and `--hour` (0-23) when given; otherwise the site's current values are kept. Prints each
+updated site (id, domain, timezone, hour). Exits non-zero when no site matches. It never creates sites.
+
+### Cost report
+
+```sh
+COST_TRIGGER_USD_PER_SEC=<price> COST_DB_USD_PER_GB_MONTH=<price> pnpm cost-report
+```
+
+Reads the last 30 days of `runs.usage` and the size of the daily tables, and prints per-site compute,
+totals, estimated cost per site per month, and the share of not-modified fetches. Compute and fetch
+figures count succeeded runs only (failed runs carry zeroed counters); emails count all runs.
+
+| Variable | Meaning |
+|---|---|
+| `COST_TRIGGER_USD_PER_SEC` | Your Trigger.dev compute price per second for the machine the worker runs on. |
+| `COST_DB_USD_PER_GB_MONTH` | Your Neon storage price per GB-month. |
+
+There are no default prices: take them from your Trigger.dev and Neon plans. A missing price prints
+"price not set" instead of a dollar figure.

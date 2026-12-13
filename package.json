@@ -12,7 +12,9 @@
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "e2e:local": "tsx scripts/e2e-local.ts"
+    "e2e:local": "tsx scripts/e2e-local.ts",
+    "enable-daily": "tsx scripts/enable-daily.ts",
+    "cost-report": "tsx scripts/cost-report.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.119",
