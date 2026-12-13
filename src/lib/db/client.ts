@@ -1,25 +1,28 @@
-import { neonConfig, Pool } from "@neondatabase/serverless";
+import { drizzle } from "drizzle-orm/node-postgres";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { drizzle } from "drizzle-orm/neon-serverless";
-import ws from "ws";
+import { Pool } from "pg";
 import * as schema from "./schema";
 
 /**
- * Shared Postgres Drizzle type. Both the Neon (WebSocket, prod) client and the
- * PGlite (tests) client satisfy it, so application code takes `db: Db`.
+ * Shared Postgres Drizzle type. Both the node-postgres client (prod: Neon pooled URL, local
+ * Postgres) and the PGlite (tests) client satisfy it, so application code takes `db: Db`.
  */
 export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
 
 let instance: Db | undefined;
 
-/** Lazily creates the Neon client; throws a clear error only when used without DATABASE_URL. */
+/** Lazily creates the node-postgres pool; throws a clear error only when used without DATABASE_URL. */
 export function getDb(): Db {
   if (!instance) {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error("DATABASE_URL is not set");
-    // Node has no global WebSocket constructor in all runtimes; supply one.
-    neonConfig.webSocketConstructor = ws;
-    instance = drizzle(new Pool({ connectionString: url }), { schema });
+    const pool = new Pool({ connectionString: url });
+    // An idle client can error (e.g. the server closed the connection). Without a listener
+    // that would crash the process. Log only the message, never the connection string.
+    pool.on("error", (err) => {
+      console.error(`Postgres pool error: ${err.message}`);
+    });
+    instance = drizzle(pool, { schema });
   }
   return instance;
 }
