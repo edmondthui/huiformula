@@ -4,7 +4,7 @@ import { sanitizeError } from "@/lib/ai/providers";
 import { selectSamplePages } from "@/lib/audit/ai-steps";
 import { runChecks } from "@/lib/audit/checks";
 import { CWV_FINDING_CODES, cwvFindings, type CwvResult, type fetchCwv } from "@/lib/audit/cwv";
-import { AuditRunError, claimRun, isRetryableError, recordRunFailure } from "@/lib/audit/pipeline";
+import { AuditRunError, ROBOTS_BLOCKED_REASON, claimRun, isRetryableError, recordRunFailure } from "@/lib/audit/pipeline";
 import { categoryScore } from "@/lib/audit/score";
 import type { Category, Finding } from "@/lib/audit/types";
 import type { crawlSite } from "@/lib/crawl/crawler";
@@ -88,7 +88,9 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
   const full = baseline || isFullCrawlDay(site.id, localDate);
   const crawl = await deps.crawl(site.url, { maxPages: DAILY_MAX_PAGES, conditional: !full, previous: state });
   // R13: zero 2xx pages without a block (5xx, DNS, timeout, TLS) is an outage, not a site with no pages.
-  const reachability: DailyReadout["reachability"] = crawl.blocked
+  // R15: robots.txt disallowing HUIbot is a block, not an outage.
+  const robotsBlocked = !crawl.blocked && crawl.robotsTxt.blocksAll;
+  const reachability: DailyReadout["reachability"] = crawl.blocked || robotsBlocked
     ? "blocked"
     : crawl.pages.some(is2xx)
       ? "ok"
@@ -105,7 +107,7 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
 
   if (blocked) {
     // Nothing was measured: no diff, no checks, no removed pages, page state left as it was.
-    notMeasured.push({ what: "Site checks", reason: reachability === "blocked" ? CRAWL_BLOCKED_REASON : SITE_UNREACHABLE_REASON });
+    notMeasured.push({ what: "Site checks", reason: robotsBlocked ? ROBOTS_BLOCKED_REASON : reachability === "blocked" ? CRAWL_BLOCKED_REASON : SITE_UNREACHABLE_REASON });
   } else {
     const before = new Map([...state].map(([url, s]) => [url, s.snapshot]));
     // A baseline has nothing to compare with: every page would be "new".

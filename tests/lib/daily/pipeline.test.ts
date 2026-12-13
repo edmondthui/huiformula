@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { generateText, streamText } from "ai";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { AuditRunError } from "@/lib/audit/pipeline";
+import { AuditRunError, ROBOTS_BLOCKED_REASON } from "@/lib/audit/pipeline";
 import type { CwvResult } from "@/lib/audit/cwv";
 import type { CrawlResult } from "@/lib/crawl/crawler";
 import type { PageSnapshot } from "@/lib/crawl/types";
@@ -497,6 +497,26 @@ describe("executeDailyRun", () => {
     expect(r.changes).toEqual([]);
     expect(r.regressions).toEqual([]);
     expect(r.checks).toEqual({ newFindings: [], resolvedCodes: [], keys: null });
+  });
+
+  it("robots.txt blocking HUIbot is reported as blocked, not unreachable", async () => {
+    await baseline();
+    const before = await db.select().from(pageState);
+    const runId = await newRun(db, siteId, dayFor(siteId, true));
+    const deps = makeDeps(db, {
+      crawl: vi.fn(async () =>
+        crawlOf([], { robotsTxt: { found: true, raw: "User-agent: *\nDisallow: /", blocksAll: true, blockedAiCrawlers: [] }, sitemap: { found: false, urls: [], errors: [] } }),
+      ),
+    });
+    await executeDailyRun(runId, deps);
+    expect((await getRun(db, runId)).status).toBe("succeeded");
+    expect(await db.select().from(pageState)).toEqual(before);
+    expect(await db.select().from(pageChanges)).toHaveLength(0);
+    const r = await readout(db, runId);
+    expect(r.reachability).toBe("blocked");
+    expect(r.notMeasured).toContainEqual({ what: "Site checks", reason: ROBOTS_BLOCKED_REASON });
+    expect(r.checks.keys).toBeNull();
+    expect(r.score.score).toBeNull();
   });
 
   it("without checks the daily score is null but carried categories stay for display", async () => {
