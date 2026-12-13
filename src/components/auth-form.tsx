@@ -100,6 +100,13 @@ export function AuthForm({ mode, googleEnabled = false }: { mode: "sign-up" | "s
         >
           {busy ? "Please wait" : signUp ? "Create account" : "Sign in"}
         </button>
+        {signUp ? (
+          <p className="text-xs text-muted-foreground">
+            By creating an account you agree to the{" "}
+            <Link href="/terms" className="underline underline-offset-4">Terms</Link> and{" "}
+            <Link href="/privacy" className="underline underline-offset-4">Privacy Policy</Link>.
+          </p>
+        ) : null}
       </form>
       <p className="mt-6 text-sm text-muted-foreground">
         {signUp ? "Already have an account? " : "New to HUI? "}

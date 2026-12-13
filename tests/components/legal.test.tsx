@@ -1,0 +1,28 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import PrivacyPage from "@/app/privacy/page";
+import TermsPage from "@/app/terms/page";
+import { SiteFooter } from "@/components/site-footer";
+
+describe("legal pages", () => {
+  it("renders the privacy policy", () => {
+    render(<PrivacyPage />);
+    expect(screen.getByRole("heading", { level: 1, name: "Privacy Policy" })).toBeTruthy();
+    expect(screen.getByText("Last updated: December 13, 2026")).toBeTruthy();
+    expect(screen.getByText(/HUIbot/)).toBeTruthy();
+  });
+
+  it("renders the terms of service", () => {
+    render(<TermsPage />);
+    expect(screen.getByRole("heading", { level: 1, name: "Terms of Service" })).toBeTruthy();
+    expect(screen.getByText("Last updated: December 13, 2026")).toBeTruthy();
+  });
+
+  it("footer links to legal pages, pricing and contact", () => {
+    render(<SiteFooter />);
+    expect(screen.getByRole("link", { name: "Privacy" }).getAttribute("href")).toBe("/privacy");
+    expect(screen.getByRole("link", { name: "Terms" }).getAttribute("href")).toBe("/terms");
+    expect(screen.getByRole("link", { name: "Pricing" }).getAttribute("href")).toBe("/pricing");
+    expect(screen.getByRole("link", { name: "hello@huiformula.com" }).getAttribute("href")).toBe("mailto:hello@huiformula.com");
+  });
+});

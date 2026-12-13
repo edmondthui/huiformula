@@ -33,3 +33,14 @@ describe("AuthForm Google sign-in (R19)", () => {
     expect(social).toHaveBeenCalledWith({ provider: "google", callbackURL: "/" });
   });
 });
+
+describe("AuthForm legal consent", () => {
+  it("shows terms and privacy links on sign-up only", () => {
+    const { unmount } = render(<AuthForm mode="sign-up" />);
+    expect(screen.getByRole("link", { name: "Terms" }).getAttribute("href")).toBe("/terms");
+    expect(screen.getByRole("link", { name: "Privacy Policy" }).getAttribute("href")).toBe("/privacy");
+    unmount();
+    render(<AuthForm mode="sign-in" />);
+    expect(screen.queryByRole("link", { name: "Terms" })).toBeNull();
+  });
+});
