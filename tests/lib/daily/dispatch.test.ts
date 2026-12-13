@@ -90,7 +90,7 @@ describe("createDueDailyRuns", () => {
 });
 
 describe("dispatchDailyRuns", () => {
-  const ok = (_chunk: DueDailyRun[]) => Promise.resolve();
+  const ok = () => Promise.resolve();
 
   it("hands new runs to Trigger and stamps enqueuedAt only", async () => {
     await addSite();
