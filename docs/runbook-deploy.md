@@ -150,6 +150,20 @@ row for the same domain is never touched:
 It sets `daily_enabled`, prints each updated site (id, domain, timezone, hour), exits non-zero on bad
 arguments or when nothing (or too much) matches, and never creates sites.
 
+### Move a site to another account
+
+```sh
+pnpm move-site --site-id <uuid> --to-account new-owner@example.com --dry-run
+pnpm move-site --site-id <uuid> --to-account new-owner@example.com
+```
+
+Reads `DATABASE_URL` like the scripts above. The target account is matched by email (trimmed, case-insensitive)
+and must already have signed up. The script prints the site id, domain, current owner's email and the target
+email; `--dry-run` stops there. Otherwise it updates `sites.account_id` and `gsc_connections.account_id` in one
+transaction, so the Search Console connection moves with the site. Nothing else moves: `free_audit_claims` keeps
+recording who claimed the free audit. An unknown site or account exits non-zero with no write; moving a site to
+its current owner is a no-op.
+
 ### Getting the first daily run (dogfood)
 
 1. Run `enable-daily` as above with `--hour` set to the current local hour in the site's timezone (or the next one).

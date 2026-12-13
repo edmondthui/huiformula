@@ -14,6 +14,7 @@
     "db:migrate": "drizzle-kit migrate",
     "e2e:local": "tsx scripts/e2e-local.ts",
     "enable-daily": "tsx scripts/enable-daily.ts",
+    "move-site": "tsx scripts/move-site.ts",
     "cost-report": "tsx scripts/cost-report.ts"
   },
   "dependencies": {
