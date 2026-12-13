@@ -1,0 +1,35 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthForm } from "@/components/auth-form";
+
+const social = vi.fn<(o: { provider: string; callbackURL: string }) => Promise<{ data: null; error: null }>>(async () => ({ data: null, error: null }));
+vi.mock("@/lib/auth/client", () => ({ authClient: { signIn: { social: (o: { provider: string; callbackURL: string }) => social(o) } } }));
+let search = new URLSearchParams();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), useSearchParams: () => search }));
+
+beforeEach(() => {
+  social.mockClear();
+  search = new URLSearchParams();
+});
+
+describe("AuthForm Google sign-in (R19)", () => {
+  it("is hidden when the server says Google is not configured", () => {
+    render(<AuthForm mode="sign-in" googleEnabled={false} />);
+    expect(screen.queryByRole("button", { name: /google/i })).toBeNull();
+  });
+
+  it("signs in with Google, returning to the audit auto-request page", async () => {
+    search = new URLSearchParams({ url: "example.com" });
+    render(<AuthForm mode="sign-up" googleEnabled />);
+    await userEvent.click(screen.getByRole("button", { name: /continue with google/i }));
+    expect(social).toHaveBeenCalledWith({ provider: "google", callbackURL: "/start?url=example.com" });
+  });
+
+  it("never passes an unsafe next to Google's callbackURL", async () => {
+    search = new URLSearchParams({ next: "//evil.example/x" });
+    render(<AuthForm mode="sign-in" googleEnabled />);
+    await userEvent.click(screen.getByRole("button", { name: /continue with google/i }));
+    expect(social).toHaveBeenCalledWith({ provider: "google", callbackURL: "/" });
+  });
+});

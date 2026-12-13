@@ -3,9 +3,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { db } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { sendEmail } from "@/lib/email/send";
-
-const googleId = process.env.GOOGLE_CLIENT_ID;
-const googleSecret = process.env.GOOGLE_CLIENT_SECRET;
+import { isGoogleConfigured } from "./google";
 
 export const auth = betterAuth({
   baseURL: process.env.BETTER_AUTH_URL,
@@ -31,7 +29,9 @@ export const auth = betterAuth({
     },
   },
   // Google is only enabled when both credentials are set.
-  socialProviders: googleId && googleSecret ? { google: { clientId: googleId, clientSecret: googleSecret } } : {},
+  socialProviders: isGoogleConfigured()
+    ? { google: { clientId: process.env.GOOGLE_CLIENT_ID!, clientSecret: process.env.GOOGLE_CLIENT_SECRET! } }
+    : {},
 });
 
 /** Current session user (id, email, emailVerified) or null. */

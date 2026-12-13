@@ -15,7 +15,11 @@ function destination(url: string | null, next: string | null): string {
   return safeRedirectPath(next, "/");
 }
 
-export function AuthForm({ mode }: { mode: "sign-up" | "sign-in" }) {
+/**
+ * `googleEnabled` comes from the server page (Google OAuth configured); the button is only
+ * rendered then, so it can never lead to a provider error.
+ */
+export function AuthForm({ mode, googleEnabled = false }: { mode: "sign-up" | "sign-in"; googleEnabled?: boolean }) {
   const router = useRouter();
   const params = useSearchParams();
   const url = params.get("url");
@@ -45,6 +49,17 @@ export function AuthForm({ mode }: { mode: "sign-up" | "sign-in" }) {
     router.push(signUp ? verifyHref : callbackURL);
   }
 
+  async function onGoogle() {
+    setBusy(true);
+    setError("");
+    // Google verifies the email, so the user can go straight to the audit (or a safe same-site path).
+    const res = await authClient.signIn.social({ provider: "google", callbackURL: destination(url, next) });
+    if (res?.error) {
+      setBusy(false);
+      setError(res.error.message || "Google sign-in did not work. Try again or use your email.");
+    }
+  }
+
   return (
     <main className="mx-auto w-full max-w-sm flex-1 px-5 py-16">
       <h1 className="font-heading text-3xl font-semibold">{signUp ? "Create your HUI account" : "Sign in to HUI"}</h1>
@@ -53,7 +68,18 @@ export function AuthForm({ mode }: { mode: "sign-up" | "sign-in" }) {
           Your free audit of <span className="break-all font-medium text-foreground">{url}</span> starts once your email is verified.
         </p>
       ) : null}
-      <form onSubmit={onSubmit} className="mt-8 space-y-4">
+      {googleEnabled ? (
+        <>
+          <button
+            type="button" onClick={onGoogle} disabled={busy}
+            className="mt-8 h-11 w-full rounded-lg border bg-card text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/60 disabled:opacity-60"
+          >
+            Continue with Google
+          </button>
+          <p className="mt-6 text-center text-xs text-muted-foreground">or use your email</p>
+        </>
+      ) : null}
+      <form onSubmit={onSubmit} className={googleEnabled ? "mt-4 space-y-4" : "mt-8 space-y-4"}>
         <div>
           <label htmlFor="email" className="mb-1 block text-sm font-medium">Email</label>
           <input id="email" type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={input} />
