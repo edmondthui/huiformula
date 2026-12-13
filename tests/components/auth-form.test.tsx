@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthForm } from "@/components/auth-form";
@@ -30,7 +30,18 @@ describe("AuthForm Google sign-in (R19)", () => {
     search = new URLSearchParams({ next: "//evil.example/x" });
     render(<AuthForm mode="sign-in" googleEnabled />);
     await userEvent.click(screen.getByRole("button", { name: /continue with google/i }));
-    expect(social).toHaveBeenCalledWith({ provider: "google", callbackURL: "/" });
+    expect(social).toHaveBeenCalledWith({ provider: "google", callbackURL: "/dashboard" });
+  });
+
+  it("lands on the dashboard by default, and a safe next still wins", async () => {
+    render(<AuthForm mode="sign-in" googleEnabled />);
+    await userEvent.click(screen.getByRole("button", { name: /continue with google/i }));
+    expect(social).toHaveBeenLastCalledWith({ provider: "google", callbackURL: "/dashboard" });
+    cleanup();
+    search = new URLSearchParams({ next: "/sites/abc" });
+    render(<AuthForm mode="sign-in" googleEnabled />);
+    await userEvent.click(screen.getByRole("button", { name: /continue with google/i }));
+    expect(social).toHaveBeenLastCalledWith({ provider: "google", callbackURL: "/sites/abc" });
   });
 });
 

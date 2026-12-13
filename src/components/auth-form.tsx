@@ -12,7 +12,7 @@ const input =
 /** Where the browser lands after verifying/signing in: the auto-request page, or a safe same-site path. */
 function destination(url: string | null, next: string | null): string {
   if (url) return `/start?url=${encodeURIComponent(url)}`;
-  return safeRedirectPath(next, "/");
+  return safeRedirectPath(next, "/dashboard");
 }
 
 /**

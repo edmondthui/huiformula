@@ -1,0 +1,60 @@
+import Link from "next/link";
+import { scoreHue } from "@/components/report/labels";
+import { formatDate } from "@/components/site/readout";
+import type { SiteCard as SiteCardData } from "@/lib/dashboard/sites";
+
+function ScoreLine({ card }: { card: SiteCardData }) {
+  if (!card.score) return <p className="text-sm text-muted-foreground">Not scored yet</p>;
+  const { value, partial, source, at } = card.score;
+  if (value === null) {
+    return (
+      <div className="text-sm">
+        <p className="font-medium">No score today</p>
+        {card.scoreReason ? <p className="text-muted-foreground">{card.scoreReason}</p> : null}
+      </div>
+    );
+  }
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-2 text-sm text-muted-foreground">
+      <span className="font-heading text-2xl font-semibold tabular-nums" style={{ color: `hsl(${scoreHue(value)} 70% 60%)` }}>
+        {value}
+      </span>
+      <span>/ 100{partial ? " (partial)" : ""}</span>
+      <span>{source === "daily" ? "Daily check" : "Audit"}, {formatDate(at)}</span>
+    </p>
+  );
+}
+
+function dailyLabel(daily: SiteCardData["daily"]): string {
+  if (!daily.enabled) return "Daily checks off";
+  const when = daily.lastRunAt ? ` (${formatDate(daily.lastRunAt)})` : "";
+  if (!daily.lastRunStatus) return "Daily checks on, no run yet";
+  return `Daily checks on, last run ${daily.lastRunStatus}${when}`;
+}
+
+export function SiteCard({ card }: { card: SiteCardData }) {
+  return (
+    <li className="rounded-xl border bg-card px-5 py-4">
+      <h2 className="font-heading text-lg font-semibold">
+        <Link href={`/sites/${card.siteId}`} className="break-all underline-offset-4 hover:underline">
+          {card.domain}
+        </Link>
+      </h2>
+      <div className="mt-2">
+        <ScoreLine card={card} />
+      </div>
+      <ul className="mt-3 space-y-1 text-sm text-muted-foreground">
+        <li>{dailyLabel(card.daily)}</li>
+        {card.daily.missed ? (
+          <li role="alert" className="font-medium text-destructive">Missed a scheduled daily run</li>
+        ) : null}
+        <li>{card.gscConnected ? "Search Console connected" : "Search Console not connected"}</li>
+      </ul>
+      {card.latestAuditRunId ? (
+        <p className="mt-3 text-sm">
+          <Link href={`/audits/${card.latestAuditRunId}`} className="font-medium underline underline-offset-4">View report</Link>
+        </p>
+      ) : null}
+    </li>
+  );
+}

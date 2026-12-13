@@ -98,7 +98,7 @@ function Shell({ scrolled, children }: { scrolled: boolean; children: React.Reac
   );
 }
 
-export function HeaderNav() {
+export function HeaderNav({ dashboardLink }: { dashboardLink?: React.ReactNode }) {
   const pathname = usePathname();
   const isHome = pathname === "/";
   const [scrolled, setScrolled] = useState(false);
@@ -126,6 +126,7 @@ export function HeaderNav() {
           ))}
         </ul>
         <div className="flex shrink-0 items-center gap-2">
+          {dashboardLink}
           <Link
             href="/sign-in"
             className="hidden h-9 items-center rounded-full border border-ink-600 px-4 text-sm text-fog-300 transition-colors hover:border-accent-500/40 hover:text-accent-400 sm:flex"

@@ -11,7 +11,7 @@ export function VerifyPanel() {
   const [state, setState] = useState<"idle" | "sent" | "error">("idle");
 
   async function resend() {
-    const callbackURL = url ? `/start?url=${encodeURIComponent(url)}` : "/";
+    const callbackURL = url ? `/start?url=${encodeURIComponent(url)}` : "/dashboard";
     const res = await authClient.sendVerificationEmail({ email, callbackURL });
     setState(res.error ? "error" : "sent");
   }
