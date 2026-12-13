@@ -7,9 +7,8 @@ export const metadata: Metadata = { title: "Terms of Service | HUI" };
 export default function TermsPage() {
   return (
     <LegalPage title="Terms of Service">
-      {/* OWNER TODO: add the legal entity name, and the governing-law state/jurisdiction and venue (text below is deliberately generic). */}
       <p>
-        These terms govern your use of HUI (&quot;we&quot;, &quot;us&quot;) at huiformula.com. By creating an account or using HUI you
+        These terms govern your use of HUI, a service operated by Post-Earth Holdings LLC, a New Jersey limited liability company (&quot;we&quot;, &quot;us&quot;), at huiformula.com. By creating an account or using HUI you
         agree to them and to our <Link href="/privacy">Privacy Policy</Link>.
       </p>
 
@@ -61,11 +60,11 @@ export default function TermsPage() {
       <h2>Termination</h2>
       <p>
         You can stop using HUI at any time, and ask us to delete your account at{" "}
-        <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>. We may end the free service, or your access, at any time.
+        <a href="mailto:hello@postearthholdings.com">hello@postearthholdings.com</a>. We may end the free service, or your access, at any time.
       </p>
 
       <h2>Governing law</h2>
-      <p>These terms are governed by the laws of the jurisdiction where HUI&apos;s operator is established.</p>
+      <p>These terms are governed by the laws of the State of New Jersey, without regard to its conflict-of-laws rules. Any dispute will be brought in the state or federal courts located in New Jersey.</p>
 
       <h2>Changes</h2>
       <p>
@@ -75,7 +74,7 @@ export default function TermsPage() {
 
       <h2>Contact</h2>
       <p>
-        <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>
+        <a href="mailto:hello@postearthholdings.com">hello@postearthholdings.com</a>
       </p>
     </LegalPage>
   );

@@ -12,7 +12,7 @@ export function SiteFooter() {
           <Link href="/pricing" className={link}>Pricing</Link>
         </nav>
         <p>
-          Contact: <a href="mailto:hello@huiformula.com" className={link}>hello@huiformula.com</a>
+          Contact: <a href="mailto:hello@postearthholdings.com" className={link}>hello@postearthholdings.com</a>
         </p>
       </div>
     </footer>

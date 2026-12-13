@@ -23,7 +23,7 @@ describe("legal pages", () => {
     expect(screen.getByRole("link", { name: "Privacy" }).getAttribute("href")).toBe("/privacy");
     expect(screen.getByRole("link", { name: "Terms" }).getAttribute("href")).toBe("/terms");
     expect(screen.getByRole("link", { name: "Pricing" }).getAttribute("href")).toBe("/pricing");
-    expect(screen.getByRole("link", { name: "hello@huiformula.com" }).getAttribute("href")).toBe("mailto:hello@huiformula.com");
+    expect(screen.getByRole("link", { name: "hello@postearthholdings.com" }).getAttribute("href")).toBe("mailto:hello@postearthholdings.com");
   });
 });
 

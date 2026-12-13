@@ -29,7 +29,7 @@ export default function BotPage() {
 
       <h2>Contact</h2>
       <p>
-        Questions or problems with HUIbot: <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>. See also our{" "}
+        Questions or problems with HUIbot: <a href="mailto:hello@postearthholdings.com">hello@postearthholdings.com</a>. See also our{" "}
         <Link href="/privacy">Privacy Policy</Link>.
       </p>
     </LegalPage>

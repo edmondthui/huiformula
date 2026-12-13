@@ -7,10 +7,9 @@ export const metadata: Metadata = { title: "Privacy Policy | HUI" };
 export default function PrivacyPage() {
   return (
     <LegalPage title="Privacy Policy">
-      {/* OWNER TODO: add the legal entity name that operates HUI (the text below uses "HUI" until you do). */}
       <p>
-        This policy explains what personal data HUI (&quot;we&quot;, &quot;us&quot;) collects at huiformula.com, why, and what you can do about it.
-        Questions: <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>.
+        This policy explains what personal data HUI, operated by Post-Earth Holdings LLC (&quot;we&quot;, &quot;us&quot;), collects at huiformula.com, why, and what you can do about it.
+        Questions: <a href="mailto:hello@postearthholdings.com">hello@postearthholdings.com</a>.
       </p>
 
       <h2>What we collect</h2>
@@ -65,7 +64,7 @@ export default function PrivacyPage() {
       <ul>
         <li>
           Account data is kept until you delete your account. To request deletion, email{" "}
-          <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>. We will delete your account, sites and audits within 30 days.
+          <a href="mailto:hello@postearthholdings.com">hello@postearthholdings.com</a>. We will delete your account, sites and audits within 30 days.
         </li>
         <li>Audit data is kept with your account.</li>
         <li>Free-audit limit records (domain and IP address) may be kept for up to 12 months to enforce the limits.</li>
@@ -75,7 +74,7 @@ export default function PrivacyPage() {
       <h2>Your rights</h2>
       <p>
         You can ask us for access to your data, correction, deletion or an export. Depending on where you live, laws such as the GDPR
-        or the CCPA may give you these and other rights. Email <a href="mailto:hello@huiformula.com">hello@huiformula.com</a> and we
+        or the CCPA may give you these and other rights. Email <a href="mailto:hello@postearthholdings.com">hello@postearthholdings.com</a> and we
         will respond.
       </p>
 
@@ -95,7 +94,7 @@ export default function PrivacyPage() {
 
       <h2>Contact</h2>
       <p>
-        <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>
+        <a href="mailto:hello@postearthholdings.com">hello@postearthholdings.com</a>
       </p>
     </LegalPage>
   );
