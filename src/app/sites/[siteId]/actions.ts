@@ -20,10 +20,10 @@ export async function selectGscProperty(formData: FormData): Promise<void> {
   try {
     allowed = /^[0-9a-f-]{36}$/i.test(siteId) ? await listVerifiedProperties(db, siteId, user.id) : null;
   } catch {
-    redirect(`/sites/${siteId}?gsc=error`);
+    redirect(`/sites/${siteId}/settings?gsc=error`);
   }
   if (allowed === null) notFound();
-  if (!allowed.includes(property)) redirect(`/sites/${siteId}?gsc=error`);
+  if (!allowed.includes(property)) redirect(`/sites/${siteId}/settings?gsc=error`);
 
   await db.transaction(async (tx) => {
     const where = and(eq(gscConnections.siteId, siteId), eq(gscConnections.accountId, user.id), eq(gscConnections.status, "active"));
@@ -32,5 +32,5 @@ export async function selectGscProperty(formData: FormData): Promise<void> {
     await tx.update(gscConnections).set({ property }).where(where);
     if (prev.property !== property) await clearGscData(tx, siteId);
   });
-  redirect(`/sites/${siteId}?gsc=connected`);
+  redirect(`/sites/${siteId}/settings?gsc=connected`);
 }

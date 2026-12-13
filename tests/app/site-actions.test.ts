@@ -49,12 +49,12 @@ describe("selectGscProperty", () => {
   });
 
   it("a property not in Google's fresh list redirects to ?gsc=error and saves nothing", async () => {
-    await expect(selectGscProperty(form("sc-domain:evil.com"))).rejects.toThrow(`REDIRECT:/sites/${siteId}?gsc=error`);
+    await expect(selectGscProperty(form("sc-domain:evil.com"))).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?gsc=error`);
     expect(await saved()).toBeNull();
   });
 
   it("a listed property is saved and redirects to ?gsc=connected", async () => {
-    await expect(selectGscProperty(form("sc-domain:example.com"))).rejects.toThrow(`REDIRECT:/sites/${siteId}?gsc=connected`);
+    await expect(selectGscProperty(form("sc-domain:example.com"))).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?gsc=connected`);
     expect(await saved()).toBe("sc-domain:example.com");
   });
 

@@ -51,7 +51,7 @@ export async function GET(req: Request): Promise<Response> {
 
   const done = (result: string): Response => {
     const base = process.env.BETTER_AUTH_URL || url.origin;
-    const res = NextResponse.redirect(new URL(`/sites/${site.id}?gsc=${result}`, base));
+    const res = NextResponse.redirect(new URL(`/sites/${site.id}/settings?gsc=${result}`, base));
     res.cookies.set(GSC_STATE_COOKIE, "", { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/api/gsc", maxAge: 0 });
     return res;
   };

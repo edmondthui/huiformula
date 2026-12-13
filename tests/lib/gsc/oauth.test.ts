@@ -160,7 +160,7 @@ describe("routes", () => {
     const { cookie, nonce } = await startFlow();
     const res = await cb(cookie, nonce);
     const location = res.headers.get("location")!;
-    expect(location).toBe(`https://hui.test/sites/${siteId}?gsc=connected`);
+    expect(location).toBe(`https://hui.test/sites/${siteId}/settings?gsc=connected`);
     expect(res.headers.get("set-cookie")).toMatch(/gsc_state=;.*Max-Age=0/i);
     const body = await res.text();
     for (const secret of [REFRESH, ACCESS]) {
@@ -176,14 +176,14 @@ describe("routes", () => {
   it("callback stores nothing when webmasters.readonly was not granted", async () => {
     mockGoogle({ scope: "openid email", access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) });
     const { cookie, nonce } = await startFlow();
-    expect((await cb(cookie, nonce)).headers.get("location")).toBe(`https://hui.test/sites/${siteId}?gsc=scope_denied`);
+    expect((await cb(cookie, nonce)).headers.get("location")).toBe(`https://hui.test/sites/${siteId}/settings?gsc=scope_denied`);
     expect(await state.db.select().from(gscConnections)).toHaveLength(0);
   });
 
   it("callback redirects ?gsc=no_property with a null property when none matches", async () => {
     mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: true }) }, { siteEntry: [] });
     const { cookie, nonce } = await startFlow();
-    expect((await cb(cookie, nonce)).headers.get("location")).toBe(`https://hui.test/sites/${siteId}?gsc=no_property`);
+    expect((await cb(cookie, nonce)).headers.get("location")).toBe(`https://hui.test/sites/${siteId}/settings?gsc=no_property`);
     const [row] = await state.db.select().from(gscConnections);
     expect(row!.property).toBeNull();
   });
@@ -191,7 +191,7 @@ describe("routes", () => {
   it("callback stores nothing without a refresh token or verified email", async () => {
     mockGoogle({ scope: SCOPES, access_token: ACCESS, id_token: idToken({ email: "g@example.com", email_verified: true }) });
     let flow = await startFlow();
-    expect((await cb(flow.cookie, flow.nonce)).headers.get("location")).toBe(`https://hui.test/sites/${siteId}?gsc=error`);
+    expect((await cb(flow.cookie, flow.nonce)).headers.get("location")).toBe(`https://hui.test/sites/${siteId}/settings?gsc=error`);
     mockGoogle({ scope: SCOPES, access_token: ACCESS, refresh_token: REFRESH, id_token: idToken({ email: "g@example.com", email_verified: false }) });
     flow = await startFlow();
     expect((await cb(flow.cookie, flow.nonce)).headers.get("location")).toContain("gsc=error");
