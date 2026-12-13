@@ -7,7 +7,7 @@ export type GscFlash = "connected" | "no_property" | "scope_denied" | "error";
 
 const FLASH_COPY: Record<GscFlash, string> = {
   connected: "Search Console is connected.",
-  no_property: "Connected, but this Google account has no verified Search Console property for this site. Add the site in Search Console, then reconnect.",
+  no_property: "Choose which Search Console property belongs to this site.",
   scope_denied: "Google didn't grant Search Console access. Reconnect and leave the Search Console box ticked.",
   error: "Something went wrong connecting Search Console. Try again.",
 };
@@ -15,6 +15,30 @@ const FLASH_COPY: Record<GscFlash, string> = {
 export function parseGscFlash(v: string | string[] | undefined): GscFlash | null {
   const s = Array.isArray(v) ? v[0] : v;
   return s === "connected" || s === "no_property" || s === "scope_denied" || s === "error" ? s : null;
+}
+
+/** connected / no_property only make sense for the matching state; stale URLs must not show a false status. */
+export function visibleFlash(flash: GscFlash | null, state: SiteView["gsc"]["state"]): GscFlash | null {
+  if (flash === "connected") return state === "connected" ? flash : null;
+  if (flash === "no_property") return state === "pick_property" ? flash : null;
+  return flash;
+}
+
+/** Properties for this domain first (domain property, then URL-prefix properties on the domain or a subdomain), then the rest. */
+export function sortProperties(domain: string, properties: string[]): string[] {
+  const d = domain.toLowerCase();
+  const matches = (p: string): number => {
+    const v = p.toLowerCase();
+    if (v === `sc-domain:${d}`) return 0;
+    if (v.startsWith("sc-domain:")) return 2;
+    try {
+      const host = new URL(v).hostname;
+      return host === d || host.endsWith(`.${d}`) ? 1 : 2;
+    } catch {
+      return 2;
+    }
+  };
+  return properties.map((p, i) => ({ p, i, r: matches(p) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.p);
 }
 
 /** Connect is a GET to /api/gsc/connect, so it is a link styled as a button. */
@@ -28,13 +52,15 @@ function ConnectLink({ siteId, label }: { siteId: string; label: string }) {
 
 export function GscCard({
   siteId,
+  domain,
   gsc,
-  flash,
+  flash: rawFlash,
   properties,
   propertiesFailed,
   pickAction,
 }: {
   siteId: string;
+  domain: string;
   gsc: SiteView["gsc"];
   flash: GscFlash | null;
   /** Verified properties from Google, loaded server-side; only for pick_property. */
@@ -42,6 +68,7 @@ export function GscCard({
   propertiesFailed?: boolean;
   pickAction: (formData: FormData) => void | Promise<void>;
 }) {
+  const flash = visibleFlash(rawFlash, gsc.state);
   return (
     <section aria-label="Search Console" className="rounded-xl border bg-card px-5 py-4 text-sm">
       <h3 className="font-medium">Search Console</h3>
@@ -71,7 +98,7 @@ export function GscCard({
               <input type="hidden" name="siteId" value={siteId} />
               <label htmlFor="gsc-property" className="sr-only">Search Console property</label>
               <select id="gsc-property" name="property" required className="h-8 min-w-0 rounded-lg border bg-background px-2 text-sm">
-                {properties.map((p) => (
+                {sortProperties(domain, properties).map((p) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
               </select>

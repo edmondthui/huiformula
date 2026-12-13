@@ -51,6 +51,7 @@ async function SiteContent({
       <ScoreTrend trend={view.scoreTrend} />
       <GscCard
         siteId={siteId}
+        domain={view.domain}
         gsc={view.gsc}
         flash={parseGscFlash(query.gsc)}
         properties={properties}

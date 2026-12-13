@@ -18,7 +18,7 @@ export function DisconnectButton({ siteId }: { siteId: string }) {
         body: JSON.stringify({ siteId }),
       });
       if (!res.ok) throw new Error("failed");
-      router.refresh();
+      router.replace(`/sites/${siteId}`);
     } catch {
       setFailed(true);
     } finally {

@@ -1,10 +1,10 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { GscCard, parseGscFlash } from "@/components/site/gsc-card";
+import { GscCard, parseGscFlash, sortProperties, visibleFlash } from "@/components/site/gsc-card";
 import { DailyReadoutView, MissedRunBanner, ScoreTrend, formatDate } from "@/components/site/readout";
 import type { DailyReadout } from "@/lib/daily/readout-types";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn(), replace: vi.fn() }) }));
 
 const categories = { technical: 90, content: 80, onPage: 70, schema: 60, performance: null, aiReadiness: 50, images: 40 };
 function readout(over: Partial<DailyReadout> = {}): DailyReadout {
@@ -83,7 +83,7 @@ describe("ScoreTrend / MissedRunBanner", () => {
 });
 
 describe("GscCard", () => {
-  const base = { siteId: "s1", flash: null, pickAction: noop } as const;
+  const base = { siteId: "s1", domain: "example.com", flash: null, pickAction: noop } as const;
   it("coming soon has no connect link", () => {
     render(<GscCard {...base} gsc={{ state: "coming_soon", property: null, googleEmail: null }} />);
     expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
@@ -102,5 +102,29 @@ describe("GscCard", () => {
     render(<GscCard {...base} flash={parseGscFlash("scope_denied")} gsc={{ state: "connect", property: null, googleEmail: null }} />);
     expect(screen.getByRole("status")).toHaveTextContent("Google didn't grant Search Console access. Reconnect and leave the Search Console box ticked.");
     expect(parseGscFlash("bogus")).toBeNull();
+  });
+
+  it("flash gating: connected/no_property only show for the matching state", () => {
+    expect(visibleFlash("connected", "connected")).toBe("connected");
+    expect(visibleFlash("connected", "connect")).toBeNull();
+    expect(visibleFlash("no_property", "pick_property")).toBe("no_property");
+    expect(visibleFlash("no_property", "connect")).toBeNull();
+    expect(visibleFlash("error", "connect")).toBe("error");
+    render(<GscCard {...base} flash="connected" gsc={{ state: "connect", property: null, googleEmail: null }} />);
+    expect(screen.queryByText("Search Console is connected.")).toBeNull();
+  });
+
+  it("no_property flash in the picker asks to choose, not reconnect", () => {
+    render(<GscCard {...base} flash="no_property" gsc={{ state: "pick_property", property: null, googleEmail: null }} properties={["sc-domain:example.com"]} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Choose which Search Console property belongs to this site.");
+  });
+
+  it("picker lists properties matching the domain first", () => {
+    const list = ["https://other.com/", "https://blog.example.com/", "sc-domain:other.org", "sc-domain:example.com", "https://example.com/", "https://notexample.com/"];
+    expect(sortProperties("example.com", list)).toEqual([
+      "sc-domain:example.com", "https://blog.example.com/", "https://example.com/", "https://other.com/", "sc-domain:other.org", "https://notexample.com/",
+    ]);
+    render(<GscCard {...base} gsc={{ state: "pick_property", property: null, googleEmail: null }} properties={list} />);
+    expect(within(screen.getByRole("combobox")).getAllByRole("option")[0]).toHaveTextContent("sc-domain:example.com");
   });
 });
