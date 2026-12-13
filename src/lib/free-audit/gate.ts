@@ -1,7 +1,7 @@
 import { and, count, eq, gt } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { freeAuditClaims, runs, sites } from "@/lib/db/schema";
-import { estimateAuditTokens } from "@/lib/audit/estimate";
+import { estimateAuditTokens, FREE_SAMPLE_SIZE } from "@/lib/audit/estimate";
 import { InvalidUrlError, normalizeInputUrl } from "@/lib/crawl/url";
 import { releaseSpend, reserveSpend, utcDay } from "./spend";
 
@@ -10,8 +10,12 @@ export type FreeAuditDecision =
   | { kind: "queued"; runId: string }
   | { kind: "denied"; reason: "email_unverified" | "domain_used" | "account_used" | "ip_limit" | "invalid_url" };
 
-/** Free audits crawl 25 pages and AI-review a sample of 3; 1.5x headroom over the estimate. */
-export const FREE_TOKEN_BUDGET = Math.round(estimateAuditTokens(25, 3) * 1.5);
+/**
+ * Per-run token budget for a free audit: the derived worst case for one attempt of every step
+ * (estimateAuditTokens), plus 1.5x headroom for a schema-failure retry. runAiStep checks each
+ * call's estimate against what is left, so a run can never charge more than this.
+ */
+export const FREE_TOKEN_BUDGET = Math.round(estimateAuditTokens(FREE_SAMPLE_SIZE) * 1.5);
 const IP_LIMIT = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 

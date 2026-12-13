@@ -161,7 +161,7 @@ describe("extractPage edge cases", () => {
   });
 
   it("textSample keeps exactly the first 1,500 words and excludes non-content tags", () => {
-    const words = Array.from({ length: 2000 }, (_, i) => `Word${i}`).join(" ");
+    const words = Array.from({ length: 2000 }, (_, i) => `W${i}`).join(" ");
     const p = extractPage(
       {
         url: "https://example.com/",
@@ -176,8 +176,21 @@ describe("extractPage edge cases", () => {
     );
     expect(p.wordCount).toBe(2000);
     expect(p.textSample.split(" ")).toHaveLength(1500);
-    expect(p.textSample.startsWith("Word0 Word1")).toBe(true);
-    expect(p.textSample.endsWith("Word1499")).toBe(true);
+    expect(p.textSample.startsWith("W0 W1")).toBe(true);
+    expect(p.textSample.endsWith("W1499")).toBe(true);
     expect(p.textSample).not.toMatch(/leak/);
+  });
+
+  it("textSample is capped at 10,000 characters for a CJK page with no spaces", () => {
+    const html = `<html><body><p>${"日本語".repeat(70_000)}</p></body></html>`;
+    const p = extractPage({ url: "https://example.com/", status: 200, redirectChain: [], contentType: "text/html", xRobotsTag: null, html, truncated: false }, "https://example.com");
+    expect(p.textSample.length).toBeLessThanOrEqual(10_000);
+    expect(p.textSample.length).toBeGreaterThan(9_000);
+  });
+
+  it("textSample is capped at 10,000 characters for giant words", () => {
+    const html = `<html><body><p>${Array.from({ length: 20 }, () => "x".repeat(50_000)).join(" ")}</p></body></html>`;
+    const p = extractPage({ url: "https://example.com/", status: 200, redirectChain: [], contentType: "text/html", xRobotsTag: null, html, truncated: false }, "https://example.com");
+    expect(p.textSample.length).toBeLessThanOrEqual(10_000);
   });
 });

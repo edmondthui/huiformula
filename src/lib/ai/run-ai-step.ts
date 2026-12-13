@@ -5,6 +5,7 @@ import type { Db } from "@/lib/db/client";
 import { runs, runSteps } from "@/lib/db/schema";
 import type { TokenBudget } from "./budget";
 import { sanitizeError } from "./providers";
+import { estimateCallTokens } from "./tokens";
 
 export type StepResult<T> =
   | { status: "ok"; value: T }
@@ -30,7 +31,11 @@ export interface RunAiStepArgs<T> {
   schema: z.ZodType<T>;
   system: string;
   prompt: string;
-  estimateTokens: number;
+  /**
+   * Hard cap on the model's output, passed to the call. The step's budget estimate is
+   * estimateCallTokens(system, prompt, maxOutputTokens), computed from the actual prompt.
+   */
+  maxOutputTokens: number;
   recorder: StepRecorder;
   /** Injectable for tests. generateObject is deprecated in AI SDK 7; generateText + Output.object replaces it. */
   generate?: typeof generateText;
@@ -43,14 +48,19 @@ interface Usage {
 
 const MAX_ATTEMPTS = 2;
 
+const hasUsage = (u: Usage | undefined): u is Usage =>
+  u !== undefined && (typeof u.inputTokens === "number" || typeof u.outputTokens === "number");
+
 /**
- * The only way any AI call happens. Checks budget before every attempt, accepts
- * only schema-valid output, retries once on schema/parse failure, and never
- * fabricates a value on failure.
+ * The only way any AI call happens. Checks budget before every attempt (estimate = actual
+ * system + prompt + maxOutputTokens), accepts only schema-valid output, retries once on
+ * schema/parse failure, and never fabricates a value on failure. A failed call that reports
+ * no usage is charged its full estimate, since the provider may still have billed it.
  */
 export async function runAiStep<T>(args: RunAiStepArgs<T>): Promise<StepResult<T>> {
-  const { name, runId, budget, model, schema, system, prompt, estimateTokens, recorder } = args;
+  const { name, runId, budget, model, schema, system, prompt, maxOutputTokens, recorder } = args;
   const generate = args.generate ?? generateText;
+  const estimateTokens = estimateCallTokens(system, prompt, maxOutputTokens);
 
   const record = (
     status: StepResult<unknown>["status"],
@@ -96,16 +106,18 @@ export async function runAiStep<T>(args: RunAiStepArgs<T>): Promise<StepResult<T
         model,
         system,
         prompt,
+        maxOutputTokens,
         output: Output.object({ schema }),
       });
       spend(result.usage);
       // The SDK has already validated (and transformed) the output against the schema.
       value = result.output as T;
     } catch (err) {
+      const reported = (err as { usage?: Usage } | null)?.usage;
+      spend(hasUsage(reported) ? reported : { inputTokens: estimateTokens, outputTokens: 0 });
       if (!NoObjectGeneratedError.isInstance(err)) {
         return fail(err instanceof Error ? err.message : "AI call failed");
       }
-      spend(err.usage);
       lastMessage = err.message;
       continue;
     }

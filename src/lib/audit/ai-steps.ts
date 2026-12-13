@@ -4,6 +4,7 @@ import type { TokenBudget } from "@/lib/ai/budget";
 import { runAiStep, type StepRecorder, type StepResult } from "@/lib/ai/run-ai-step";
 import type { CrawlResult } from "@/lib/crawl/crawler";
 import type { PageSnapshot } from "@/lib/crawl/types";
+import { STEP_OUTPUT_TOKENS } from "./estimate";
 import {
   ACTION_PLAN_SYSTEM,
   AI_READINESS_SYSTEM,
@@ -12,6 +13,7 @@ import {
   actionPlanPrompt,
   businessTypePrompt,
   pagesPrompt,
+  PROMPT_URL_MAX_CHARS,
 } from "./prompts";
 import type { Finding } from "./types";
 
@@ -72,10 +74,14 @@ export type ActionPlanItem = z.infer<typeof ActionPlanSchema>["items"][number];
 const norm = (u: string): string => u.split("#")[0]!.replace(/\/+$/, "");
 const is2xx = (p: PageSnapshot): boolean => p.status >= 200 && p.status < 300;
 
-/** 2xx pages with most inbound internal links (all 2xx pages count as sources); home page always first; ties by URL order. */
+/**
+ * 2xx pages with most inbound internal links (all 2xx pages count as sources); home page always
+ * first; ties by URL order. Pages with URLs over PROMPT_URL_MAX_CHARS are left out (the model
+ * echoes each URL back, so it must stay short and unclipped).
+ */
 export function selectSamplePages(crawl: CrawlResult, n: number): PageSnapshot[] {
   if (n <= 0) return [];
-  const ok = crawl.pages.filter(is2xx);
+  const ok = crawl.pages.filter((p) => is2xx(p) && p.url.length <= PROMPT_URL_MAX_CHARS);
   const inbound = new Map<string, number>();
   for (const p of ok) {
     for (const l of new Set(p.internalLinks.map(norm))) {
@@ -148,7 +154,7 @@ export async function runAuditAiSteps(args: {
     schema: BusinessTypeSchema,
     system: BUSINESS_TYPE_SYSTEM,
     prompt: businessTypePrompt(crawl.origin, sample),
-    estimateTokens: 3_000,
+    maxOutputTokens: STEP_OUTPUT_TOKENS.businessType,
   });
   const businessType = biz.status === "ok" ? biz.value : null;
 
@@ -158,7 +164,7 @@ export async function runAuditAiSteps(args: {
     schema: ContentQualitySchema,
     system: CONTENT_QUALITY_SYSTEM,
     prompt: pagesPrompt(sample),
-    estimateTokens: 2_500 * sample.length,
+    maxOutputTokens: STEP_OUTPUT_TOKENS.contentQualityPerPage * sample.length,
   });
 
   const ar = empty ? await noPages("ai_readiness") : await runAiStep({
@@ -167,7 +173,7 @@ export async function runAuditAiSteps(args: {
     schema: AiReadinessSchema,
     system: AI_READINESS_SYSTEM,
     prompt: pagesPrompt(sample),
-    estimateTokens: 2_500 * sample.length,
+    maxOutputTokens: STEP_OUTPUT_TOKENS.aiReadinessPerPage * sample.length,
   });
 
   const plan = await runAiStep({
@@ -176,7 +182,7 @@ export async function runAuditAiSteps(args: {
     schema: ActionPlanSchema,
     system: ACTION_PLAN_SYSTEM,
     prompt: actionPlanPrompt(findings, businessType?.type ?? null),
-    estimateTokens: 4_000 + Math.min(findings.length, 100) * 40,
+    maxOutputTokens: STEP_OUTPUT_TOKENS.actionPlan,
   });
 
   let actionPlan: ActionPlanItem[] | null = null;

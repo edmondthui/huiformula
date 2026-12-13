@@ -1,6 +1,56 @@
+import { clipToTokens } from "@/lib/ai/tokens";
 import type { Finding } from "./types";
 
 export const PAGE_WORD_CAP = 1_500;
+
+/**
+ * Token caps (see estimateTokens) on every page-derived string sent to the model. They make
+ * each prompt's size bounded whatever the site serves (CJK text, giant "words", huge titles),
+ * so the per-step estimates and FREE_TOKEN_BUDGET (estimate.ts) are true upper bounds.
+ */
+export const PROMPT_CAPS = {
+  url: 200,
+  title: 80,
+  meta: 120,
+  heading: 40,
+  h1Count: 3,
+  h2Count: 10,
+  h3Count: 10,
+  type: 15,
+  typeCount: 15,
+  /** Page text for the per-page review steps (~1,500 English words). */
+  text: 3_000,
+  /** Page text for the business-type step, which only needs the gist. */
+  businessText: 600,
+  findingMessage: 60,
+  findingUrl: 60,
+  findingUrlCount: 2,
+  /** Our checks emit 28 distinct codes today; groups beyond this are dropped. */
+  findingGroups: 30,
+} as const;
+
+/** Sample pages whose URL is longer than this are skipped (the model must echo the URL back). */
+export const PROMPT_URL_MAX_CHARS = 500;
+
+/** Fixed text in one page block: labels, tags, separators and numbers. */
+const PAGE_BLOCK_OVERHEAD = 200;
+/** Fixed text around the page blocks / finding lines in a step prompt (site tag, header, joins). */
+export const PROMPT_OVERHEAD_TOKENS = 300;
+/** Fixed text in one finding line: tag, attributes, separators. */
+const FINDING_LINE_OVERHEAD = 60;
+
+/** Upper bound on estimateTokens(pageBlock(page, textTokens)) for any page. */
+export function maxPageBlockTokens(textTokens: number): number {
+  const c = PROMPT_CAPS;
+  return (
+    c.url + c.title + c.meta + c.heading * (c.h1Count + c.h2Count + c.h3Count) + c.type * c.typeCount + textTokens + PAGE_BLOCK_OVERHEAD
+  );
+}
+
+/** Upper bound on estimateTokens(actionPlanPrompt(findings, type)) for any findings. */
+export const MAX_ACTION_PLAN_PROMPT_TOKENS =
+  PROMPT_OVERHEAD_TOKENS +
+  PROMPT_CAPS.findingGroups * (PROMPT_CAPS.findingMessage + PROMPT_CAPS.findingUrl * PROMPT_CAPS.findingUrlCount + FINDING_LINE_OVERHEAD);
 
 const CLOSING =
   "Only judge what is in the provided page text. If you cannot judge, lower the score's confidence in `issues`; never invent facts about the site.";
@@ -86,32 +136,38 @@ export function neutralize(text: string): string {
 
 const attr = (s: string): string => neutralize(s).replace(/["\n\r]/g, " ");
 
-const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max)}...` : s);
+/** Neutralize first (it can lengthen text), then clip to the token cap. */
+const safe = (s: string, maxTokens: number): string => clipToTokens(neutralize(s), maxTokens);
+const safeAttr = (s: string, maxTokens: number): string => clipToTokens(attr(s), maxTokens);
 
-/** Page prompt block: metadata, headings, and the page's text sample (first 1,500 words). */
-export function pageBlock(page: PromptPage): string {
+/** Page prompt block: metadata, headings, and the page's text sample, every field token-capped. */
+export function pageBlock(page: PromptPage, textTokens: number = PROMPT_CAPS.text): string {
+  const c = PROMPT_CAPS;
   const list = (items: string[], n: number): string =>
-    items.length === 0 ? "none" : items.slice(0, n).map((h) => clip(h, 160)).join(" | ");
+    items.length === 0 ? "none" : items.slice(0, n).map((h) => safe(h, c.heading)).join(" | ");
+  const types = jsonLdTypes(page)
+    .slice(0, c.typeCount)
+    .map((t) => safe(t, c.type));
   const body = [
-    `Title: ${page.title ? clip(page.title, 200) : "none"}`,
-    `Meta description: ${page.metaDescription ? clip(page.metaDescription, 320) : "none"}`,
-    `H1: ${list(page.h1, 5)}`,
-    `H2: ${list(page.h2, 15)}`,
-    `H3: ${list(page.h3, 15)}`,
+    `Title: ${page.title ? safe(page.title, c.title) : "none"}`,
+    `Meta description: ${page.metaDescription ? safe(page.metaDescription, c.meta) : "none"}`,
+    `H1: ${list(page.h1, c.h1Count)}`,
+    `H2: ${list(page.h2, c.h2Count)}`,
+    `H3: ${list(page.h3, c.h3Count)}`,
     `Total word count: ${page.wordCount}`,
-    `Structured data types: ${jsonLdTypes(page).join(", ") || "none"}`,
+    `Structured data types: ${types.join(", ") || "none"}`,
     `Internal links on page: ${page.internalLinks.length}`,
   ].join("\n");
-  const text = neutralize(page.textSample) || "(no text extracted)";
-  return `<page url="${attr(page.url)}">\n${neutralize(body)}\n<page_text>\n${text}\n</page_text>\n</page>`;
+  const text = safe(page.textSample, textTokens) || "(no text extracted)";
+  return `<page url="${safeAttr(page.url, c.url)}">\n${body}\n<page_text>\n${text}\n</page_text>\n</page>`;
 }
 
 export function businessTypePrompt(origin: string, pages: PromptPage[]): string {
-  return `<site>${attr(origin)}</site>\n\n${pages.map(pageBlock).join("\n\n")}`;
+  return `<site>${safeAttr(origin, PROMPT_CAPS.url)}</site>\n\n${pages.map((p) => pageBlock(p, PROMPT_CAPS.businessText)).join("\n\n")}`;
 }
 
 export function pagesPrompt(pages: PromptPage[]): string {
-  return `Evaluate each of the following ${pages.length} pages. Return one entry per page, using the exact URL given.\n\n${pages.map(pageBlock).join("\n\n")}`;
+  return `Evaluate each of the following ${pages.length} pages. Return one entry per page, using the exact URL given.\n\n${pages.map((p) => pageBlock(p)).join("\n\n")}`;
 }
 
 export function actionPlanPrompt(findings: Finding[], businessType: string | null): string {
@@ -119,12 +175,13 @@ export function actionPlanPrompt(findings: Finding[], businessType: string | nul
   for (const f of findings) {
     const g = groups.get(f.code) ?? { f, count: 0, urls: [] };
     g.count++;
-    if (f.url && g.urls.length < 3 && !g.urls.includes(f.url)) g.urls.push(f.url);
+    if (f.url && g.urls.length < PROMPT_CAPS.findingUrlCount && !g.urls.includes(f.url)) g.urls.push(f.url);
     groups.set(f.code, g);
   }
-  const lines = [...groups.entries()].map(
+  const c = PROMPT_CAPS;
+  const lines = [...groups.entries()].slice(0, c.findingGroups).map(
     ([code, g]) =>
-      `<finding code="${attr(code)}" category="${g.f.category}" severity="${g.f.severity}" count="${g.count}">${neutralize(clip(g.f.message, 200))}${g.urls.length ? ` (e.g. ${g.urls.map(neutralize).join(", ")})` : ""}</finding>`,
+      `<finding code="${safeAttr(code, 10)}" category="${safeAttr(g.f.category, 5)}" severity="${safeAttr(g.f.severity, 5)}" count="${g.count}">${safe(g.f.message, c.findingMessage)}${g.urls.length ? ` (e.g. ${g.urls.slice(0, c.findingUrlCount).map((u) => safe(u, c.findingUrl)).join(", ")})` : ""}</finding>`,
   );
   return [
     `Business type: ${businessType ?? "unknown"}`,

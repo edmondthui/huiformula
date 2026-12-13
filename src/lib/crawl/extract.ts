@@ -16,10 +16,12 @@ const MIXED_CONTENT_SELECTORS: [string, string][] = [
 ];
 
 const TEXT_SAMPLE_WORDS = 1_500;
+/** Hard character cap on textSample: a page with no spaces (CJK) or giant "words" stays small. */
+export const TEXT_SAMPLE_MAX_CHARS = 10_000;
 const isWord = (t: string) => /[\p{L}\p{N}]/u.test(t);
 
-/** First `max` words of already-collapsed text (same word definition as wordCount), original case kept. */
-function firstWords(text: string, max: number): string {
+/** First `max` words of already-collapsed text (same word definition as wordCount), original case kept, at most maxChars characters. */
+function firstWords(text: string, max: number, maxChars: number): string {
   if (text === "") return "";
   const kept: string[] = [];
   let words = 0;
@@ -30,7 +32,13 @@ function firstWords(text: string, max: number): string {
     }
     kept.push(token);
   }
-  return kept.join(" ");
+  let out = kept.join(" ");
+  if (out.length > maxChars) {
+    out = out.slice(0, maxChars);
+    // Do not leave half a surrogate pair at the end.
+    if (/[\uD800-\uDBFF]$/.test(out)) out = out.slice(0, -1);
+  }
+  return out;
 }
 
 const collapse = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -142,7 +150,7 @@ export function extractPage(input: ExtractInput, origin: string): PageSnapshot {
     h2: headings("h2"),
     h3: headings("h3"),
     wordCount,
-    textSample: firstWords(bodyText, TEXT_SAMPLE_WORDS),
+    textSample: firstWords(bodyText, TEXT_SAMPLE_WORDS, TEXT_SAMPLE_MAX_CHARS),
     internalLinks: links.filter((l) => isSameSite(l, origin)),
     externalLinks: links.filter((l) => !isSameSite(l, origin)),
     images,

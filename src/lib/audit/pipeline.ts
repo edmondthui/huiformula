@@ -7,6 +7,7 @@ import type { crawlSite } from "@/lib/crawl/crawler";
 import type { Db } from "@/lib/db/client";
 import { auditReports, findings as findingsTable, pageSnapshots, runs, sites } from "@/lib/db/schema";
 import { runAuditAiSteps, selectSamplePages } from "./ai-steps";
+import { FREE_SAMPLE_SIZE } from "./estimate";
 import { runChecks } from "./checks";
 import { cwvFindings, fetchCwv as fetchCwvImpl, type CwvResult } from "./cwv";
 import { categoryScore, computeScore, WEIGHTS } from "./score";
@@ -189,7 +190,7 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
       budget: new TokenBudget(run.tokenBudget, run.tokensUsed),
       recorder,
       runId,
-      sampleSize: free ? 3 : 8,
+      sampleSize: free ? FREE_SAMPLE_SIZE : 8,
       ...(deps.generate ? { generate: deps.generate } : {}),
     });
     businessType = ai.businessType?.type ?? null;

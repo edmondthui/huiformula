@@ -18,7 +18,7 @@ export interface PageSnapshot {
   h2: string[];
   h3: string[];
   wordCount: number;
-  /** Normalized body text (same exclusions as wordCount), first 1,500 words. */
+  /** Normalized body text (same exclusions as wordCount), first 1,500 words, at most 10,000 characters. */
   textSample: string;
   internalLinks: string[];
   externalLinks: string[];
