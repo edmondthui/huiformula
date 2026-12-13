@@ -40,7 +40,10 @@ export const runs = pgTable("runs", {
   tokensUsed: integer("tokens_used").notNull().default(0),
   /** True once this run's budget was reserved against the platform daily cap (free runs only). */
   spendReserved: boolean("spend_reserved").notNull().default(false),
+  /** User-visible failure text: fixed copy only, never raw error text (R21). */
   error: text("error"),
+  /** Sanitized raw failure detail for operators; never sent to the client (R21). */
+  internalError: text("internal_error"),
   /** Trigger run id that owns this run; makes claiming atomic across concurrent attempts. */
   claimedBy: text("claimed_by"),
   startedAt: timestamp("started_at", { withTimezone: true }),

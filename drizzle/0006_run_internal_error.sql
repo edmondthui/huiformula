@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD COLUMN "internal_error" text;

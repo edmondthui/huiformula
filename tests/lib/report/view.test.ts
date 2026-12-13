@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { auditReports, findings, runs, sites } from "@/lib/db/schema";
 import { buildReportView, getOwnedRun } from "@/lib/report/view";
@@ -71,5 +72,13 @@ describe("getOwnedRun", () => {
     expect((await getOwnedRun(db, run.id, "acct_1"))?.status).toBe("succeeded");
     expect(await getOwnedRun(db, run.id, "acct_2")).toBeNull();
     expect(await getOwnedRun(db, "not-a-uuid", "acct_1")).toBeNull();
+  });
+
+  it("exposes only the fixed user copy, never runs.internal_error (R21)", async () => {
+    const { db, run } = await seed("acct_1");
+    await db.update(runs).set({ status: "failed", error: "fixed copy", internalError: "fetch https://x/?token=abc failed" }).where(eq(runs.id, run.id));
+    const view = await getOwnedRun(db, run.id, "acct_1");
+    expect(view?.error).toBe("fixed copy");
+    expect(JSON.stringify(view)).not.toContain("token=abc");
   });
 });

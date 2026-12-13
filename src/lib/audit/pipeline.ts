@@ -48,7 +48,7 @@ export async function failRunMisconfigured(db: Db, runId: string, now: () => Dat
   await db.transaction(async (tx) => {
     const failed = await tx
       .update(runs)
-      .set({ status: "failed", error: message, finishedAt: at })
+      .set({ status: "failed", error: message, internalError: message, finishedAt: at })
       .where(and(eq(runs.id, runId), ne(runs.status, "succeeded")))
       .returning({ id: runs.id });
     if (failed.length > 0) await releaseFreeAuditClaim(tx, runId, at);
@@ -64,7 +64,7 @@ export async function markRunAbandoned(db: Db, runId: string, now: () => Date = 
   await db.transaction(async (tx) => {
     const failed = await tx
       .update(runs)
-      .set({ status: "failed", error: "Audit did not complete", finishedAt: at })
+      .set({ status: "failed", error: "Audit did not complete", internalError: "task failed: timeout, crash or retries exhausted", finishedAt: at })
       .where(and(eq(runs.id, runId), inArray(runs.status, ["queued", "running"])))
       .returning({ id: runs.id });
     if (failed.length > 0) await releaseFreeAuditClaim(tx, runId, at);
@@ -90,6 +90,8 @@ const CATEGORIES = Object.keys(WEIGHTS) as Category[];
 export const BLOCKED_REASON = "Crawl blocked by the site (bot protection or access denied)";
 export const ROBOTS_BLOCKED_REASON = "robots.txt blocks HUIbot from this site";
 export const NO_PAGES_REASON = "No pages could be fetched successfully";
+/** The only failure text a user sees for a pipeline error (R21); details stay in runs.internal_error. */
+export const RUN_FAILED_MESSAGE = "HUI could not complete this audit. Something went wrong on our side while checking the site.";
 const NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_SOCKET"]);
 const CHUNK = 500;
 
@@ -130,7 +132,11 @@ export async function executeAudit(runId: string, deps: AuditDeps): Promise<void
       await db.transaction(async (tx) => {
         const updated = await tx
           .update(runs)
-          .set(willRetry ? { error: message } : { status: "failed", error: message, finishedAt: at })
+          .set(
+            willRetry
+              ? { internalError: message }
+              : { status: "failed", error: RUN_FAILED_MESSAGE, internalError: message, finishedAt: at },
+          )
           .where(mine)
           .returning({ id: runs.id });
         // The run has ended failed: give the free audit back (R17).
@@ -154,7 +160,7 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
   // (succeeded, failed, owned by another execution) does no work.
   const claimed = await db
     .update(runs)
-    .set({ status: "running", claimedBy: claimId, startedAt: deps.now(), finishedAt: null, error: null })
+    .set({ status: "running", claimedBy: claimId, startedAt: deps.now(), finishedAt: null, error: null, internalError: null })
     .where(
       and(
         eq(runs.id, runId),

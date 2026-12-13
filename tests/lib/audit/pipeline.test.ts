@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getFreeTierConfig } from "@/lib/ai/providers";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
-import { AuditRunError, executeAudit, failRunMisconfigured, markRunAbandoned, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
+import { AuditRunError, RUN_FAILED_MESSAGE, executeAudit, failRunMisconfigured, markRunAbandoned, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
 import type { CwvResult } from "@/lib/audit/cwv";
 import { crawlSite, type CrawlResult } from "@/lib/crawl/crawler";
 import type { PageSnapshot } from "@/lib/crawl/types";
@@ -216,9 +216,11 @@ describe("executeAudit", () => {
 
     const [run] = await db.select().from(runs).where(eq(runs.id, runId));
     expect(run!.status).toBe("failed");
-    expect(run!.error).toContain("[redacted]");
-    expect(run!.error).not.toContain(SECRET);
-    expect(run!.error).not.toContain("AIza");
+    // R21: the user sees fixed copy; the sanitized raw error stays server-side.
+    expect(run!.error).toBe(RUN_FAILED_MESSAGE);
+    expect(run!.internalError).toContain("[redacted]");
+    expect(run!.internalError).not.toContain(SECRET);
+    expect(run!.internalError).not.toContain("AIza");
     expect(await db.select().from(auditReports)).toHaveLength(0);
   });
 
@@ -254,7 +256,8 @@ describe("executeAudit", () => {
     const [mid] = await db.select().from(runs).where(eq(runs.id, r1));
     expect(mid!.status).toBe("running");
     expect(mid!.finishedAt).toBeNull();
-    expect(mid!.error).toContain("upstream 503");
+    expect(mid!.error).toBeNull();
+    expect(mid!.internalError).toContain("upstream 503");
 
     const r2 = await seed(db);
     await expect(executeAudit(r2, makeDeps(db, { crawl: boom as never, isFinalAttempt: true }))).rejects.toBeInstanceOf(AuditRunError);
