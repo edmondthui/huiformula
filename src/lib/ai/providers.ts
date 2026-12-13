@@ -27,7 +27,8 @@ export function getModel(cfg: ProviderConfig): LanguageModel {
       return createOpenAI({ apiKey, baseURL })(model);
     case "openai_compatible":
       if (!baseURL) throw new Error("baseUrl is required for openai_compatible provider");
-      return createOpenAICompatible({ name: "openai_compatible", apiKey, baseURL })(model);
+      // JSON-schema response_format: without it OpenRouter models can return the wrong JSON shape.
+      return createOpenAICompatible({ name: "openai_compatible", apiKey, baseURL, supportsStructuredOutputs: true })(model);
   }
 }
 
