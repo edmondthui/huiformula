@@ -144,4 +144,35 @@ describe("diffCrawl", () => {
       expect(diffCrawl(prevOf(page(A)), c, { full: true })).toEqual([]);
     }
   });
+
+  it("a page that never was 2xx is not removed_page", () => {
+    expect(run(page(A, { status: 404 }), page(A, { status: 404 }))).toEqual([]);
+    const out = run(page(A, { status: 500 }), page(A, { status: 404 }));
+    expect(out).toMatchObject([{ kind: "status_changed", before: 500, after: 404, regression: false }]);
+    expect(run(page(A), page(A, { status: 410 }))).toEqual([
+      { url: A, kind: "removed_page", before: 200, after: 410, regression: true },
+    ]);
+  });
+
+  it("a never-2xx page absent from a full crawl is not removed_page", () => {
+    const c = crawlOf([page(HOME)]);
+    expect(diffCrawl(prevOf(page(A, { status: 404 })), c, { full: true })).toEqual([]);
+    const skipped = crawlOf([page(HOME)], { skipped: [{ url: A, reason: "cap" }] });
+    expect(diffCrawl(prevOf(page(A, { status: 404 })), skipped, { full: true })).toEqual([]);
+  });
+
+  it("sitemap lookup compares canonical forms", () => {
+    const c = crawlOf([page(HOME)], { sitemap: { found: true, urls: ["https://e.com/a#frag"], errors: [] } });
+    expect(diffCrawl(prevOf(page(A)), c, { full: true })).toEqual([]);
+  });
+
+  it("jsonld_broken is per block: adding a bad block beside a good one does not fire", () => {
+    const ok = { raw: "{}", parsed: {}, error: null };
+    const bad = { raw: "{", parsed: null, error: "bad" };
+    expect(run(page(A, { jsonLd: [ok] }), page(A, { jsonLd: [ok, bad] }))).toEqual([]);
+    expect(run(page(A, { jsonLd: [ok, bad] }), page(A, { jsonLd: [bad, ok] }))).toMatchObject([
+      { kind: "jsonld_broken", regression: true },
+    ]);
+    expect(run(page(A, { jsonLd: [ok] }), page(A, { jsonLd: [] }))).toEqual([]);
+  });
 });

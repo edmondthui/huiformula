@@ -1,4 +1,5 @@
 import type { CrawlResult } from "@/lib/crawl/crawler";
+import { canonicalizeLink } from "@/lib/crawl/url";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { ChangeKind } from "@/lib/db/schema";
 
@@ -14,8 +15,9 @@ const is2xx = (s: number) => s >= 200 && s < 300;
 const isError = (s: number) => s >= 400;
 const isGone = (s: number) => s === 404 || s === 410;
 const hasNoindex = (p: PageSnapshot) => /noindex/i.test(`${p.robotsMeta ?? ""} ${p.xRobotsTag ?? ""}`);
-const jsonLdBroken = (p: PageSnapshot) => p.jsonLd.filter((b) => b.error !== null).length;
-const jsonLdOk = (p: PageSnapshot) => p.jsonLd.filter((b) => b.error === null && b.parsed !== null).length;
+/** A block that parsed before and is now present but broken, matched by position. */
+const jsonLdBrokeAtSomeIndex = (before: PageSnapshot, after: PageSnapshot) =>
+  before.jsonLd.some((b, i) => b.error === null && b.parsed !== null && (after.jsonLd[i]?.error ?? null) !== null);
 
 function diffPage(before: PageSnapshot, after: PageSnapshot): PageChange[] {
   const url = after.url;
@@ -23,12 +25,12 @@ function diffPage(before: PageSnapshot, after: PageSnapshot): PageChange[] {
   const push = (kind: ChangeKind, b: unknown, a: unknown, regression = false) =>
     out.push({ url, kind, before: b, after: a, regression });
 
-  // 2xx -> 404/410 is reported only as removed_page; status_changed covers the rest.
+  // 2xx -> 404/410 is reported only as removed_page; a page that was never 2xx cannot be "removed".
   const goneFrom2xx = isGone(after.status) && is2xx(before.status);
   if (before.status !== after.status && !goneFrom2xx) {
     push("status_changed", before.status, after.status, is2xx(before.status) && isError(after.status));
   }
-  if (isGone(after.status)) {
+  if (goneFrom2xx) {
     push("removed_page", before.status, after.status, true);
   }
   // Field comparisons only mean something when both fetches returned a page.
@@ -56,8 +58,8 @@ function diffPage(before: PageSnapshot, after: PageSnapshot): PageChange[] {
     push("content_changed", before.contentHash, after.contentHash);
   }
 
-  if (jsonLdOk(before) > 0 && jsonLdBroken(after) > jsonLdBroken(before)) {
-    push("jsonld_broken", jsonLdBroken(before), jsonLdBroken(after), true);
+  if (jsonLdBrokeAtSomeIndex(before, after)) {
+    push("jsonld_broken", before.jsonLd.length, after.jsonLd.length, true);
   }
   return out;
 }
@@ -83,11 +85,12 @@ export function diffCrawl(
   }
 
   if (opts.full) {
-    const sitemap = new Set(crawl.sitemap.urls);
+    // Sitemap <loc> values are raw strings; page URLs are canonicalized, so compare in canonical form.
+    const sitemap = new Set(crawl.sitemap.urls.map((u) => canonicalizeLink(u, crawl.origin) ?? u));
     const skipped = new Set(crawl.skipped.map((s) => s.url));
     const linked = new Set(crawl.pages.flatMap((p) => p.internalLinks));
     for (const [url, before] of prev) {
-      if (today.has(url) || sitemap.has(url) || linked.has(url) || skipped.has(url)) continue;
+      if (!is2xx(before.status) || today.has(url) || sitemap.has(url) || linked.has(url) || skipped.has(url)) continue;
       changes.push({ url, kind: "removed_page", before: before.status, after: null, regression: true });
     }
   }
