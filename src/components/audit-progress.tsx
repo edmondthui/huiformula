@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AuditScan } from "./audit-scan";
+import type { RunMode } from "@/lib/db/schema";
 import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
 
 type Status = "queued" | "running" | "succeeded" | "failed";
@@ -73,7 +74,7 @@ export function AuditProgress({
   runId: string;
   domain: string;
   siteUrl: string;
-  mode: "free" | "paid";
+  mode: RunMode;
   initialStatus: Status;
   initialError: string | null;
   /** Read-only per-run credentials, or null while the run has no Trigger run yet. */

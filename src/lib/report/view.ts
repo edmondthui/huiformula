@@ -3,6 +3,7 @@ import type { ActionPlanItem } from "@/lib/audit/ai-steps";
 import { BLOCKED_REASON, NO_PAGES_REASON, ROBOTS_BLOCKED_REASON } from "@/lib/audit/pipeline";
 import type { Category, Severity } from "@/lib/audit/types";
 import type { Db } from "@/lib/db/client";
+import type { RunMode } from "@/lib/db/schema";
 import { auditReports, findings, runs, sites } from "@/lib/db/schema";
 
 export interface NotMeasuredEntry {
@@ -26,7 +27,7 @@ export interface AuditReportView {
   runId: string;
   siteUrl: string;
   domain: string;
-  mode: "free" | "paid";
+  mode: RunMode;
   score: number | null;
   partial: boolean;
   /**
@@ -103,7 +104,7 @@ export async function buildReportView(db: Db, runId: string): Promise<AuditRepor
 }
 
 export interface RunOwnerView {
-  mode: "free" | "paid";
+  mode: RunMode;
   status: "queued" | "running" | "succeeded" | "failed";
   tokensUsed: number;
   error: string | null;

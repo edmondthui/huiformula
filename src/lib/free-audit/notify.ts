@@ -6,7 +6,7 @@ import { sendEmail as defaultSend } from "@/lib/email/send";
 type Send = (m: { to: string; subject: string; html: string }) => Promise<void>;
 
 /**
- * Emails the owner of a FREE audit once it has finished. Reads the run's real status (the
+ * Emails the owner of a free or beta audit once it has finished. Reads the run's real status (the
  * message depends on the DB, not the caller), sends nothing while the run is queued/running,
  * and at most once per run (atomic `notified_at` claim). Best-effort: never throws, so an
  * email problem can never fail or retry the run. Paid runs are ignored.
@@ -19,7 +19,7 @@ export async function notifyFreeAuditFinished(db: Db, runId: string, send: Send 
       .innerJoin(sites, eq(sites.id, runs.siteId))
       .innerJoin(user, eq(user.id, sites.accountId))
       .where(eq(runs.id, runId));
-    if (!row || row.mode !== "free" || (row.status !== "succeeded" && row.status !== "failed")) return;
+    if (!row || (row.mode !== "free" && row.mode !== "beta") || (row.status !== "succeeded" && row.status !== "failed")) return;
 
     // Without an absolute base URL the link would be relative (useless in an email): skip, and
     // leave notified_at unset so a later call with the env configured can still send.

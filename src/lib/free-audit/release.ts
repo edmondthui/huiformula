@@ -1,10 +1,10 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
-import { freeAuditClaims, runs } from "@/lib/db/schema";
+import { runs, sites } from "@/lib/db/schema";
 import { releaseSpend, reserveSpend, utcDay } from "./spend";
 
 /**
- * Starts queued free audits oldest-first while today's cap allows. Returns the started run ids.
+ * Starts queued free and beta audits oldest-first while today's cap allows. Returns the started run ids.
  * Safe to run concurrently: each run is claimed by flipping spendReserved in the same
  * transaction as the race-safe reservation.
  */
@@ -19,9 +19,9 @@ export async function releaseQueuedFreeAudits(args: {
   const waiting = await db
     .select({ id: runs.id, budget: runs.tokenBudget })
     .from(runs)
-    .innerJoin(freeAuditClaims, eq(freeAuditClaims.runId, runs.id))
-    .where(and(eq(runs.mode, "free"), eq(runs.status, "queued"), eq(runs.spendReserved, false)))
-    .orderBy(asc(freeAuditClaims.createdAt));
+    .innerJoin(sites, eq(sites.id, runs.siteId))
+    .where(and(inArray(runs.mode, ["free", "beta"]), eq(runs.status, "queued"), eq(runs.spendReserved, false)))
+    .orderBy(asc(sites.createdAt));
 
   const started: string[] = [];
   for (const run of waiting) {

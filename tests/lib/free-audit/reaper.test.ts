@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "../../helpers/db";
 import type { Db } from "@/lib/db/client";
-import { freeAuditClaims, platformSpendDaily, runs } from "@/lib/db/schema";
+import { freeAuditClaims, platformSpendDaily, runs, sites } from "@/lib/db/schema";
 import { requestFreeAudit, FREE_TOKEN_BUDGET } from "@/lib/free-audit/gate";
 import { REAPED_RUN_MESSAGE, reapStuckRuns, type TriggerRunInfo } from "@/lib/free-audit/reaper";
 
@@ -158,6 +158,19 @@ describe("reapStuckRuns actions", () => {
     // a further pass finds nothing
     expect(await reap()).toEqual({ requeued: [], failed: [] });
     expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("also fails a stuck beta run and gives its reserved spend back", async () => {
+    const [site] = await db.insert(sites).values({ accountId: "b1", url: "https://beta.com", domain: "beta.com" }).returning();
+    const [run] = await db
+      .insert(runs)
+      .values({ siteId: site!.id, type: "audit", mode: "beta", tokenBudget: 1000, spendReserved: true, spendDay: "2026-12-12", triggerRunId: "run_t", enqueuedAt: minsAgo(15), requeueCount: 1 })
+      .returning();
+    await db.insert(platformSpendDaily).values({ day: "2026-12-12", tokens: 1000 });
+    expect(await reap()).toEqual({ requeued: [], failed: [run!.id] });
+    expect((await get(run!.id)).status).toBe("failed");
+    const [spend] = await db.select().from(platformSpendDaily);
+    expect(spend!.tokens).toBe(0);
   });
 
   it("the gate records the reservation day", async () => {

@@ -1,7 +1,7 @@
 import { AbortTaskRunError, metadata, task } from "@trigger.dev/sdk";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
 import { getFreeTierConfig, getModel } from "@/lib/ai/providers";
-import { executeAudit, failRunMisconfigured, isRetryableError, markRunAbandoned, type AuditDeps } from "@/lib/audit/pipeline";
+import { executeAudit, failRunMisconfigured, isRetryableError, isSupportedRunMode, markRunAbandoned, type AuditDeps } from "@/lib/audit/pipeline";
 import { fetchCwv } from "@/lib/audit/cwv";
 import { crawlSite } from "@/lib/crawl/crawler";
 import { db } from "@/lib/db/client";
@@ -25,7 +25,8 @@ export const auditRun = task({
     const [run] = await db.select().from(runs).where(eq(runs.id, payload.runId));
     if (!run) throw new AbortTaskRunError(`run ${payload.runId} not found`);
     const now = () => new Date();
-    if (run.mode !== "free") {
+    // free and beta both run on HUI's own key (free-tier config); paid (BYOK) is not supported yet.
+    if (!isSupportedRunMode(run.mode)) {
       await failRunMisconfigured(db, run.id, now, "BYOK not yet supported");
       throw new AbortTaskRunError("BYOK not yet supported");
     }

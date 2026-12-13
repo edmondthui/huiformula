@@ -123,6 +123,11 @@ function chunks<T>(rows: T[]): T[][] {
   return out;
 }
 
+/** Run modes the worker can execute today: both use HUI's own key (free-tier config). Paid (BYOK) is not supported yet. */
+export function isSupportedRunMode(mode: string): boolean {
+  return mode === "free" || mode === "beta";
+}
+
 export async function executeAudit(runId: string, deps: AuditDeps): Promise<void> {
   const { db } = deps;
   const claimId = deps.claimId ?? "local";
@@ -203,7 +208,7 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
     }
   };
 
-  const free = run.mode === "free";
+  const free = run.mode === "free"; // beta (and paid) get the full 100 pages and 8 sample pages
   await stage("crawling");
   const crawl = await deps.crawl(site.url, { maxPages: free ? 25 : 100 });
   const ok = crawl.pages.filter((p) => p.status >= 200 && p.status < 300);

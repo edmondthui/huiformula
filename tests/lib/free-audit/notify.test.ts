@@ -66,6 +66,14 @@ describe("notifyFreeAuditFinished", () => {
     await db.update(runs).set({ status: "failed" });
     await expect(notifyFreeAuditFinished(db, runId, async () => { throw new Error("x"); })).resolves.toBeUndefined();
   });
+  it("emails the owner of a beta run too", async () => {
+    const runId = await freeRun();
+    await db.update(runs).set({ mode: "beta", status: "succeeded" });
+    const send = vi.fn<(m: { to: string; subject: string; html: string }) => Promise<void>>(async () => {});
+    await notifyFreeAuditFinished(db, runId, send);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]![0].html).toContain(`/audits/${runId}`);
+  });
   it("skips paid runs", async () => {
     const runId = await freeRun();
     await db.update(runs).set({ mode: "paid", status: "succeeded" });

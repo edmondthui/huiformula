@@ -18,7 +18,7 @@ const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
 export type RunType = "audit" | "daily";
-export type RunMode = "free" | "paid";
+export type RunMode = "free" | "beta" | "paid";
 export type RunStatus = "queued" | "running" | "succeeded" | "failed";
 export type RunStepStatus = "ok" | "failed" | "skipped_budget";
 

@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getFreeTierConfig } from "@/lib/ai/providers";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
-import { AuditRunError, RUN_FAILED_MESSAGE, executeAudit, failRunMisconfigured, markRunAbandoned, isRetryableError, type AuditDeps } from "@/lib/audit/pipeline";
+import { AuditRunError, RUN_FAILED_MESSAGE, executeAudit, failRunMisconfigured, markRunAbandoned, isRetryableError, isSupportedRunMode, type AuditDeps } from "@/lib/audit/pipeline";
 import type { CwvResult } from "@/lib/audit/cwv";
 import { crawlSite, type CrawlResult } from "@/lib/crawl/crawler";
 import type { PageSnapshot } from "@/lib/crawl/types";
@@ -98,7 +98,7 @@ const measured = (url: string): CwvResult => ({
   source: "lab",
 });
 
-async function seed(db: Db, mode: "free" | "paid" = "free", tokenBudget = 100_000) {
+async function seed(db: Db, mode: "free" | "beta" | "paid" = "free", tokenBudget = 100_000) {
   const [site] = await db.insert(sites).values({ accountId: "a1", url: O, domain: "example.com" }).returning();
   const [run] = await db
     .insert(runs)
@@ -395,6 +395,16 @@ describe("executeAudit", () => {
     const paid = makeDeps(db);
     await executeAudit(await seed(db, "paid"), paid);
     expect(paid.crawl).toHaveBeenCalledWith(O, expect.objectContaining({ maxPages: 100 }));
+  });
+
+  it("beta run crawls 100 pages like paid; the worker accepts free and beta, not paid", async () => {
+    const db = await createTestDb();
+    const beta = makeDeps(db);
+    await executeAudit(await seed(db, "beta"), beta);
+    expect(beta.crawl).toHaveBeenCalledWith(O, expect.objectContaining({ maxPages: 100 }));
+    expect(isSupportedRunMode("free")).toBe(true);
+    expect(isSupportedRunMode("beta")).toBe(true);
+    expect(isSupportedRunMode("paid")).toBe(false);
   });
 
   it("tokensUsed on run equals sum of step tokens", async () => {

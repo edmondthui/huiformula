@@ -10,6 +10,7 @@ vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); } }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: (h: Headers) => getSessionUser(h) }));
 vi.mock("@/lib/db/client", () => ({ db: {} }));
+vi.mock("@/app/dashboard/actions", () => ({ addSite: async () => {} }));
 vi.mock("@/lib/dashboard/sites", () => ({ listSiteCards: () => listSiteCards() }));
 
 const site: SiteCard = {
@@ -53,5 +54,36 @@ describe("DashboardContent", () => {
     render(await DashboardContent());
     expect(screen.getByRole("link", { name: "example.com" }).getAttribute("href")).toBe("/sites/s1");
     expect(screen.getByRole("link", { name: "other.com" }).getAttribute("href")).toBe("/sites/s2");
+  });
+
+  it("beta users get the add-site form (empty state and above the list); non-beta users do not", async () => {
+    getSessionUser.mockResolvedValue({ id: "u2", email: "beta@example.com" });
+    listSiteCards.mockResolvedValue([]);
+    const first = render(await DashboardContent());
+    expect(screen.getByLabelText("Add a site")).toBeTruthy();
+    first.unmount();
+    listSiteCards.mockResolvedValue([site]);
+    const second = render(await DashboardContent());
+    expect(screen.getByLabelText("Add a site")).toBeTruthy();
+    second.unmount();
+    getSessionUser.mockResolvedValue({ id: "u1", email: "me@example.com" });
+    render(await DashboardContent());
+    expect(screen.queryByLabelText("Add a site")).toBeNull();
+  });
+
+  it("shows the refusal copy for ?add=<reason>, and links an already added site", async () => {
+    getSessionUser.mockResolvedValue({ id: "u2", email: "beta@example.com" });
+    listSiteCards.mockResolvedValue([site]);
+    const a = render(await DashboardContent({ add: { reason: "site_limit" } }));
+    expect(screen.getByRole("alert").textContent).toBe("Beta accounts can have up to 10 sites.");
+    a.unmount();
+    const b = render(await DashboardContent({ add: { reason: "invalid_url" } }));
+    expect(screen.getByRole("alert").textContent).toBe("That doesn't look like a website address.");
+    b.unmount();
+    const c = render(await DashboardContent({ add: { reason: "already_added", site: "s9" } }));
+    expect(screen.getByRole("link", { name: "Open it" }).getAttribute("href")).toBe("/sites/s9");
+    c.unmount();
+    render(await DashboardContent({ add: { reason: "bogus" } }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
