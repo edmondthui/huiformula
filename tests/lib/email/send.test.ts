@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const send = vi.fn(async (_: unknown) => ({ error: null }));
+const send = vi.fn<(payload: Record<string, unknown>) => Promise<{ error: null }>>(async () => ({ error: null }));
 vi.mock("resend", () => ({ Resend: class { emails = { send }; } }));
 
 import { sendEmail } from "@/lib/email/send";

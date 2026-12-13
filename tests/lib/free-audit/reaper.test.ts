@@ -1,0 +1,187 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { createTestDb } from "../../helpers/db";
+import type { Db } from "@/lib/db/client";
+import { freeAuditClaims, platformSpendDaily, runs } from "@/lib/db/schema";
+import { requestFreeAudit, FREE_TOKEN_BUDGET } from "@/lib/free-audit/gate";
+import { REAPED_RUN_MESSAGE, reapStuckRuns, type TriggerRunInfo } from "@/lib/free-audit/reaper";
+
+const NOW = new Date("2026-12-12T12:00:00Z");
+const minsAgo = (m: number) => new Date(NOW.getTime() - m * 60_000);
+let db: Db;
+let n = 0;
+
+async function startedRun(over: Partial<typeof runs.$inferInsert> = {}) {
+  n++;
+  const d = await requestFreeAudit({
+    db, user: { id: `u${n}`, emailVerified: true }, rawUrl: `site${n}.com`, ip: `5.5.5.${n}`,
+    now: NOW, dailyTokenCap: 1e9, enqueue: async () => {},
+  });
+  const runId = (d as { runId: string }).runId;
+  await db.update(runs).set({ triggerRunId: "run_t", enqueuedAt: minsAgo(15), ...over }).where(eq(runs.id, runId));
+  return runId;
+}
+const get = async (id: string) => (await db.select().from(runs).where(eq(runs.id, id)))[0]!;
+
+let info: TriggerRunInfo | null | Error;
+const enqueue = vi.fn<(id: string) => Promise<void>>(async () => {});
+const notify = vi.fn<(id: string) => Promise<void>>(async () => {});
+const reap = () =>
+  reapStuckRuns({
+    db, now: NOW, enqueue, notify,
+    retrieveTriggerRun: async () => {
+      if (info instanceof Error) throw info;
+      return info;
+    },
+  });
+
+beforeEach(async () => {
+  db = await createTestDb();
+  info = { status: "PENDING_VERSION", createdAt: minsAgo(15) };
+  enqueue.mockClear();
+  notify.mockClear();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+
+describe("reapStuckRuns candidates", () => {
+  it("skips runs enqueued less than 10 minutes ago", async () => {
+    const id = await startedRun({ enqueuedAt: minsAgo(5) });
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    expect((await get(id)).requeueCount).toBe(0);
+  });
+
+  it("skips claimed, running, unreserved and non-queued runs", async () => {
+    await startedRun({ claimedBy: "run_x" });
+    await startedRun({ status: "running" });
+    await startedRun({ spendReserved: false });
+    await startedRun({ status: "succeeded" });
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("treats a reserved run with enqueued_at NULL (pre-change row) as a candidate", async () => {
+    const id = await startedRun({ enqueuedAt: null, triggerRunId: null });
+    expect((await reap()).requeued).toEqual([id]);
+  });
+});
+
+describe("reapStuckRuns trigger run state", () => {
+  it.each(["QUEUED", "DEQUEUED", "EXECUTING", "WAITING"])("skips a %s trigger run under 30 minutes old", async (status) => {
+    const id = await startedRun();
+    info = { status, createdAt: minsAgo(29) };
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    expect((await get(id)).requeueCount).toBe(0);
+  });
+
+  it("treats an active trigger run older than 30 minutes as stuck", async () => {
+    const id = await startedRun();
+    info = { status: "QUEUED", createdAt: minsAgo(31) };
+    expect((await reap()).requeued).toEqual([id]);
+  });
+
+  it.each(["PENDING_VERSION", "EXPIRED", "CANCELED", "FAILED", "CRASHED", "SYSTEM_FAILURE", "TIMED_OUT"])(
+    "%s is stuck",
+    async (status) => {
+      const id = await startedRun();
+      info = { status, createdAt: minsAgo(15) };
+      expect((await reap()).requeued).toEqual([id]);
+    },
+  );
+
+  it.each([["not found", null], ["retrieve throws", new Error("boom")]] as const)("%s is stuck", async (_n, v) => {
+    const id = await startedRun();
+    info = v;
+    expect((await reap()).requeued).toEqual([id]);
+  });
+
+  it("no trigger_run_id is stuck", async () => {
+    const id = await startedRun({ triggerRunId: null });
+    expect((await reap()).requeued).toEqual([id]);
+  });
+});
+
+describe("reapStuckRuns actions", () => {
+  it("first time: increments requeue_count and re-triggers; logs the run id only", async () => {
+    const id = await startedRun();
+    expect(await reap()).toEqual({ requeued: [id], failed: [] });
+    expect(enqueue).toHaveBeenCalledWith(id);
+    expect((await get(id)).requeueCount).toBe(1);
+    expect((await get(id)).status).toBe("queued");
+    expect(notify).not.toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).toContain(id);
+  });
+
+  it("second time: fails cleanly, releases claim and spend, notifies once", async () => {
+    const id = await startedRun({ requeueCount: 1 });
+    const [before] = await db.select().from(platformSpendDaily);
+    expect(before!.tokens).toBe(FREE_TOKEN_BUDGET);
+    expect(await reap()).toEqual({ requeued: [], failed: [id] });
+    const run = await get(id);
+    expect(run.status).toBe("failed");
+    expect(run.error).toBe(REAPED_RUN_MESSAGE);
+    expect(run.internalError).toContain("PENDING_VERSION");
+    expect(run.spendReserved).toBe(false);
+    expect(run.finishedAt).not.toBeNull();
+    const [claim] = await db.select().from(freeAuditClaims).where(eq(freeAuditClaims.runId, id));
+    expect(claim!.releasedAt).not.toBeNull();
+    const [spend] = await db.select().from(platformSpendDaily);
+    expect(spend!.tokens).toBe(0);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledExactlyOnceWith(id);
+    // a further pass finds nothing
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("spend release never goes below zero", async () => {
+    const id = await startedRun({ requeueCount: 1 });
+    await db.update(platformSpendDaily).set({ tokens: 10 });
+    await reap();
+    const [spend] = await db.select().from(platformSpendDaily);
+    expect(spend!.tokens).toBe(0);
+    expect((await get(id)).status).toBe("failed");
+  });
+
+  it("a failed re-trigger still leaves the run to be failed on the next pass", async () => {
+    const id = await startedRun();
+    enqueue.mockRejectedValueOnce(new Error("down"));
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    expect((await get(id)).requeueCount).toBe(1);
+    expect((await reap()).failed).toEqual([id]);
+  });
+});
+
+describe("reapStuckRuns concurrency guard", () => {
+  it("never touches a run a worker claims between the scan and the update", async () => {
+    const id = await startedRun({ requeueCount: 1 });
+    // The worker claims the run while the reaper is retrieving the Trigger run state.
+    const claiming = reapStuckRuns({
+      db, now: NOW, enqueue, notify,
+      retrieveTriggerRun: async () => {
+        await db.update(runs).set({ claimedBy: "run_worker", status: "running" }).where(eq(runs.id, id));
+        return { status: "PENDING_VERSION", createdAt: minsAgo(15) };
+      },
+    });
+    expect(await claiming).toEqual({ requeued: [], failed: [] });
+    const run = await get(id);
+    expect(run.status).toBe("running");
+    expect(run.error).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+    const [spend] = await db.select().from(platformSpendDaily);
+    expect(spend!.tokens).toBe(FREE_TOKEN_BUDGET);
+  });
+
+  it("does not re-trigger a run claimed concurrently", async () => {
+    const id = await startedRun();
+    const r = await reapStuckRuns({
+      db, now: NOW, enqueue, notify,
+      retrieveTriggerRun: async () => {
+        await db.update(runs).set({ claimedBy: "run_worker", status: "running" }).where(eq(runs.id, id));
+        return null;
+      },
+    });
+    expect(r.requeued).toEqual([]);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect((await get(id)).requeueCount).toBe(0);
+  });
+});
