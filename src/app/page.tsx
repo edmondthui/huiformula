@@ -12,7 +12,7 @@ import { UrlFormFromQuery } from "@/components/url-form-from-query";
 /**
  * Homepage. One goal: start the free audit. Every CTA on the page is the same action, wording and
  * color (the `cta` button variant). Order: what it does → how it works → benefits with proof →
- * customer stories (hidden until real ones exist) → objections → repeat the CTA.
+ * customer stories (hidden when there are none) → objections → repeat the CTA.
  */
 export default function Home() {
   return (

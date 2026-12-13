@@ -15,9 +15,20 @@ const real: Testimonial = {
 };
 
 describe("homepage proof", () => {
-  it("ships with no customer proof (nothing fabricated)", () => {
+  it("ships no testimonials until a real customer agrees to one", () => {
     expect(testimonials).toEqual([]);
-    expect(caseStudies).toEqual([]);
+  });
+
+  it("every shipped case study links its write-up, and the founder's store says so", () => {
+    for (const c of caseStudies) expect(c.link).toMatch(/^\/case-studies\//);
+    const own = caseStudies.find((c) => c.customer === "Snack Plushies");
+    expect(own?.disclosure).toMatch(/owned by HUI's founder/);
+  });
+
+  it("shows a case study's disclosure beside its story", () => {
+    render(<CaseStudies />);
+    expect(screen.getByText(/owned by HUI's founder/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Read the full Snack Plushies story" })).toHaveAttribute("href", "/case-studies/snack-plushies");
   });
 
   it("pairs every benefit with a product fact when there are no testimonials", () => {

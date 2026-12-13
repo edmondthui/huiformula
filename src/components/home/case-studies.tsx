@@ -1,7 +1,7 @@
 import Image from "next/image";
 import { type CaseStudy, caseStudies as allCaseStudies } from "@/content/proof";
 
-/** Customer stories. Renders nothing until a real, permissioned case study exists. */
+/** Customer stories. Renders nothing when there are none; a founder-owned site carries its disclosure. */
 export function CaseStudies({ items = allCaseStudies }: { items?: CaseStudy[] }) {
   if (items.length === 0) return null;
   return (
@@ -23,6 +23,7 @@ export function CaseStudies({ items = allCaseStudies }: { items?: CaseStudy[] })
               </div>
               <div>
                 <h3 className="font-heading text-2xl font-semibold">{c.customer}</h3>
+                {c.disclosure ? <p className="mt-2 text-sm text-muted-foreground">{c.disclosure}</p> : null}
                 <dl className="mt-6 space-y-5">
                   <div>
                     <dt className="font-medium">The problem</dt>
@@ -39,7 +40,7 @@ export function CaseStudies({ items = allCaseStudies }: { items?: CaseStudy[] })
                 </dl>
                 {c.link ? (
                   <a href={c.link} className="mt-6 inline-block rounded font-medium underline underline-offset-4 outline-none hover:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
-                    Read {c.customer}&apos;s full story
+                    Read the full {c.customer} story
                   </a>
                 ) : null}
               </div>
