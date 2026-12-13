@@ -8,10 +8,11 @@ const saved = process.env.HUI_BETA_EMAILS;
 let db: Db;
 beforeEach(async () => {
   db = await createTestDb();
-  process.env.HUI_BETA_EMAILS = "beta@x.com";
+  process.env.HUI_BETA_EMAILS = "beta@x.com, unv@x.com";
   await db.insert(user).values([
-    { id: "beta", name: "Beta", email: "beta@x.com" },
-    { id: "plain", name: "Plain", email: "plain@x.com" },
+    { id: "beta", name: "Beta", email: "beta@x.com", emailVerified: true },
+    { id: "plain", name: "Plain", email: "plain@x.com", emailVerified: true },
+    { id: "unv", name: "Unv", email: "unv@x.com", emailVerified: false },
   ]);
 });
 afterEach(() => {
@@ -33,6 +34,9 @@ describe("isSiteEntitled", () => {
   });
   it("daily disabled + beta owner is not entitled", async () => {
     expect(await isSiteEntitled(db, await addSite("beta", false))).toBe(false);
+  });
+  it("daily enabled + unverified beta email is not entitled", async () => {
+    expect(await isSiteEntitled(db, await addSite("unv", true))).toBe(false);
   });
   it("unknown site is not entitled", async () => {
     expect(await isSiteEntitled(db, "00000000-0000-0000-0000-000000000000")).toBe(false);

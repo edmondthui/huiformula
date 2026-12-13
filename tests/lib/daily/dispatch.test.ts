@@ -12,7 +12,7 @@ beforeEach(async () => {
   db = await createTestDb();
   process.env.HUI_BETA_EMAILS = "owner@example.com";
   await db.insert(user).values([
-    { id: "acct", name: "Owner", email: "owner@example.com" },
+    { id: "acct", name: "Owner", email: "owner@example.com", emailVerified: true },
     { id: "plain", name: "Plain", email: "plain@example.com" },
   ]);
 });

@@ -35,14 +35,18 @@ describe("isAccountBeta", () => {
   beforeEach(async () => {
     db = await createTestDb();
     await db.insert(user).values([
-      { id: "u1", name: "One", email: "One@X.com" },
-      { id: "u2", name: "Two", email: "two@x.com" },
+      { id: "u1", name: "One", email: "One@X.com", emailVerified: true },
+      { id: "u2", name: "Two", email: "two@x.com", emailVerified: true },
+      { id: "u3", name: "Three", email: "unv@x.com", emailVerified: false },
     ]);
-    process.env.HUI_BETA_EMAILS = "one@x.com";
+    process.env.HUI_BETA_EMAILS = "one@x.com, unv@x.com";
   });
   it("true for a listed account, false for others and unknown ids", async () => {
     expect(await isAccountBeta(db, "u1")).toBe(true);
     expect(await isAccountBeta(db, "u2")).toBe(false);
     expect(await isAccountBeta(db, "missing")).toBe(false);
+  });
+  it("false when the beta email is unverified", async () => {
+    expect(await isAccountBeta(db, "u3")).toBe(false);
   });
 });

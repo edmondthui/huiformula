@@ -12,8 +12,8 @@ export function isBetaUser(email: string): boolean {
     .some((e) => e !== "" && e === target);
 }
 
-/** Whether the account (Better Auth user id) is on the beta list. Unknown accounts are not. */
+/** Whether the account (Better Auth user id) is on the beta list. Requires a verified email; unknown or unverified accounts are not. */
 export async function isAccountBeta(db: Db, accountId: string): Promise<boolean> {
-  const [row] = await db.select({ email: user.email }).from(user).where(eq(user.id, accountId));
-  return row ? isBetaUser(row.email) : false;
+  const [row] = await db.select({ email: user.email, verified: user.emailVerified }).from(user).where(eq(user.id, accountId));
+  return row?.verified === true && isBetaUser(row.email);
 }
