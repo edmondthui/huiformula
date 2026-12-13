@@ -26,3 +26,15 @@ describe("legal pages", () => {
     expect(screen.getByRole("link", { name: "hello@huiformula.com" }).getAttribute("href")).toBe("mailto:hello@huiformula.com");
   });
 });
+
+describe("bot page", () => {
+  it("renders and privacy links to it", async () => {
+    const { default: BotPage } = await import("@/app/bot/page");
+    const { unmount } = render(<BotPage />);
+    expect(screen.getByRole("heading", { level: 1, name: "HUIbot" })).toBeTruthy();
+    expect(screen.getByText(/HUIbot\/1\.0 \(\+https:\/\/huiformula\.com\/bot\)/)).toBeTruthy();
+    unmount();
+    render(<PrivacyPage />);
+    expect(screen.getByRole("link", { name: /about HUIbot/ }).getAttribute("href")).toBe("/bot");
+  });
+});

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { LegalPage } from "@/components/legal-page";
 
 export const metadata: Metadata = { title: "Privacy Policy | HUI" };
@@ -55,7 +56,10 @@ export default function PrivacyPage() {
       <p>Our data is stored and processed in the United States.</p>
 
       <h2>Our crawler</h2>
-      <p>HUI&apos;s crawler identifies itself as HUIbot, respects robots.txt and only fetches public pages.</p>
+      <p>
+        HUI&apos;s crawler identifies itself as HUIbot, respects robots.txt and only fetches public pages.{" "}
+        <Link href="/bot">Learn more about HUIbot</Link>.
+      </p>
 
       <h2>How long we keep data</h2>
       <ul>
