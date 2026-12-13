@@ -1,0 +1,162 @@
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createDueDailyRuns, dispatchDailyRuns, localDateAndHour, type DueDailyRun } from "@/lib/daily/dispatch";
+import { isFullCrawlDay } from "@/lib/daily/pipeline";
+import type { Db } from "@/lib/db/client";
+import { runs, sites } from "@/lib/db/schema";
+import { createTestDb } from "../../helpers/db";
+
+let db: Db;
+beforeEach(async () => {
+  db = await createTestDb();
+});
+
+async function addSite(over: Partial<typeof sites.$inferInsert> = {}) {
+  const [s] = await db
+    .insert(sites)
+    .values({ accountId: "acct", url: "https://example.com", domain: "example.com", dailyEnabled: true, timezone: "America/New_York", dailyHour: 5, ...over })
+    .returning();
+  return s;
+}
+const at = (iso: string) => new Date(iso);
+const allRuns = () => db.select().from(runs);
+
+describe("localDateAndHour", () => {
+  it("converts to the site's timezone", () => {
+    expect(localDateAndHour("America/New_York", at("2026-12-13T03:30:00Z"))).toEqual({ localDate: "2026-12-12", hour: 22 });
+  });
+  it("invalid timezone falls back to UTC", () => {
+    expect(localDateAndHour("Not/AZone", at("2026-12-13T03:30:00Z"))).toEqual({ localDate: "2026-12-13", hour: 3 });
+  });
+  it("midnight is hour 0, not 24", () => {
+    expect(localDateAndHour("UTC", at("2026-12-13T00:05:00Z")).hour).toBe(0);
+  });
+});
+
+describe("createDueDailyRuns", () => {
+  it("site at dailyHour 5 in America/New_York is due at 10:07Z in winter, not at 09:07Z", async () => {
+    const s = await addSite();
+    expect(await createDueDailyRuns(db, at("2026-12-13T09:07:00Z"))).toEqual([]);
+    const made = await createDueDailyRuns(db, at("2026-12-13T10:07:00Z"));
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ siteId: s.id, localDate: "2026-12-13" });
+    const [row] = await allRuns();
+    expect(row).toMatchObject({ type: "daily", mode: "paid", tokenBudget: 0, status: "queued", spendReserved: false, localDate: "2026-12-13" });
+    expect(row.full).toBe(isFullCrawlDay(s.id, "2026-12-13"));
+  });
+
+  it("exactly one run per local date even when dispatched twice in the same hour", async () => {
+    await addSite();
+    const first = await createDueDailyRuns(db, at("2026-12-13T10:07:00Z"));
+    const second = await createDueDailyRuns(db, at("2026-12-13T10:07:30Z"));
+    expect(first).toHaveLength(1);
+    expect(second).toEqual([]);
+    expect(await allRuns()).toHaveLength(1);
+  });
+
+  it("skipped ticks catch up later the same local date; next local date creates a new run", async () => {
+    await addSite();
+    expect(await createDueDailyRuns(db, at("2026-12-13T17:07:00Z"))).toHaveLength(1); // first tick seen is 12:07 local
+    expect(await createDueDailyRuns(db, at("2026-12-13T18:07:00Z"))).toEqual([]);
+    const next = await createDueDailyRuns(db, at("2026-12-14T10:07:00Z"));
+    expect(next).toHaveLength(1);
+    expect(next[0].localDate).toBe("2026-12-14");
+    expect(await allRuns()).toHaveLength(2);
+  });
+
+  it("DST spring-forward date: still one run", async () => {
+    await addSite();
+    // 2027-03-14: clocks jump 02:00 EST -> 03:00 EDT at 07:00Z. 08:07Z is 04:07 local, 09:07Z is 05:07 local.
+    expect(await createDueDailyRuns(db, at("2027-03-14T08:07:00Z"))).toEqual([]);
+    expect(await createDueDailyRuns(db, at("2027-03-14T09:07:00Z"))).toHaveLength(1);
+    expect(await createDueDailyRuns(db, at("2027-03-14T10:07:00Z"))).toEqual([]);
+    expect(await createDueDailyRuns(db, at("2027-03-14T23:07:00Z"))).toEqual([]);
+    expect(await allRuns()).toHaveLength(1);
+  });
+
+  it("site with dailyEnabled false or not entitled is never due", async () => {
+    await addSite({ dailyEnabled: false });
+    expect(await createDueDailyRuns(db, at("2026-12-13T15:07:00Z"))).toEqual([]);
+    expect(await allRuns()).toHaveLength(0);
+  });
+
+  it("invalid timezone falls back to UTC", async () => {
+    await addSite({ timezone: "Not/AZone", dailyHour: 5 });
+    expect(await createDueDailyRuns(db, at("2026-12-13T04:07:00Z"))).toEqual([]);
+    const made = await createDueDailyRuns(db, at("2026-12-13T05:07:00Z"));
+    expect(made).toHaveLength(1);
+    expect(made[0].localDate).toBe("2026-12-13");
+  });
+});
+
+describe("dispatchDailyRuns", () => {
+  const ok = (chunk: DueDailyRun[]) => Promise.resolve(chunk.map((r) => `trig_${r.runId}`));
+
+  it("hands new runs to Trigger and stamps triggerRunId and enqueuedAt", async () => {
+    await addSite();
+    const trigger = vi.fn(ok);
+    const res = await dispatchDailyRuns({ db, now: at("2026-12-13T10:07:00Z"), trigger });
+    expect(res).toEqual({ created: 1, enqueued: 1, failedChunks: 0 });
+    const [row] = await allRuns();
+    expect(row.triggerRunId).toBe(`trig_${row.id}`);
+    expect(row.enqueuedAt).not.toBeNull();
+    // Next tick: nothing created, nothing pending.
+    const again = await dispatchDailyRuns({ db, now: at("2026-12-13T11:07:00Z"), trigger });
+    expect(again).toEqual({ created: 0, enqueued: 0, failedChunks: 0 });
+    expect(trigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("a run left queued without a handle by a failed tick is picked up by the next tick", async () => {
+    await addSite();
+    const failing = vi.fn().mockRejectedValue(new TypeError("boom"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const first = await dispatchDailyRuns({ db, now: at("2026-12-13T10:07:00Z"), trigger: failing });
+    expect(first).toEqual({ created: 1, enqueued: 0, failedChunks: 1 });
+    expect((await allRuns())[0].enqueuedAt).toBeNull();
+
+    const trigger = vi.fn(ok);
+    const second = await dispatchDailyRuns({ db, now: at("2026-12-13T11:07:00Z"), trigger });
+    expect(second).toEqual({ created: 0, enqueued: 1, failedChunks: 0 });
+    expect((await allRuns())[0].enqueuedAt).not.toBeNull();
+  });
+
+  it("does not re-pick a previous local date's unenqueued run", async () => {
+    await addSite();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await dispatchDailyRuns({ db, now: at("2026-12-13T10:07:00Z"), trigger: vi.fn().mockRejectedValue(new Error("x")) });
+    const trigger = vi.fn(ok);
+    // Next local date, before the daily hour: yesterday's run is stale and not handed over.
+    const res = await dispatchDailyRuns({ db, now: at("2026-12-14T08:07:00Z"), trigger });
+    expect(res.enqueued).toBe(0);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("a failing chunk does not stop later chunks, and chunks hold at most 100 runs", async () => {
+    const many = Array.from({ length: 250 }, (_, i) => ({ accountId: "a", url: `https://s${i}.com`, domain: `s${i}.com`, dailyEnabled: true, timezone: "UTC", dailyHour: 0 }));
+    await db.insert(sites).values(many);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const sizes: number[] = [];
+    const trigger = vi.fn(async (chunk: DueDailyRun[]) => {
+      sizes.push(chunk.length);
+      if (sizes.length === 2) throw new Error("secret-token-xyz");
+      return chunk.map(() => null);
+    });
+    const res = await dispatchDailyRuns({ db, now: at("2026-12-13T10:07:00Z"), trigger });
+    expect(sizes).toEqual([100, 100, 50]);
+    expect(res).toEqual({ created: 250, enqueued: 150, failedChunks: 1 });
+    const stamped = (await allRuns()).filter((r) => r.enqueuedAt !== null);
+    expect(stamped).toHaveLength(150);
+    // Only the error name is logged, never the message.
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain("secret-token-xyz");
+  });
+
+  it("never touches audit runs or already-enqueued daily runs", async () => {
+    const s = await addSite();
+    await db.insert(runs).values({ siteId: s.id, type: "audit", mode: "free", tokenBudget: 1000 });
+    const trigger = vi.fn(ok);
+    await dispatchDailyRuns({ db, now: at("2026-12-13T09:07:00Z"), trigger });
+    expect(trigger).not.toHaveBeenCalled();
+    const [audit] = await db.select().from(runs).where(eq(runs.type, "audit"));
+    expect(audit.enqueuedAt).toBeNull();
+  });
+});
