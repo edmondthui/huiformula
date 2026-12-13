@@ -19,7 +19,8 @@ const LINKS: NavLink[] = [
   { href: "/#faq", label: "FAQ" },
 ];
 
-const PILL = "relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-sm transition-colors duration-300";
+// Every link carries a 1px border (transparent unless styled) so the active state never changes its size.
+const PILL = "relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-4 py-2 text-sm transition-colors duration-300";
 
 function isActive(pathname: string, href: string) {
   if (href.includes("#")) return false;
@@ -34,16 +35,15 @@ function NavItem({ link, active, onClick }: { link: NavLink; active: boolean; on
       aria-current={active ? "page" : undefined}
       className={cn(
         PILL,
-        active
-          ? "text-fog-100"
-          : link.featured
-            ? "border border-accent-500/30 bg-accent-500/[0.07] text-accent-300 hover:text-accent-200"
-            : "text-fog-400 hover:text-fog-100",
+        link.featured
+          ? cn("border-accent-500/30 text-accent-300 hover:text-accent-200", active ? "bg-accent-500/15" : "bg-accent-500/[0.07]")
+          : active
+            ? "border-accent-500/25 bg-accent-500/10 text-fog-100"
+            : "border-transparent text-fog-400 hover:text-fog-100",
       )}
     >
-      {active ? <span aria-hidden className="absolute inset-0 rounded-full border border-accent-500/25 bg-accent-500/10" /> : null}
-      {link.featured && !active ? <ChartLine aria-hidden className="relative size-3.5" /> : null}
-      <span className="relative">{link.label}</span>
+      {link.featured ? <ChartLine aria-hidden className="size-3.5" /> : null}
+      <span>{link.label}</span>
     </Link>
   );
 }

@@ -5,8 +5,8 @@ import { Section, SectionHeading } from "@/components/ui/section-heading";
 
 const QUESTIONS: { q: string; a: React.ReactNode }[] = [
   {
-    q: "Will HUI break my site?",
-    a: "Not without your OK. By default HUI shows you each change and waits for your approval before it goes live. The free audit only reads your public pages and changes nothing.",
+    q: "Who decides what changes on my site?",
+    a: "You do. HUI keeps a human in the loop: it shows you each change and confirms it with you before doing it. The free audit only reads your public pages and changes nothing.",
   },
   {
     q: "Do I need my own AI key?",

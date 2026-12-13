@@ -78,7 +78,7 @@ export function ExampleReport() {
           </ul>
         </figure>
       </div>
-      <div className="glass absolute -left-10 bottom-8 hidden rounded-2xl px-4 py-3 lg:block">
+      <div className="glass absolute -right-6 bottom-8 hidden rounded-2xl px-4 py-3 text-right lg:block xl:-right-10">
         <p className="text-base font-bold text-accent-400">You approve</p>
         <p className="text-[10px] text-fog-500">every change before it goes live</p>
       </div>
