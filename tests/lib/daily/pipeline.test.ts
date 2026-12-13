@@ -472,6 +472,71 @@ describe("executeDailyRun", () => {
     // R10: with no pages, content gaps are not computed from an empty page map.
     expect(r.gsc?.contentGaps).toEqual([]);
     expect(r.notMeasured).toContainEqual({ what: "Content gaps", reason: "Content gaps need a crawl" });
+    expect(r.reachability).toBe("blocked");
+  });
+
+  it("unreachable site on a full day: no removed pages, page_state intact, reachability unreachable", async () => {
+    await baseline();
+    const before = await db.select().from(pageState);
+    expect(before).toHaveLength(2);
+    const runId = await newRun(db, siteId, dayFor(siteId, true));
+    const deps = makeDeps(db, {
+      crawl: vi.fn(async () =>
+        crawlOf([page("/", { status: 500, internalLinks: [] })], { sitemap: { found: false, urls: [], errors: [] }, validators: new Map() }),
+      ),
+    });
+    await executeDailyRun(runId, deps);
+
+    expect((await getRun(db, runId)).status).toBe("succeeded");
+    expect(await db.select().from(pageChanges)).toHaveLength(0);
+    expect(await db.select().from(pageState)).toEqual(before);
+    expect(deps.fetchCwv).not.toHaveBeenCalled();
+    const r = await readout(db, runId);
+    expect(r.reachability).toBe("unreachable");
+    expect(r.notMeasured).toContainEqual({ what: "Site checks", reason: "Site could not be reached" });
+    expect(r.changes).toEqual([]);
+    expect(r.regressions).toEqual([]);
+    expect(r.checks).toEqual({ newFindings: [], resolvedCodes: [], keys: null });
+  });
+
+  it("without checks the daily score is null but carried categories stay for display", async () => {
+    const auditAt = new Date("2026-12-12T12:00:00Z");
+    const [auditRun] = await db.insert(runs).values({ siteId, type: "audit", mode: "paid", tokenBudget: 1000, status: "succeeded" }).returning();
+    await db.insert(auditReports).values({
+      runId: auditRun!.id,
+      score: 70,
+      partial: false,
+      categoryScores: { technical: 1, content: 72, onPage: 1, schema: 1, performance: 88, aiReadiness: 64, images: 1 },
+      actionPlan: [],
+      notMeasured: [],
+      createdAt: auditAt,
+    });
+    const runId = await newRun(db, siteId, "2026-12-14");
+    await executeDailyRun(
+      runId,
+      makeDeps(db, { now: () => new Date("2026-12-14T06:00:00Z"), crawl: vi.fn(async () => crawlOf([page("/", { status: 502 })])) }),
+    );
+    const r = await readout(db, runId);
+    expect(r.score.score).toBeNull();
+    expect(r.score.partial).toBe(true);
+    expect(r.score.categories.content).toBe(72);
+    expect(r.score.carried).toContainEqual({ category: "content", from: auditAt.toISOString() });
+  });
+
+  it("a first run that stores nothing is not the baseline; the next reachable run is", async () => {
+    const first = await newRun(db, siteId, dayFor(siteId, false));
+    await executeDailyRun(first, makeDeps(db, { crawl: vi.fn(async () => crawlOf([page("/", { status: 403 })], { blocked: true })) }));
+    const r = await readout(db, first);
+    expect(r.baseline).toBe(false);
+    expect(r.full).toBe(true);
+    expect(await db.select().from(pageState)).toHaveLength(0);
+
+    const next = await newRun(db, siteId, dayFor(siteId, false, (await getRun(db, first)).localDate!));
+    await executeDailyRun(next, makeDeps(db));
+    const r2 = await readout(db, next);
+    expect(r2.baseline).toBe(true);
+    expect(r2.reachability).toBe("ok");
+    expect(r2.score.score).not.toBeNull();
   });
 
   it("score carries content and aiReadiness from latest audit with its date", async () => {

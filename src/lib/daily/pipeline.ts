@@ -36,6 +36,7 @@ export interface DailyDeps {
 /** The only failure text a user sees for a failed daily run (R21); details stay in runs.internal_error. */
 export const DAILY_RUN_FAILED_MESSAGE = "HUI could not complete today's check of this site. Something went wrong on our side.";
 export const CRAWL_BLOCKED_REASON = "Crawl blocked by the site";
+export const SITE_UNREACHABLE_REASON = "Site could not be reached";
 export const GSC_NOT_CONNECTED = "Search Console is not connected";
 export const GSC_NOT_CONFIGURED = "Search Console is not configured";
 export const GSC_NO_PROPERTY = "No Search Console property selected";
@@ -86,7 +87,13 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
   const baseline = state.size === 0;
   const full = baseline || isFullCrawlDay(site.id, localDate);
   const crawl = await deps.crawl(site.url, { maxPages: DAILY_MAX_PAGES, conditional: !full, previous: state });
-  const blocked = crawl.blocked;
+  // R13: zero 2xx pages without a block (5xx, DNS, timeout, TLS) is an outage, not a site with no pages.
+  const reachability: DailyReadout["reachability"] = crawl.blocked
+    ? "blocked"
+    : crawl.pages.some(is2xx)
+      ? "ok"
+      : "unreachable";
+  const blocked = reachability !== "ok";
 
   const notMeasured: DailyReadout["notMeasured"] = [];
   let changes: PageChange[] = [];
@@ -97,8 +104,8 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
   let todayPerformance: number | null = null;
 
   if (blocked) {
-    // Nothing was measured: no diff, no checks, page state left as it was.
-    notMeasured.push({ what: "Site checks", reason: CRAWL_BLOCKED_REASON });
+    // Nothing was measured: no diff, no checks, no removed pages, page state left as it was.
+    notMeasured.push({ what: "Site checks", reason: reachability === "blocked" ? CRAWL_BLOCKED_REASON : SITE_UNREACHABLE_REASON });
   } else {
     const before = new Map([...state].map(([url, s]) => [url, s.snapshot]));
     // A baseline has nothing to compare with: every page would be "new".
@@ -138,7 +145,9 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
     todayPerformance !== null
       ? { score: todayPerformance, measuredAt: scoredAt.toISOString() }
       : await carriedPerformance(db, site.id, runId, lastAudit);
-  const score = dailyScore({ findings, measured, performance, lastAudit, now: scoredAt });
+  const computed = dailyScore({ findings, measured, performance, lastAudit, now: scoredAt });
+  // R14: without today's checks a carried-only score is not a daily score; categories stay for display.
+  const score = blocked ? { ...computed, score: null, partial: true } : computed;
   for (const category of Object.keys(score.categories) as Category[]) {
     if (score.categories[category] !== null) continue;
     if (category === "performance") {
@@ -169,7 +178,9 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
   const readout: DailyReadout = {
     localDate,
     full,
-    baseline,
+    // R14: a run that stored nothing is not the baseline.
+    baseline: baseline && !blocked,
+    reachability,
     changes,
     regressions: changes.filter((c) => c.regression),
     checks,

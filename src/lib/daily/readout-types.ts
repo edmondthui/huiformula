@@ -21,6 +21,8 @@ export interface DailyReadout {
   localDate: string;
   full: boolean;
   baseline: boolean;
+  /** "unreachable": zero 2xx pages without a block (R13). Checks, diff and page state are skipped unless "ok". */
+  reachability: "ok" | "blocked" | "unreachable";
   changes: PageChange[];
   regressions: PageChange[];
   checks: {
