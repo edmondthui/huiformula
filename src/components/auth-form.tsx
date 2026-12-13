@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
+import { safeRedirectPath } from "@/lib/safe-redirect";
 
 const input =
   "h-11 w-full rounded-lg border bg-card px-3 text-base outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
@@ -11,8 +12,7 @@ const input =
 /** Where the browser lands after verifying/signing in: the auto-request page, or a safe same-site path. */
 function destination(url: string | null, next: string | null): string {
   if (url) return `/start?url=${encodeURIComponent(url)}`;
-  if (next && next.startsWith("/") && !next.startsWith("//")) return next;
-  return "/";
+  return safeRedirectPath(next, "/");
 }
 
 export function AuthForm({ mode }: { mode: "sign-up" | "sign-in" }) {
