@@ -71,3 +71,21 @@ describe("enqueueAuditRun stores the Trigger run id", () => {
     expect(await read()).toBeNull();
   });
 });
+
+describe("enqueueAuditRun when the link cannot be stored", () => {
+  it("logs a non-secret message and does not fail the hand-off", async () => {
+    vi.doMock("@trigger.dev/sdk", () => ({
+      idempotencyKeys: { create: vi.fn(async () => "k") },
+      tasks: { trigger: vi.fn(async () => ({ id: "run_abc" })) },
+    }));
+    const { enqueueAuditRun } = await import("@/lib/free-audit/enqueue");
+    const failing = {
+      update: () => {
+        throw new Error("password=hunter2");
+      },
+    } as never;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(enqueueAuditRun("r1", failing)).resolves.toBeUndefined();
+    expect(err).toHaveBeenCalledWith("trigger_run_id update failed:", "Error");
+  });
+});

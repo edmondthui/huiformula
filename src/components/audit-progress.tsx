@@ -33,6 +33,29 @@ const STAGES = [
 const TERMINAL_RUN_STATUSES = new Set(["COMPLETED", "FAILED", "CRASHED", "CANCELED", "SYSTEM_FAILURE", "TIMED_OUT", "EXPIRED", "INTERRUPTED"]);
 const POLL_MS = 15_000;
 
+type RealtimeRunState = ReturnType<typeof useRealtimeRun>["run"];
+
+/**
+ * Owns one realtime subscription. useRealtimeRun does not resubscribe when its accessToken changes
+ * and never clears its error, so the parent mounts this with key={token}: a fresh token from a poll
+ * means a fresh subscription with a clean error state.
+ */
+function RealtimeSubscriber({
+  rt,
+  enabled,
+  onUpdate,
+}: {
+  rt: RunRealtime;
+  enabled: boolean;
+  onUpdate: (token: string, run: RealtimeRunState, error: Error | undefined) => void;
+}) {
+  const { run, error } = useRealtimeRun(rt.triggerRunId, { accessToken: rt.token, enabled });
+  useEffect(() => {
+    onUpdate(rt.token, run, error);
+  }, [rt.token, run, error, onUpdate]);
+  return null;
+}
+
 function elapsed(seconds: number): string {
   const m = Math.floor(seconds / 60);
   return `${m}:${String(seconds % 60).padStart(2, "0")}`;
@@ -65,11 +88,18 @@ export function AuditProgress({
   const [signedOut, setSignedOut] = useState(false);
   const settling = useRef(false);
 
+  const [sub, setSub] = useState<{ token: string; run: RealtimeRunState; error: Error | undefined } | null>(null);
+  // True from a subscription error until the replacement subscription delivers data.
+  const [degraded, setDegraded] = useState(false);
+
   const finished = status === "succeeded" || status === "failed";
-  const { run, error: rtError } = useRealtimeRun(rt?.triggerRunId, {
-    accessToken: rt?.token,
-    enabled: rt !== null && !finished && !signedOut && !rtDone,
-  });
+  const onUpdate = useCallback((token: string, r: RealtimeRunState, e: Error | undefined) => {
+    setSub({ token, run: r, error: e });
+    if (e) setDegraded(true);
+    else if (r) setDegraded(false);
+  }, []);
+  // Only what the current token's subscription reported counts.
+  const run = sub && rt && sub.token === rt.token ? sub.run : undefined;
 
   // The database is the source of truth: a Trigger run can complete while the HUI run failed.
   const syncFromDb = useCallback(async () => {
@@ -105,9 +135,11 @@ export function AuditProgress({
     return () => clearInterval(tick);
   }, [finished]);
 
-  // Fallback polling: no token yet (e.g. queued under the cap), a broken subscription, or a Trigger
-  // run that ended while the HUI run has not. Never while healthy realtime is carrying updates.
-  const polling = !finished && !signedOut && (rt === null || rtError !== undefined || rtDone);
+  // Fallback polling: no token yet (e.g. queued under the cap), a broken subscription (until a fresh
+  // token's subscription delivers data), or a Trigger run that ended while the HUI run has not.
+  // Never while healthy realtime is carrying updates. A subscription that ends silently (no error,
+  // no terminal status) cannot be detected: the hook exposes no such signal.
+  const polling = !finished && !signedOut && (rt === null || degraded || rtDone);
   useEffect(() => {
     if (!polling) return;
     const poll = setInterval(() => void syncFromDb(), POLL_MS);
@@ -138,12 +170,17 @@ export function AuditProgress({
     return <p role="status" className="text-muted-foreground">Your report is ready. Loading it now.</p>;
   }
 
-  const queued = status === "queued";
-  // No metadata yet means no current marker: never invent progress.
   const reported = run?.metadata?.stage;
+  // Realtime may know the run started before the DB row says so.
+  const started = run?.status === "EXECUTING" || run?.status === "DEQUEUED" || typeof reported === "string";
+  const queued = status === "queued" && !started;
+  // No metadata yet means no current marker: never invent progress.
   const current = typeof reported === "string" ? STAGES.findIndex(([key]) => key === reported) : -1;
   return (
     <div>
+      {rt ? (
+        <RealtimeSubscriber key={rt.token} rt={rt} enabled={!finished && !signedOut && !rtDone} onUpdate={onUpdate} />
+      ) : null}
       <h1 className="font-heading text-3xl font-semibold break-all">{queued ? "Your audit is waiting its turn" : `Auditing ${domain}`}</h1>
       {queued ? (
         <p role="status" className="mt-3 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-950">

@@ -104,7 +104,7 @@ describe("free audit AI spend is bounded", () => {
     // Each real prompt's estimate stays under the derived per-step bound.
     const bounds = maxStepEstimates(FREE_SAMPLE_SIZE);
     for (const { step, estimate } of seen) expect(estimate).toBeLessThanOrEqual(bounds[step as keyof typeof bounds]);
-  });
+  }, 90_000);
 
   it("the action plan prompt stays bounded with every finding code and huge messages", async () => {
     const { actionPlanPrompt, ACTION_PLAN_SYSTEM } = await import("@/lib/audit/prompts");

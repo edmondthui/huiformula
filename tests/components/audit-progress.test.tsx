@@ -90,6 +90,27 @@ describe("AuditProgress live stages", () => {
   });
 });
 
+describe("AuditProgress queued copy", () => {
+  it.each([{ status: "EXECUTING", metadata: {} }, { status: "QUEUED", metadata: { stage: "crawling" } }])(
+    "switches from queued copy to running copy when realtime shows the run started (%j)",
+    (run) => {
+      vi.stubGlobal("fetch", vi.fn());
+      hook.mockReturnValue({ run, error: undefined });
+      render(<AuditProgress {...props} mode="free" initialStatus="queued" initialError={null} realtime={realtime} />);
+      expect(screen.queryByText(/waiting its turn/i)).toBeNull();
+      expect(screen.queryByText(/email you/i)).toBeNull();
+      expect(screen.getByRole("heading", { name: /auditing example\.com/i })).toBeInTheDocument();
+    },
+  );
+
+  it("keeps queued copy while realtime has not started", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    hook.mockReturnValue({ run: { status: "QUEUED", metadata: {} }, error: undefined });
+    render(<AuditProgress {...props} mode="free" initialStatus="queued" initialError={null} realtime={realtime} />);
+    expect(screen.getByText(/waiting its turn/i)).toBeInTheDocument();
+  });
+});
+
 describe("AuditProgress polling fallback", () => {
   const renderPolling = (rt: typeof realtime | null) =>
     render(<AuditProgress {...props} mode="free" initialStatus="queued" initialError={null} realtime={rt} />);
@@ -102,7 +123,7 @@ describe("AuditProgress polling fallback", () => {
       .mockResolvedValue(ok({ status: "succeeded", realtime: null }));
     vi.stubGlobal("fetch", fetchMock);
     renderPolling(null);
-    expect(hook).toHaveBeenCalledWith(undefined, expect.objectContaining({ enabled: false }));
+    expect(hook).not.toHaveBeenCalled();
     await act(async () => void (await vi.advanceTimersByTimeAsync(14_000)));
     expect(fetchMock).not.toHaveBeenCalled();
     await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
@@ -120,6 +141,29 @@ describe("AuditProgress polling fallback", () => {
     renderPolling(null);
     await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
     expect(hook).toHaveBeenLastCalledWith("run_1", expect.objectContaining({ accessToken: "tok", enabled: true }));
+  });
+
+  it("after an error, a polled fresh token resubscribes and polling stops once data arrives", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => ok({ status: "running", realtime: { triggerRunId: "run_1", token: "tok2" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    // Stable result objects, like the real hook.
+    const errored = { run: undefined, error: new Error("expired") };
+    const idle = { run: undefined, error: undefined };
+    hook.mockImplementation((_id: string, o: { accessToken: string }) => (o.accessToken === "tok" ? errored : idle));
+    renderPolling(realtime);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(hook).toHaveBeenCalledWith("run_1", expect.objectContaining({ accessToken: "tok2", enabled: true }));
+    // New subscription has delivered nothing yet: still polling.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const flowing = { run: { status: "EXECUTING", metadata: { stage: "checking" } }, error: undefined };
+    hook.mockImplementation(() => flowing);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    const calls = fetchMock.mock.calls.length;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(calls);
   });
 
   it("falls back to polling when the realtime hook errors", async () => {

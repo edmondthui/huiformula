@@ -16,8 +16,8 @@ export async function enqueueAuditRun(runId: string, database: Db = db): Promise
   // live progress only: a failure to store it must never fail the hand-off.
   try {
     await database.update(runs).set({ triggerRunId: handle.id }).where(eq(runs.id, runId));
-  } catch {
-    // The page falls back to polling.
+  } catch (err) {
+    console.error("trigger_run_id update failed:", err instanceof Error ? err.name : "unknown error");
   }
 }
 
