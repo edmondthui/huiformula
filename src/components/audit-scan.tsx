@@ -59,16 +59,16 @@ function usePrefersReducedMotion(): boolean {
  * labels for what gets checked, and the audit plan stepping through below. It shows what an audit does,
  * not live results, so it is hidden from assistive tech; the caller owns the real status text.
  */
-export function AuditScan({ domain }: { domain: string }) {
+export function AuditScan({ domain, showPlan = true }: { domain: string; showPlan?: boolean }) {
   const plan = planFor(domain);
   const reduced = usePrefersReducedMotion();
   const [step, setStep] = useState(0);
 
   useEffect(() => {
-    if (reduced) return;
+    if (reduced || !showPlan) return;
     const id = setInterval(() => setStep((s) => (s + 1) % plan.length), 2100);
     return () => clearInterval(id);
-  }, [reduced, plan.length]);
+  }, [reduced, showPlan, plan.length]);
 
   const visible = [-2, -1, 0].map((offset) => (step + offset + plan.length) % plan.length);
 
@@ -150,7 +150,8 @@ export function AuditScan({ domain }: { domain: string }) {
         </div>
       </div>
 
-      {/* The audit plan, stepping through */}
+      {/* The audit plan, stepping through. Off where real live progress is shown instead. */}
+      {showPlan ? (
       <div className="mt-6">
         <p className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">Audit plan</p>
         <ol className="mt-3 space-y-2">
@@ -175,6 +176,7 @@ export function AuditScan({ domain }: { domain: string }) {
           })}
         </ol>
       </div>
+      ) : null}
     </div>
   );
 }

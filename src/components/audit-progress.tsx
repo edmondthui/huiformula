@@ -204,7 +204,7 @@ export function AuditProgress({
       </p>
       {queued ? null : (
         <div className="mt-8">
-          <AuditScan domain={domain} />
+          <AuditScan domain={domain} showPlan={false} />
         </div>
       )}
       <ol className="mt-8 space-y-3">
