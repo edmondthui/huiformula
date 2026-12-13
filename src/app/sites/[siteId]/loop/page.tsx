@@ -1,10 +1,10 @@
 import { Suspense } from "react";
-import { GatedTab } from "@/components/site/gated-tab";
+import { LoopContent } from "@/components/site/loop-content";
 
 export default function LoopPage(props: PageProps<"/sites/[siteId]/loop">) {
   return (
     <Suspense fallback={<p role="status" className="text-muted-foreground">Loading.</p>}>
-      <GatedTab params={props.params} slug="loop" title="Daily loop"></GatedTab>
+      <LoopContent params={props.params} searchParams={props.searchParams} />
     </Suspense>
   );
 }

@@ -1,0 +1,108 @@
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Db } from "@/lib/db/client";
+import { runs, sites } from "@/lib/db/schema";
+import { createTestDb } from "../helpers/db";
+
+const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string } | null, triggerFails: false }));
+const trigger = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
+  notFound: () => { throw new Error("NOT_FOUND"); },
+}));
+vi.mock("@trigger.dev/sdk", () => ({
+  idempotencyKeys: { create: async (k: string) => `key(${k})` },
+  tasks: { trigger },
+}));
+
+import { runDailyNow, saveLoopSettings } from "@/app/sites/[siteId]/loop/actions";
+
+let db: Db;
+let siteId: string;
+const site = async () => (await db.select().from(sites).where(eq(sites.id, siteId)))[0];
+const good = { enabled: true, timezone: "America/New_York", dailyHour: 9 };
+
+beforeEach(async () => {
+  process.env.HUI_BETA_EMAILS = "beta@example.com";
+  trigger.mockReset();
+  trigger.mockResolvedValue({ id: "run_1" });
+  db = await createTestDb();
+  state.db = db;
+  state.user = { id: "acct", email: "beta@example.com" };
+  const [s] = await db.insert(sites).values({ accountId: "acct", url: "https://example.com", domain: "example.com" }).returning();
+  siteId = s.id;
+});
+
+describe("saveLoopSettings", () => {
+  it("saves a valid schedule", async () => {
+    await expect(saveLoopSettings(siteId, good)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop?loop=saved`);
+    expect(await site()).toMatchObject({ dailyEnabled: true, timezone: "America/New_York", dailyHour: 9 });
+  });
+  it.each([
+    ["bad timezone", { ...good, timezone: "Mars/Olympus" }],
+    ["empty timezone", { ...good, timezone: "" }],
+    ["hour 24", { ...good, dailyHour: 24 }],
+    ["hour -1", { ...good, dailyHour: -1 }],
+    ["fractional hour", { ...good, dailyHour: 5.5 }],
+    ["string hour", { ...good, dailyHour: "5" as unknown as number }],
+    ["non-boolean enabled", { ...good, enabled: "yes" as unknown as boolean }],
+  ])("rejects %s and saves nothing", async (_n, bad) => {
+    await expect(saveLoopSettings(siteId, bad)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop?loop=invalid`);
+    expect(await site()).toMatchObject({ dailyEnabled: false, timezone: "UTC", dailyHour: 5 });
+  });
+  it("non-owner gets notFound, nothing changes", async () => {
+    state.user = { id: "intruder", email: "beta@example.com" };
+    await expect(saveLoopSettings(siteId, good)).rejects.toThrow("NOT_FOUND");
+    expect(await site()).toMatchObject({ dailyEnabled: false });
+  });
+  it("non-beta owner is sent back to the locked tab, nothing changes", async () => {
+    state.user = { id: "acct", email: "other@example.com" };
+    await expect(saveLoopSettings(siteId, good)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop`);
+    expect(await site()).toMatchObject({ dailyEnabled: false });
+  });
+  it("signed-out goes to sign-in", async () => {
+    state.user = null;
+    await expect(saveLoopSettings(siteId, good)).rejects.toThrow("REDIRECT:/sign-in");
+  });
+});
+
+describe("runDailyNow", () => {
+  it("creates one run, triggers it with the dispatcher's key and stamps enqueued_at (works with daily checks off)", async () => {
+    await expect(runDailyNow(siteId)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop?loop=started`);
+    const rows = await db.select().from(runs);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].enqueuedAt).not.toBeNull();
+    expect(trigger).toHaveBeenCalledWith("daily-run", { runId: rows[0].id }, { idempotencyKey: `key(daily:${siteId}:${rows[0].localDate})` });
+  });
+  it("a second press creates no run and does not trigger again", async () => {
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=started");
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=running");
+    expect(await db.select().from(runs)).toHaveLength(1);
+    expect(trigger).toHaveBeenCalledTimes(1);
+  });
+  it("after the run finished, says it already ran", async () => {
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=started");
+    await db.update(runs).set({ status: "succeeded" });
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=exists");
+  });
+  it("a trigger failure leaves the run queued with enqueued_at NULL", async () => {
+    trigger.mockRejectedValue(new Error("boom"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=queued");
+    const [row] = await db.select().from(runs);
+    expect(row).toMatchObject({ status: "queued", enqueuedAt: null });
+    expect(spy).toHaveBeenCalledWith("run now hand-off failed:", "Error");
+    spy.mockRestore();
+  });
+  it("non-owner and non-beta create nothing", async () => {
+    state.user = { id: "intruder", email: "beta@example.com" };
+    await expect(runDailyNow(siteId)).rejects.toThrow("NOT_FOUND");
+    state.user = { id: "acct", email: "other@example.com" };
+    await expect(runDailyNow(siteId)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop`);
+    expect(await db.select().from(runs)).toHaveLength(0);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+});

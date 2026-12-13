@@ -1,5 +1,5 @@
 import { idempotencyKeys, schedules, tasks } from "@trigger.dev/sdk";
-import { dispatchDailyRuns, type DueDailyRun } from "@/lib/daily/dispatch";
+import { dailyRunKeyName, dispatchDailyRuns, type DueDailyRun } from "@/lib/daily/dispatch";
 import { db } from "@/lib/db/client";
 import type { dailyRun } from "@/trigger/daily-run";
 
@@ -8,7 +8,7 @@ async function triggerChunk(chunk: DueDailyRun[]): Promise<void> {
   const items = await Promise.all(
     chunk.map(async (r) => ({
       payload: { runId: r.runId },
-      options: { idempotencyKey: await idempotencyKeys.create(`daily:${r.siteId}:${r.localDate}`, { scope: "global" }) },
+      options: { idempotencyKey: await idempotencyKeys.create(dailyRunKeyName(r.siteId, r.localDate), { scope: "global" }) },
     })),
   );
   await tasks.batchTrigger<typeof dailyRun>("daily-run", items);

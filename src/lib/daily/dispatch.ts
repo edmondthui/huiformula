@@ -34,6 +34,24 @@ export function localDateAndHour(timezone: string, now: Date): { localDate: stri
   return { localDate: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) % 24 };
 }
 
+/** Name of the global idempotency key for one site's daily run on one local date (shared by the dispatcher and Run now). */
+export function dailyRunKeyName(siteId: string, localDate: string): string {
+  return `daily:${siteId}:${localDate}`;
+}
+
+/**
+ * Inserts the daily run row for (site, local date): the single place the row shape is built.
+ * The partial unique index makes it idempotent; returns the new run id, or null when one already exists.
+ */
+export async function insertDailyRun(db: Db, siteId: string, localDate: string): Promise<string | null> {
+  const inserted = await db
+    .insert(runs)
+    .values({ siteId, type: "daily", mode: "paid", tokenBudget: 0, localDate, full: isFullCrawlDay(siteId, localDate) })
+    .onConflictDoNothing()
+    .returning({ id: runs.id });
+  return inserted[0]?.id ?? null;
+}
+
 /**
  * Creates today's daily run for every entitled, enabled site whose local hour has reached its daily hour.
  * The partial unique index (site, local date) makes this idempotent: only rows actually inserted are returned.
@@ -46,12 +64,8 @@ export async function createDueDailyRuns(db: Db, now: Date): Promise<DueDailyRun
     const { localDate, hour } = localDateAndHour(site.timezone, now);
     if (hour < site.dailyHour) continue;
     if (!(await isSiteEntitled(db, site.id))) continue;
-    const inserted = await db
-      .insert(runs)
-      .values({ siteId: site.id, type: "daily", mode: "paid", tokenBudget: 0, localDate, full: isFullCrawlDay(site.id, localDate) })
-      .onConflictDoNothing()
-      .returning({ id: runs.id });
-    if (inserted[0]) created.push({ runId: inserted[0].id, siteId: site.id, localDate });
+    const runId = await insertDailyRun(db, site.id, localDate);
+    if (runId) created.push({ runId, siteId: site.id, localDate });
   }
   return created;
 }
