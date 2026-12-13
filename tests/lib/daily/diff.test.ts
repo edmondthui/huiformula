@@ -121,8 +121,7 @@ describe("diffCrawl", () => {
 
   it("404 today is a removed_page regression", () => {
     const out = run(page(A), page(A, { status: 404 }));
-    expect(out.map((c) => c.kind)).toEqual(["status_changed", "removed_page"]);
-    expect(out[1].regression).toBe(true);
+    expect(out).toEqual([{ url: A, kind: "removed_page", before: 200, after: 404, regression: true }]);
   });
 
   it("absent from a full crawl, sitemap and links is removed_page", () => {

@@ -23,7 +23,9 @@ function diffPage(before: PageSnapshot, after: PageSnapshot): PageChange[] {
   const push = (kind: ChangeKind, b: unknown, a: unknown, regression = false) =>
     out.push({ url, kind, before: b, after: a, regression });
 
-  if (before.status !== after.status) {
+  // 2xx -> 404/410 is reported only as removed_page; status_changed covers the rest.
+  const goneFrom2xx = isGone(after.status) && is2xx(before.status);
+  if (before.status !== after.status && !goneFrom2xx) {
     push("status_changed", before.status, after.status, is2xx(before.status) && isError(after.status));
   }
   if (isGone(after.status)) {
