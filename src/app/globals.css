@@ -36,6 +36,10 @@
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
   --color-primary: var(--primary);
+  /* The one primary call-to-action color. Only the `cta` button variant may use it as a fill. */
+  --color-cta: var(--cta);
+  --color-cta-hover: var(--cta-hover);
+  --color-cta-foreground: var(--cta-foreground);
   --color-popover-foreground: var(--popover-foreground);
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
@@ -58,6 +62,9 @@
   --popover-foreground: oklch(0.145 0 0);
   --primary: oklch(0.36 0.17 275);
   --primary-foreground: oklch(0.985 0 0);
+  --cta: oklch(0.52 0.2 258);
+  --cta-hover: oklch(0.46 0.19 258);
+  --cta-foreground: oklch(0.985 0.005 258);
   --secondary: oklch(0.955 0.012 270);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.955 0.01 270);
@@ -93,6 +100,9 @@
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.922 0 0);
   --primary-foreground: oklch(0.205 0 0);
+  --cta: oklch(0.62 0.17 258);
+  --cta-hover: oklch(0.68 0.15 258);
+  --cta-foreground: oklch(0.16 0.03 258);
   --secondary: oklch(0.269 0 0);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.269 0 0);

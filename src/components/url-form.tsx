@@ -2,11 +2,29 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { cn } from "cn";
+import { buttonVariants } from "@/components/ui/button";
 
-export function UrlForm({ initialError, initialUrl = "" }: { initialError?: string; initialUrl?: string }) {
+/** The one primary call to action on the marketing pages. Every CTA repeats this exact wording. */
+export const PRIMARY_CTA_LABEL = "Get my free SEO audit";
+
+/** id of the homepage hero's address field; repeated CTAs scroll to and focus it. */
+export const HERO_URL_INPUT_ID = "url";
+
+export function UrlForm({
+  initialError,
+  initialUrl = "",
+  inputId = HERO_URL_INPUT_ID,
+}: {
+  initialError?: string;
+  initialUrl?: string;
+  /** Must be unique when more than one form is on a page. */
+  inputId?: string;
+}) {
   const router = useRouter();
   const [url, setUrl] = useState(initialUrl);
   const [error, setError] = useState(initialError ?? "");
+  const errorId = `${inputId}-error`;
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -21,10 +39,10 @@ export function UrlForm({ initialError, initialUrl = "" }: { initialError?: stri
 
   return (
     <form onSubmit={onSubmit} noValidate className="w-full max-w-xl">
-      <label htmlFor="url" className="sr-only">Website address</label>
+      <label htmlFor={inputId} className="sr-only">Website address</label>
       <div className="flex flex-col gap-2 rounded-2xl border bg-card p-2 shadow-sm focus-within:ring-3 focus-within:ring-ring/40 sm:flex-row">
         <input
-          id="url"
+          id={inputId}
           name="url"
           type="text"
           inputMode="url"
@@ -33,18 +51,15 @@ export function UrlForm({ initialError, initialUrl = "" }: { initialError?: stri
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           aria-invalid={error ? true : undefined}
-          aria-describedby={error ? "url-error" : undefined}
-          className="h-12 flex-1 bg-transparent px-4 text-base outline-none placeholder:text-muted-foreground/70"
+          aria-describedby={error ? errorId : undefined}
+          className="h-12 min-w-0 flex-1 bg-transparent px-4 text-base text-card-foreground outline-none placeholder:text-muted-foreground/70"
         />
-        <button
-          type="submit"
-          className="h-12 rounded-xl bg-primary px-6 text-sm font-medium text-primary-foreground outline-none transition-colors hover:bg-primary/90 focus-visible:ring-3 focus-visible:ring-ring/60"
-        >
-          Audit my site free
+        <button type="submit" className={cn(buttonVariants({ variant: "cta", size: "cta" }))}>
+          {PRIMARY_CTA_LABEL}
         </button>
       </div>
       {error ? (
-        <p id="url-error" role="alert" className="mt-2 text-sm text-destructive">{error}</p>
+        <p id={errorId} role="alert" className="mt-2 text-sm text-destructive">{error}</p>
       ) : null}
     </form>
   );

@@ -19,9 +19,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "HUI: free website SEO audit",
+  title: "HUI: your website's SEO, handled every day",
   description:
-    "Enter your website address and HUI checks crawlability, content, speed, structured data and AI readiness, then gives you a prioritized fix list. Free.",
+    "HUI audits your site, fixes what's broken with your approval, writes and publishes articles, and checks Google Search Console every day. Start with a free SEO audit.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
