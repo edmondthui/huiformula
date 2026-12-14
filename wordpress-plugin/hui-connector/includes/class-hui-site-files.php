@@ -183,7 +183,7 @@ class HUI_Site_Files {
 	 * @return string GET or HEAD, else ''.
 	 */
 	private static function read_method() {
-		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : 'GET';
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
 		return ( 'GET' === $method || 'HEAD' === $method ) ? $method : '';
 	}
 

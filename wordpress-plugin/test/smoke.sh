@@ -607,7 +607,7 @@ run_mode() {
   api GET /hui/v1/status
   expect_code 200 "status"
   expect_json '.plugin' '"hui-connector"' "status"
-  expect_json '.version' '"1.1.0"' "status"
+  expect_json '.version' '"1.1.1"' "status"
   expect_json '.seo' "\"$MODE\"" "status"
   expect_json '.canManageOptions' 'true' "status"
   expect_json '[.physicalRobotsTxt, .physicalLlmsTxt]' '[false,false]' "status"

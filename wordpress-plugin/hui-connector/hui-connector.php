@@ -3,7 +3,7 @@
  * Plugin Name:       HUI Connector
  * Plugin URI:        https://huiformula.com
  * Description:       Lets HUI read and write SEO titles, meta descriptions, canonicals, noindex and HUI-managed JSON-LD through your SEO plugin (Yoast SEO, Rank Math, All in One SEO) or a built-in fallback, plus redirects for missing pages, robots.txt, llms.txt and SEO title templates. Typed REST endpoints only; makes no outbound requests.
- * Version:           1.1.0
+ * Version:           1.1.1
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            HUI
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'HUI_CONNECTOR_VERSION', '1.1.0' );
+define( 'HUI_CONNECTOR_VERSION', '1.1.1' );
 define( 'HUI_CONNECTOR_DIR', plugin_dir_path( __FILE__ ) );
 
 require_once HUI_CONNECTOR_DIR . 'includes/class-hui-seo-adapters.php';

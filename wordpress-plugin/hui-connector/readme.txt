@@ -4,7 +4,7 @@ Tags: seo, meta description, redirects, robots.txt, rest api
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,11 @@ Only data the plugin stored itself: the post meta `_hui_seo_title`, `_hui_meta_d
 Nothing. A real file in your site root is always the one visitors get, and HUI Connector refuses to store its own text while that file exists.
 
 == Changelog ==
+
+= 1.1.1 =
+* Readme: one-click connect from HUI, and an External services section.
+* Request method read with wp_unslash and sanitize_text_field (WordPress coding standards).
+* `status` reports version 1.1.1.
 
 = 1.1.0 =
 * Site-wide endpoints: redirects for missing pages, robots.txt, llms.txt, and post and page title templates for Yoast SEO and Rank Math.

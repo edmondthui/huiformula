@@ -103,12 +103,21 @@ WordPress Application Passwords are encrypted with the existing secrets key. Ord
 Connecting a WordPress site (owner does this; HUI never sees the WordPress login password):
 
 1. Install the HUI Connector plugin (Settings tab → download the zip → WordPress → Plugins →
-   Add New → Upload). Version 1.1.0 is needed for robots.txt, llms.txt, redirects and title
-   templates.
-2. In WordPress, Users → Profile → Application Passwords: create one named "HUI" for an
-   Administrator (Editors can connect but get no whole-site changes).
-3. In HUI, site → Settings → Connection: WordPress address, username, the Application Password.
-4. Keep every "Automatic fixes" switch off until the dogfood protocol below has passed.
+   Add New → Upload). Version 1.1.0 or later is needed for robots.txt, llms.txt, redirects and
+   title templates.
+2. In HUI, site → Settings → Connection → Connect WordPress. WordPress shows "HUI would like to
+   connect"; sign in as an Administrator (Editors can connect but get no whole-site changes)
+   and click Approve. WordPress creates the "HUI" Application Password and sends the owner
+   back to HUI, connected. Fallback for sites that turn the approval screen off: "Connect with
+   an Application Password instead" (Users → Profile → Application Passwords, then type it in).
+3. Keep every "Automatic fixes" switch off until the dogfood protocol below has passed.
+
+One-click connect needs `BETTER_AUTH_URL` set to HUI's https address in production (it is the
+`success_url` WordPress returns to; WordPress refuses non-https callbacks outside a local
+environment). WordPress puts the new password in the callback's query string, by core's
+design: `/api/wp/callback` is never logged by HUI and always redirects to an address without
+it, but the platform's request logs can record the URL. A password HUI can't use (wrong role,
+outside the beta) is revoked in WordPress straight away.
 
 Dogfood protocol (record results here):
 
