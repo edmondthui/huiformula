@@ -47,8 +47,8 @@ export const dailyRun = task({
       isFinalAttempt: ctx.attempt.number >= MAX_ATTEMPTS,
     };
     try {
-      await executeDailyRun(payload.runId, deps);
-      await notifyBestEffort(payload.runId);
+      // A run refused because its site is paused ended cleanly: no email, no retry.
+      if ((await executeDailyRun(payload.runId, deps)) === "done") await notifyBestEffort(payload.runId);
     } catch (err) {
       // executeDailyRun recorded the sanitized error (status failed unless a retry is coming).
       if (isRetryableError(err)) throw err; // Trigger retries; the run stays running meanwhile.

@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, gte, lte, max, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lte, max, ne, or, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { selectSamplePages } from "@/lib/audit/ai-steps";
 import { runChecks } from "@/lib/audit/checks";
 import { CWV_FINDING_CODES, cwvFindings, type CwvResult, type fetchCwv } from "@/lib/audit/cwv";
-import { AuditRunError, ROBOTS_BLOCKED_REASON, claimRun, isRetryableError, recordRunFailure } from "@/lib/audit/pipeline";
+import { AuditRunError, ROBOTS_BLOCKED_REASON, isRetryableError, recordRunFailure } from "@/lib/audit/pipeline";
 import { categoryScore } from "@/lib/audit/score";
 import type { Category, Finding } from "@/lib/audit/types";
 import type { crawlSite } from "@/lib/crawl/crawler";
@@ -34,6 +34,8 @@ export interface DailyDeps {
 }
 
 /** The only failure text a user sees for a failed daily run (R21); details stay in runs.internal_error. */
+/** Shown as the run's reason when its site was paused (over the plan's site limit) at the moment it would have started. */
+export const DAILY_RUN_PAUSED_MESSAGE = "Skipped: this site is paused because it is over your plan's site limit.";
 export const DAILY_RUN_FAILED_MESSAGE = "HUI could not complete today's check of this site. Something went wrong on our side.";
 export const CRAWL_BLOCKED_REASON = "Crawl blocked by the site";
 export const SITE_UNREACHABLE_REASON = "Site could not be reached";
@@ -52,12 +54,12 @@ export function isFullCrawlDay(siteId: string, localDate: string): boolean {
   return weekday === parseInt(createHash("sha256").update(siteId).digest("hex").slice(0, 8), 16) % 7;
 }
 
-export async function executeDailyRun(runId: string, deps: DailyDeps): Promise<void> {
+export async function executeDailyRun(runId: string, deps: DailyDeps): Promise<"done" | "paused"> {
   const claimId = deps.claimId ?? "local";
   // Filled as secrets come into scope (client secret, refresh and access tokens) so a failure never stores them.
   const secrets: string[] = deps.pagespeedKey ? [deps.pagespeedKey] : [];
   try {
-    await runDaily(runId, deps, claimId, secrets);
+    return await runDaily(runId, deps, claimId, secrets);
   } catch (err) {
     const message = sanitizeError(err instanceof Error ? err.message : String(err), secrets);
     const retryable = isRetryableError(err);
@@ -71,7 +73,41 @@ const keyOf = (f: Finding) => `${f.code}|${f.url ?? ""}`;
 const codeOf = (key: string) => key.slice(0, key.indexOf("|"));
 const is2xx = (p: PageSnapshot) => p.status >= 200 && p.status < 300;
 
-async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets: string[]): Promise<void> {
+/**
+ * The run's start. One UPDATE both claims the run (a fresh run, or a retry by the same execution) and
+ * requires its site not to be paused, so a pause committed after Run now's check still stops the run.
+ * Returns "claimed", "paused" (the site is paused: the run ended cleanly, nothing was crawled or spent)
+ * or "not_claimed" (already finished, or another execution owns it).
+ */
+async function claimDailyRun(db: Db, runId: string, claimId: string, at: Date): Promise<"claimed" | "paused" | "not_claimed"> {
+  const claimed = await db
+    .update(runs)
+    .set({ status: "running", claimedBy: claimId, startedAt: at, finishedAt: null, error: null, internalError: null })
+    .where(
+      and(
+        eq(runs.id, runId),
+        or(eq(runs.status, "queued"), and(eq(runs.status, "running"), eq(runs.claimedBy, claimId))),
+        sql`not exists (select 1 from ${sites} where ${sites.id} = ${runs.siteId} and ${sites.pausedAt} is not null)`,
+      ),
+    )
+    .returning({ id: runs.id });
+  if (claimed.length > 0) return "claimed";
+  // Refused for a reason other than ownership? End it cleanly, only if still waiting to start (or running under this claim).
+  const ended = await db
+    .update(runs)
+    .set({ status: "succeeded", error: DAILY_RUN_PAUSED_MESSAGE, internalError: null, finishedAt: at })
+    .where(
+      and(
+        eq(runs.id, runId),
+        or(eq(runs.status, "queued"), and(eq(runs.status, "running"), eq(runs.claimedBy, claimId))),
+        sql`exists (select 1 from ${sites} where ${sites.id} = ${runs.siteId} and ${sites.pausedAt} is not null)`,
+      ),
+    )
+    .returning({ id: runs.id });
+  return ended.length > 0 ? "paused" : "not_claimed";
+}
+
+async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets: string[]): Promise<"done" | "paused"> {
   const { db } = deps;
   const startedAt = deps.now();
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
@@ -81,7 +117,9 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
   const [site] = await db.select().from(sites).where(eq(sites.id, run.siteId));
   if (!site) throw new Error(`site for run ${runId} not found`);
 
-  if (!(await claimRun(db, runId, claimId, startedAt))) return;
+  const claim = await claimDailyRun(db, runId, claimId, startedAt);
+  if (claim === "paused") return "paused";
+  if (claim === "not_claimed") return "done";
 
   const state = await loadPageState(db, site.id);
   const baseline = state.size === 0;
@@ -210,6 +248,7 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
     await tx.insert(dailyReadouts).values({ runId, siteId: site.id, data: readout });
     await tx.update(sites).set({ lastDailySuccessAt: finishedAt, dailyFailureNotifiedAt: null }).where(eq(sites.id, site.id));
   });
+  return "done";
 }
 
 /**

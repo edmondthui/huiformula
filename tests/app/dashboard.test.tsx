@@ -133,11 +133,12 @@ describe("DashboardContent", () => {
     expect(container.querySelectorAll("form")).toHaveLength(2);
   });
 
-  it("confirm_extra_site without a url shows no confirmation", async () => {
+  it("confirm_extra_site without a url says to enter the site again", async () => {
     getSessionUser.mockResolvedValue({ id: "u2", email: "beta@example.com", emailVerified: true });
     listSiteCards.mockResolvedValue([site]);
     render(await DashboardContent({ add: { reason: "confirm_extra_site" } }));
     expect(screen.queryByRole("button", { name: "Add it" })).toBeNull();
+    expect(screen.getByRole("alert").textContent).toBe("Adding this site costs $19/mo ($190/yr on annual), prorated. Add it? Enter the site again to confirm.");
   });
 
   it("a paused site card says why", async () => {

@@ -1,7 +1,7 @@
 import Link from "next/link";
+import { INACTIVE_COPY } from "@/lib/billing/copy";
 
 export const LOCKED_COPY = "This is part of a paid plan.";
-export const INACTIVE_COPY = "Your plan is inactive. Your data is kept.";
 
 const LINK = "font-medium underline underline-offset-2";
 

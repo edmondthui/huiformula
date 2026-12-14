@@ -1,4 +1,4 @@
-import { and, count, eq, isNull, sql } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { runs, sites } from "@/lib/db/schema";
 import { getAccountEntitlement } from "@/lib/billing/entitlement";
@@ -28,8 +28,11 @@ export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason
  * Over the cap the run is left queued for the hourly release. Enqueue happens after commit; if it
  * fails the reservation is given back and the run waits for the hourly release. No free-audit claim row.
  *
- * Access comes from the account's entitlement (subscription or beta). The plan's limit counts
- * unpaused sites, under the per-account lock enforceSiteLimit also takes. Agency has no cap but
+ * Access comes from the account's entitlement (subscription or beta). The plan's limit counts ALL
+ * the account's sites, paused or not, under the per-account lock enforceSiteLimit also takes:
+ * enforceSiteLimit keeps the oldest N sites active (paused ones included), and a new site is the
+ * newest, so it stays active only if the account has fewer than N sites. A site accepted here is
+ * never paused by the next enforceSiteLimit run on the same plan. Agency has no cap but
  * each site past the 10 included is billed: the owner must confirm (`confirmExtraSite`), and after
  * commit `syncExtraSites` updates the Stripe quantity. A failed sync is logged and the site stays;
  * the nightly sweep repairs the quantity.
@@ -41,7 +44,7 @@ export async function addSite(args: {
   now: Date;
   dailyTokenCap: number;
   enqueue: (runId: string) => Promise<void>;
-  /** The owner accepted the extra-site charge (Agency at 10+ active sites). */
+  /** The owner accepted the extra-site charge (Agency at 10+ sites). */
   confirmExtraSite?: boolean;
   /** Sets the Agency extra-site quantity in Stripe after a committed add. */
   syncExtraSites?: (accountId: string) => Promise<void>;
@@ -73,7 +76,7 @@ export async function addSite(args: {
       .from(sites)
       .where(and(eq(sites.accountId, user.id), eq(sites.domain, target.domain)));
     if (existing) return { denied: { kind: "denied", reason: "already_added", siteId: existing.id } };
-    const [{ n }] = await tx.select({ n: count() }).from(sites).where(and(eq(sites.accountId, user.id), isNull(sites.pausedAt)));
+    const [{ n }] = await tx.select({ n: count() }).from(sites).where(eq(sites.accountId, user.id));
     if (entitlement.siteLimit !== null && n >= entitlement.siteLimit) {
       return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit } };
     }
