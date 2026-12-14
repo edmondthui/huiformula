@@ -34,3 +34,24 @@ export function chargeAlertEmail(args: { eventType: string; chargeId: string | n
       `<ul>${row("Charge", args.chargeId ?? "unknown")}${row("Account", args.accountId ?? "not linked")}${row("Object", args.objectId)}</ul>`,
   };
 }
+
+export type CustomerLinkConflictKind = "customer_linked_to_other_account" | "account_has_other_customer" | "metadata_account_differs";
+
+const CONFLICT_TEXT: Record<CustomerLinkConflictKind, string> = {
+  customer_linked_to_other_account: "A checkout finished with a Stripe customer that is already linked to a different account. The existing link was kept.",
+  account_has_other_customer:
+    "A subscription names an account that is already linked to a different Stripe customer. No second customer was linked and the subscription was not applied to the account.",
+  metadata_account_differs: "A subscription's customer is linked to one account, but its metadata names another. It was applied to the customer's account.",
+};
+
+/** Operator alert when Stripe's customer and our account links disagree. Ids only: no names or emails. */
+export function customerLinkAlertEmail(args: { kind: CustomerLinkConflictKind; eventId: string; eventType: string; accountIds: string[] }): Email {
+  const row = (k: string, v: string) => `<li>${escapeHtml(k)}: ${escapeHtml(v)}</li>`;
+  return {
+    to: adminAlertRecipient(),
+    subject: "HUI billing alert: customer link conflict",
+    html:
+      `<p>${escapeHtml(CONFLICT_TEXT[args.kind])} Review it in the Stripe Dashboard and fix the link by hand.</p>` +
+      `<ul>${row("Accounts", args.accountIds.join(", "))}${row("Event", `${args.eventId} (${args.eventType})`)}</ul>`,
+  };
+}

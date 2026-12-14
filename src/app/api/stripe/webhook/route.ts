@@ -1,6 +1,6 @@
 import type Stripe from "stripe";
 import { getStripe } from "@/lib/billing/stripe";
-import { handleStripeEvent } from "@/lib/billing/sync";
+import { handleStripeEvent, stripeEventDeps } from "@/lib/billing/sync";
 import { db } from "@/lib/db/client";
 import { sendEmail } from "@/lib/email/send";
 
@@ -9,7 +9,9 @@ const errName = (err: unknown): string => (err instanceof Error ? err.name : "un
 /**
  * POST /api/stripe/webhook: Stripe's signed event delivery. The signature is checked against the
  * raw body (400 on failure). A handler error returns 500 so Stripe retries; the event row rolls
- * back with it. Duplicates are answered 200 by `handleStripeEvent` without re-handling.
+ * back with it. That includes a Stripe read that times out under the handler's lock (one 5 s
+ * attempt, see `stripeEventDeps`) and an operator alert that could not be sent. Duplicates are
+ * answered 200 by `handleStripeEvent` without re-handling.
  */
 export async function POST(req: Request): Promise<Response> {
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
@@ -35,8 +37,7 @@ export async function POST(req: Request): Promise<Response> {
 
   try {
     await handleStripeEvent(db, event, {
-      retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
-      retrieveCharge: (id) => stripe.charges.retrieve(id),
+      ...stripeEventDeps(stripe),
       sendEmail,
       now: new Date(),
     });

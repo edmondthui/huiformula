@@ -14,12 +14,13 @@ vi.mock("@/lib/billing/site-limit", async (orig) => ({ ...(await orig<typeof imp
 const stripeState = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock("@/lib/billing/stripe", () => ({ getStripe: () => stripeState.client }));
 
-import { applySubscription, handleStripeEvent, mirrorFromSubscription, UnknownPriceError } from "@/lib/billing/sync";
+import { IN_LOCK_STRIPE_OPTIONS } from "@/lib/billing/checkout";
+import { applySubscription, handleStripeEvent, mirrorFromSubscription, OperatorAlertNotSentError, stripeEventDeps, UnknownPriceError } from "@/lib/billing/sync";
 
 type Sub = Stripe.Subscription;
 const sub = (base: unknown, patch: Record<string, unknown> = {}): Sub => ({ ...structuredClone(base as object), ...patch }) as unknown as Sub;
-const ev = (id: string, type: string, object: unknown): Stripe.Event =>
-  ({ id, object: "event", type, data: { object } }) as unknown as Stripe.Event;
+const ev = (id: string, type: string, object: unknown, created = Math.floor(Date.parse("2026-12-13T09:59:00Z") / 1000)): Stripe.Event =>
+  ({ id, object: "event", type, created, data: { object } }) as unknown as Stripe.Event;
 
 let db: Db;
 let remote: Map<string, Sub>;
@@ -28,7 +29,8 @@ let retrieveSubscription: ReturnType<typeof vi.fn>;
 let retrieveCharge: ReturnType<typeof vi.fn>;
 const now = new Date("2026-12-13T10:00:00Z");
 let syncExtraSites: ReturnType<typeof vi.fn>;
-const deps = () => ({ retrieveSubscription, retrieveCharge, sendEmail, now, syncExtraSites } as never);
+let sleep: ReturnType<typeof vi.fn>;
+const deps = () => ({ retrieveSubscription, retrieveCharge, sendEmail, now, syncExtraSites, sleep } as never);
 const mirror = async (id: string) => (await db.select().from(subscriptions).where(eq(subscriptions.id, id)))[0];
 
 beforeEach(async () => {
@@ -45,6 +47,7 @@ beforeEach(async () => {
   retrieveCharge = vi.fn(async (id: string) => ({ id, object: "charge", customer: "cus_agency" }));
   enforceSiteLimit.mockClear();
   syncExtraSites = vi.fn(async () => {});
+  sleep = vi.fn(async () => {});
   stripeState.client = null;
   await db.insert(user).values([
     { id: "acct_a", name: "A", email: "owner-a@example.com" },
@@ -116,6 +119,27 @@ describe("applySubscription", () => {
     expect(bc).toMatchObject({ accountId: "acct_a", stripeCustomerId: "cus_agency" });
   });
 
+  it("metadata fallback onto an account already linked to another customer: no second link, no mirror, conflict reported", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await db.insert(billingCustomers).values({ accountId: "acct_a", stripeCustomerId: "cus_original" });
+    const onConflict = vi.fn();
+    expect(await applySubscription(db, sub(agencyAnnual, { metadata: { accountId: "acct_a" } }), now, onConflict)).toBeNull();
+    expect(await db.select().from(billingCustomers)).toEqual([expect.objectContaining({ accountId: "acct_a", stripeCustomerId: "cus_original" })]);
+    expect(await db.select().from(subscriptions)).toHaveLength(0);
+    expect(enforceSiteLimit).not.toHaveBeenCalled();
+    expect(onConflict).toHaveBeenCalledWith({ kind: "account_has_other_customer", subscriptionId: "sub_agency", accountIds: ["acct_a"] });
+    warn.mockRestore();
+  });
+
+  it("customer linked to one account, metadata naming another: mirrors to the customer's account and reports it", async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct_a", stripeCustomerId: "cus_agency" });
+    const onConflict = vi.fn();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await applySubscription(db, sub(agencyAnnual, { metadata: { accountId: "acct_p" } }), now, onConflict)).toEqual({ accountId: "acct_a" });
+    expect(onConflict).toHaveBeenCalledWith({ kind: "metadata_account_differs", subscriptionId: "sub_agency", accountIds: ["acct_a", "acct_p"] });
+    warn.mockRestore();
+  });
+
   it("returns null when no account resolves", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await applySubscription(db, sub(agencyAnnual))).toBeNull();
@@ -171,6 +195,14 @@ describe("handleStripeEvent", () => {
     await handleStripeEvent(db, ev("evt_c", "customer.subscription.created", s), deps());
     expect(await db.select().from(billingCustomers)).toEqual([expect.objectContaining({ accountId: "acct_a", stripeCustomerId: "cus_agency" })]);
     expect((await mirror("sub_agency")).accountId).toBe("acct_a");
+  });
+
+  it("pending_update_applied (an upgrade paid after a decline) re-fetches and mirrors the new plan", async () => {
+    const agency = sub(proMonthly);
+    agency.items.data[0].price.lookup_key = "hui_agency_monthly";
+    remote.set("sub_pro", agency);
+    await handleStripeEvent(db, ev("evt_pu", "customer.subscription.pending_update_applied", sub(proMonthly)), deps());
+    expect((await mirror("sub_pro")).plan).toBe("agency");
   });
 
   it("subscription.deleted re-fetches and mirrors canceled", async () => {
@@ -292,7 +324,10 @@ describe("handleStripeEvent: Agency extra-site sync after commit", () => {
     stripeState.client = fake.stripe;
     remote.set("sub_pro", agencyNoExtra());
     await handleStripeEvent(db, ev("evt_up", "customer.subscription.updated", agencyNoExtra()), { retrieveSubscription, retrieveCharge, sendEmail, now } as never);
-    expect(fake.api.subscriptionItems.create).toHaveBeenCalledWith(expect.objectContaining({ subscription: "sub_pro", price: "price_hui_agency_extra_site_annual", quantity: 3 }));
+    expect(fake.api.subscriptionItems.create).toHaveBeenCalledWith(
+      expect.objectContaining({ subscription: "sub_pro", price: "price_hui_agency_extra_site_annual", quantity: 3 }),
+      IN_LOCK_STRIPE_OPTIONS,
+    );
     expect(fake.extraSites()).toBe(3);
   });
 
@@ -346,5 +381,153 @@ describe("handleStripeEvent: Agency extra-site sync after commit", () => {
     await handleStripeEvent(db, e, deps());
     await handleStripeEvent(db, e, deps());
     expect(syncExtraSites).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("stripeEventDeps: Stripe reads inside the webhook transaction are bounded", () => {
+  it("passes { timeout: 5000, maxNetworkRetries: 0 } on subscription and charge reads", async () => {
+    const client = {
+      subscriptions: { retrieve: vi.fn(async (id: string) => ({ id })) },
+      charges: { retrieve: vi.fn(async (id: string) => ({ id })) },
+    };
+    const d = stripeEventDeps(client as unknown as Stripe);
+    await d.retrieveSubscription("sub_1");
+    await d.retrieveCharge!("ch_1");
+    expect(client.subscriptions.retrieve).toHaveBeenCalledWith("sub_1", {}, IN_LOCK_STRIPE_OPTIONS);
+    expect(client.charges.retrieve).toHaveBeenCalledWith("ch_1", {}, IN_LOCK_STRIPE_OPTIONS);
+    expect(IN_LOCK_STRIPE_OPTIONS).toEqual({ timeout: 5_000, maxNetworkRetries: 0 });
+  });
+
+  it("a Stripe timeout fails the event without writing the idempotency row (Stripe retries it)", async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct_p", stripeCustomerId: "cus_pro" });
+    const timeout = Object.assign(new Error("Request aborted due to timeout being reached (5000ms)"), { name: "StripeConnectionError" });
+    const client = { subscriptions: { retrieve: vi.fn(async () => { throw timeout; }) }, charges: { retrieve: vi.fn() } };
+    await expect(
+      handleStripeEvent(db, ev("evt_t", "customer.subscription.updated", sub(proMonthly)), { ...stripeEventDeps(client as unknown as Stripe), sendEmail, now, syncExtraSites } as never),
+    ).rejects.toThrow(timeout);
+    expect(await db.select().from(stripeEvents)).toHaveLength(0);
+    expect(await db.select().from(subscriptions)).toHaveLength(0);
+  });
+});
+
+describe("handleStripeEvent: customer link conflicts alert the operator", () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  const session = (patch: Record<string, unknown> = {}) => ({
+    id: "cs_1", object: "checkout.session", mode: "subscription", client_reference_id: "acct_a", customer: "cus_pro", subscription: "sub_pro", ...patch,
+  });
+  const alerts = () => sendEmail.mock.calls.map((c) => c[0]).filter((m) => m.to === "hello@huiformula.com");
+
+  it("checkout names a customer already linked to another account: one alert with account ids and event id only", async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct_p", stripeCustomerId: "cus_pro" });
+    remote.set("sub_pro", sub(proMonthly, { metadata: { accountId: "acct_a" } }));
+    await handleStripeEvent(db, ev("evt_co", "checkout.session.completed", session()), deps());
+    expect(alerts()).toHaveLength(1);
+    const msg = alerts()[0];
+    expect(msg.subject).toBe("HUI billing alert: customer link conflict");
+    expect(msg.html).toContain("acct_a");
+    expect(msg.html).toContain("acct_p");
+    expect(msg.html).toContain("evt_co");
+    expect(msg.html).not.toContain("owner-");
+    // The link is unchanged; the subscription follows the customer's account (object graph).
+    expect(await db.select().from(billingCustomers)).toEqual([expect.objectContaining({ accountId: "acct_p", stripeCustomerId: "cus_pro" })]);
+    expect((await mirror("sub_pro")).accountId).toBe("acct_p");
+    const logged = warn.mock.calls.flat().join(" ");
+    expect(logged).toContain("evt_co");
+    expect(logged).not.toMatch(/@/);
+  });
+
+  it("checkout for an account linked to a different customer: alert, no second link, no mirror", async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct_a", stripeCustomerId: "cus_original" });
+    remote.set("sub_pro", sub(proMonthly, { metadata: { accountId: "acct_a" } }));
+    await handleStripeEvent(db, ev("evt_co", "checkout.session.completed", session()), deps());
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0].html).toContain("acct_a");
+    expect(await db.select().from(billingCustomers)).toEqual([expect.objectContaining({ accountId: "acct_a", stripeCustomerId: "cus_original" })]);
+    expect(await mirror("sub_pro")).toBeUndefined();
+  });
+
+  it("the same conflict on later events of the subscription alerts only once", async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct_a", stripeCustomerId: "cus_original" });
+    const s = sub(proMonthly, { metadata: { accountId: "acct_a" } });
+    remote.set("sub_pro", s);
+    await handleStripeEvent(db, ev("evt_1", "customer.subscription.created", s), deps());
+    await handleStripeEvent(db, ev("evt_2", "customer.subscription.updated", s), deps());
+    await handleStripeEvent(db, ev("evt_3", "checkout.session.completed", session()), deps());
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0].html).toContain("evt_1");
+  });
+
+  it("no alert for a normal checkout", async () => {
+    remote.set("sub_pro", sub(proMonthly, { metadata: { accountId: "acct_a" } }));
+    await handleStripeEvent(db, ev("evt_co", "checkout.session.completed", session()), deps());
+    expect(alerts()).toHaveLength(0);
+    expect((await mirror("sub_pro")).accountId).toBe("acct_a");
+  });
+});
+
+describe("handleStripeEvent: operator alerts are retried", () => {
+  beforeEach(async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct_p", stripeCustomerId: "cus_pro" });
+  });
+  const refund = (id = "evt_r") => ev(id, "charge.refunded", { id: "ch_1", object: "charge", customer: "cus_pro" });
+
+  it("a failed first send is retried after a backoff and succeeds; the event stays handled", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    sendEmail.mockRejectedValueOnce(new Error("resend down"));
+    await handleStripeEvent(db, refund(), deps());
+    expect(sendEmail).toHaveBeenCalledTimes(2);
+    expect(sendEmail.mock.calls[1][0].subject).toContain("charge.refunded");
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(sleep.mock.calls[0][0]).toBeGreaterThan(0);
+    expect(await db.select().from(stripeEvents)).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  it("when every attempt fails, the event is released and the webhook fails so Stripe redelivers it; the redelivery sends the alert", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    sendEmail.mockRejectedValue(new Error("resend down"));
+    await expect(handleStripeEvent(db, refund(), deps())).rejects.toBeInstanceOf(OperatorAlertNotSentError);
+    expect(sendEmail).toHaveBeenCalledTimes(3);
+    expect(await db.select().from(stripeEvents)).toHaveLength(0);
+    sendEmail.mockReset();
+    sendEmail.mockResolvedValue(undefined);
+    await handleStripeEvent(db, refund(), deps());
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(stripeEvents)).toHaveLength(1);
+    warn.mockRestore();
+    error.mockRestore();
+  });
+
+  it("a conflict alert that never sends releases its once-only marker too, so the redelivery alerts again", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await db.insert(billingCustomers).values({ accountId: "acct_a", stripeCustomerId: "cus_original" });
+    const s = sub(agencyAnnual, { metadata: { accountId: "acct_a" } });
+    remote.set("sub_agency", s);
+    sendEmail.mockRejectedValue(new Error("resend down"));
+    await expect(handleStripeEvent(db, ev("evt_c", "customer.subscription.created", s), deps())).rejects.toBeInstanceOf(OperatorAlertNotSentError);
+    expect(await db.select().from(stripeEvents)).toHaveLength(0);
+    sendEmail.mockReset();
+    sendEmail.mockResolvedValue(undefined);
+    await handleStripeEvent(db, ev("evt_c", "customer.subscription.created", s), deps());
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    error.mockRestore();
+  });
+
+  it("an event more than a day old is not redelivered for its alert (logged instead)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    sendEmail.mockRejectedValue(new Error("resend down"));
+    const old = ev("evt_old", "charge.refunded", { id: "ch_1", object: "charge", customer: "cus_pro" }, Math.floor(Date.parse("2026-12-12T09:00:00Z") / 1000));
+    await expect(handleStripeEvent(db, old, deps())).resolves.toBeUndefined();
+    expect(await db.select().from(stripeEvents)).toHaveLength(1);
+    expect(error.mock.calls.flat().join(" ")).toContain("evt_old");
+    warn.mockRestore();
+    error.mockRestore();
   });
 });
