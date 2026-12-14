@@ -84,6 +84,12 @@ export async function BillingOverview() {
         ) : null}
         <Row label="Sites">{siteUsage(sub.plan, activeSites)}</Row>
       </dl>
+      {sub.plan === "agency" && sub.extraSites > 0 ? (
+        // Stripe's Portal can't switch plans on a multi-product subscription (base + extra-site item).
+        <p className="mt-6 text-sm text-muted-foreground">
+          To change your plan or billing period, email hello@huiformula.com. You can still cancel or update your card in Manage billing.
+        </p>
+      ) : null}
       <form action={openBillingPortal} className="mt-6">
         <button type="submit" className={CTA}>
           Manage billing

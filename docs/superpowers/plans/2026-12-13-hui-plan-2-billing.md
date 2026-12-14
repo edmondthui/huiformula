@@ -30,7 +30,7 @@
 1. Webhooks arrive out of order or twice (`customer.subscription.updated` before `checkout.session.completed`, or a replay) → mirror ends equal to Stripe's current subscription; a duplicate event id is a no-op 200. (Task 4 test)
 2. Owner returns from Checkout before the webhook lands → `/billing/success` says "Confirming your payment…" and refreshes; it never says "no plan" and never grants access from the URL. (Task 5 test)
 3. Two "Add site" submits race on Agency at 10 sites → exactly one 11th site, and the Stripe extra-site quantity equals `active sites − 10`. (Task 6 test)
-4. Agency with 18 sites downgrades to Pro in the Portal → 13 newest sites paused, none deleted; upgrading back unpauses them. (Task 6 test)
+4. Agency with 18 sites downgrades to Pro → 13 newest sites paused, none deleted; upgrading back unpauses them. (Task 6 test) The Customer Portal cannot change a multi-product subscription, and Agency with extra sites has two products, so that owner emails support (the billing page says so) and the downgrade is made in the Stripe Dashboard; the webhook mirrors it and the pause logic applies exactly as for any other subscription change.
 5. Card fails at renewal (`past_due`) → access continues and the owner gets one email; Stripe gives up (`unpaid`/`canceled`) → daily runs stop, data kept, dashboard shows a "Reactivate" link. (Task 4 + Task 7 tests)
 
 ---

@@ -73,6 +73,23 @@ describe("/dashboard/billing", () => {
     expect(screen.getByText("14 sites (10 included + 4 extra)")).toBeTruthy();
   });
 
+  it("agency with extra sites: plan and interval changes go through support (the Portal can't switch a multi-product subscription)", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "year", extraSites: 2 });
+    await addSites(12);
+    render(await BillingOverview());
+    expect(screen.getByText("To change your plan or billing period, email hello@huiformula.com. You can still cancel or update your card in Manage billing.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Manage billing" })).toBeTruthy();
+  });
+
+  it.each([
+    ["agency without extra sites", "agency", 0],
+    ["pro", "pro", 0],
+  ] as const)("%s: no support line (the Portal can switch plans)", async (_n, plan, extraSites) => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan, interval: "month", extraSites });
+    render(await BillingOverview());
+    expect(screen.queryByText(/To change your plan or billing period/)).toBeNull();
+  });
+
   it("cancel at period end says when it ends", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month", currentPeriodEnd: new Date("2027-01-10T12:00:00Z"), cancelAtPeriodEnd: true });
     render(await BillingOverview());
