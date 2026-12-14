@@ -196,3 +196,18 @@ figures count succeeded runs only (failed runs carry zeroed counters); emails co
 
 There are no default prices: take them from your Trigger.dev and Neon plans. A missing price prints
 "price not set" instead of a dollar figure.
+
+## Billing: Stripe Customer Portal configuration
+
+The "Manage billing" button (`/dashboard/billing`) and "Subscribe" for an account that already has a live subscription both open the Stripe Customer Portal with the default configuration, returning to `/dashboard/billing`. Configure it once per Stripe mode (sandbox and live) in Dashboard → Settings → Billing → Customer portal:
+
+- **Cancellations:** on, mode **at end of billing period** (not immediately). Access continues until `current_period_end`; the webhook mirrors `cancel_at_period_end` and the billing page shows "Ends on …".
+- **Payment methods:** customers can update their payment method (this is how a `past_due` owner fixes a failed card).
+- **Invoice history:** on.
+- **Subscriptions → customers can switch plans:** on, with exactly the six base prices as allowed products/prices: Starter, Pro and Agency, each monthly and annual (`hui_starter_monthly`, `hui_starter_annual`, `hui_pro_monthly`, `hui_pro_annual`, `hui_agency_monthly`, `hui_agency_annual`). Do not list "Agency extra site"; its quantity is managed by the app.
+- **Proration:** `create_prorations` (prorate on plan switch, charged on the next invoice).
+- **Business information:** terms `https://huiformula.com/terms`, privacy `https://huiformula.com/privacy`.
+
+Checkout notes: sessions are created with `mode: "subscription"`, the account's single Stripe customer (`billing_customers`), `client_reference_id` = account id and `subscription_data.metadata.accountId`. The `founding-agency` coupon is applied automatically to Agency annual while `coupon.valid`; every other checkout allows promotion codes instead. `automatic_tax` stays off until a Stripe Tax registration exists. `/billing/success` reads only the webhook-written mirror; it never grants access from the `session_id` in the URL.
+
+Sandbox smoke test (after the webhook endpoint is registered): buy Pro monthly with card `4242 4242 4242 4242`; `/billing/success` should flip from "Confirming your payment…" to "You're on Pro."; the `subscriptions` row should be `active`; "Manage billing" should open the Portal.

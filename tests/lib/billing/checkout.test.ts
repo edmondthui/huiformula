@@ -1,0 +1,180 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type Stripe from "stripe";
+import type { Db } from "@/lib/db/client";
+import { billingCustomers, sites, subscriptions } from "@/lib/db/schema";
+import {
+  activeSiteCount,
+  buildCheckoutParams,
+  checkoutIdentifier,
+  foundingCouponValid,
+  getOrCreateCustomer,
+  hasAccessSubscription,
+} from "@/lib/billing/checkout";
+import { lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
+import { createTestDb } from "../../helpers/db";
+
+const priceIds: Record<string, string> = {
+  [lookupKey("starter", "month")]: "price_starter_m",
+  [lookupKey("starter", "year")]: "price_starter_y",
+  [lookupKey("pro", "month")]: "price_pro_m",
+  [lookupKey("pro", "year")]: "price_pro_y",
+  [lookupKey("agency", "month")]: "price_agency_m",
+  [lookupKey("agency", "year")]: "price_agency_y",
+  [lookupKey("agency_extra_site", "month")]: "price_extra_m",
+  [lookupKey("agency_extra_site", "year")]: "price_extra_y",
+};
+
+const build = (plan: PlanId, interval: Interval, activeSites = 0, foundingValid = true) =>
+  buildCheckoutParams({
+    customerId: "cus_1",
+    accountId: "acct_1",
+    plan,
+    interval,
+    activeSites,
+    priceIds,
+    foundingValid,
+    baseUrl: "https://huiformula.com",
+    identifier: "hui-checkout-abcdefgh",
+  });
+
+describe("buildCheckoutParams", () => {
+  it("starter monthly: one line item, promotion codes allowed, no discounts", () => {
+    const p = build("starter", "month");
+    expect(p.line_items).toEqual([{ price: "price_starter_m", quantity: 1 }]);
+    expect(p.allow_promotion_codes).toBe(true);
+    expect(p).not.toHaveProperty("discounts");
+  });
+
+  it("agency annual with 14 active sites and a valid founding coupon: extra qty 4, coupon applied, no promotion codes", () => {
+    const p = build("agency", "year", 14, true);
+    expect(p.line_items).toEqual([
+      { price: "price_agency_y", quantity: 1 },
+      { price: "price_extra_y", quantity: 4 },
+    ]);
+    expect(p.discounts).toEqual([{ coupon: "founding-agency" }]);
+    expect(p).not.toHaveProperty("allow_promotion_codes");
+  });
+
+  it("agency annual with the founding coupon invalid: no discounts, promotion codes allowed", () => {
+    const p = build("agency", "year", 14, false);
+    expect(p).not.toHaveProperty("discounts");
+    expect(p.allow_promotion_codes).toBe(true);
+  });
+
+  it("agency monthly never gets the founding coupon; 10 sites means no extra-site item", () => {
+    const p = build("agency", "month", 10, true);
+    expect(p).not.toHaveProperty("discounts");
+    expect(p.allow_promotion_codes).toBe(true);
+    expect(p.line_items).toEqual([{ price: "price_agency_m", quantity: 1 }]);
+  });
+
+  it("pro annual with many sites: base item only (extra sites are Agency-only)", () => {
+    expect(build("pro", "year", 14).line_items).toEqual([{ price: "price_pro_y", quantity: 1 }]);
+  });
+
+  it("subscription mode, account linkage, urls and identifier; never payment_method_types or automatic_tax", () => {
+    const p = build("pro", "month");
+    expect(p.mode).toBe("subscription");
+    expect(p.customer).toBe("cus_1");
+    expect(p.client_reference_id).toBe("acct_1");
+    expect(p.subscription_data?.metadata).toEqual({ accountId: "acct_1" });
+    expect(p.success_url).toBe("https://huiformula.com/billing/success?session_id={CHECKOUT_SESSION_ID}");
+    expect(p.cancel_url).toBe("https://huiformula.com/pricing");
+    expect(p.integration_identifier).toBe("hui-checkout-abcdefgh");
+    expect(p).not.toHaveProperty("payment_method_types");
+    expect(p).not.toHaveProperty("automatic_tax");
+  });
+
+  it("throws when a needed price id is missing (catalog not set up)", () => {
+    expect(() => buildCheckoutParams({ ...{ customerId: "c", accountId: "a", activeSites: 0, foundingValid: false, baseUrl: "https://x", identifier: "i" }, plan: "pro", interval: "month", priceIds: {} })).toThrow();
+    const noExtra = { ...priceIds };
+    delete noExtra[lookupKey("agency_extra_site", "year")];
+    expect(() => buildCheckoutParams({ customerId: "c", accountId: "a", activeSites: 12, foundingValid: false, baseUrl: "https://x", identifier: "i", plan: "agency", interval: "year", priceIds: noExtra })).toThrow();
+  });
+});
+
+describe("checkoutIdentifier", () => {
+  it("is hui-checkout- plus 8 random lowercase letters", () => {
+    const a = checkoutIdentifier();
+    expect(a).toMatch(/^hui-checkout-[a-z]{8}$/);
+    const many = new Set(Array.from({ length: 20 }, () => checkoutIdentifier()));
+    expect(many.size).toBeGreaterThan(1);
+  });
+});
+
+describe("foundingCouponValid", () => {
+  const stripeWith = (retrieve: () => Promise<unknown>) => ({ coupons: { retrieve: vi.fn(retrieve) } }) as unknown as Stripe;
+
+  it("reads coupon.valid for founding-agency", async () => {
+    const s = stripeWith(async () => ({ id: "founding-agency", valid: true }));
+    expect(await foundingCouponValid(s)).toBe(true);
+    expect(s.coupons.retrieve).toHaveBeenCalledWith("founding-agency");
+    expect(await foundingCouponValid(stripeWith(async () => ({ id: "founding-agency", valid: false })))).toBe(false);
+  });
+
+  it("treats a missing coupon as invalid", async () => {
+    const err = Object.assign(new Error("No such coupon"), { code: "resource_missing" });
+    expect(await foundingCouponValid(stripeWith(async () => { throw err; }))).toBe(false);
+  });
+
+  it("rethrows other Stripe errors", async () => {
+    const err = Object.assign(new Error("boom"), { code: "api_error" });
+    await expect(foundingCouponValid(stripeWith(async () => { throw err; }))).rejects.toThrow("boom");
+  });
+});
+
+describe("db helpers", () => {
+  let db: Db;
+  beforeEach(async () => {
+    db = await createTestDb();
+  });
+
+  it("getOrCreateCustomer creates one Stripe customer with metadata.accountId and reuses it", async () => {
+    const create = vi.fn(async () => ({ id: "cus_new" }));
+    const stripe = { customers: { create } } as unknown as Stripe;
+    const user = { id: "acct_1", email: "me@example.com", emailVerified: true };
+    expect(await getOrCreateCustomer(db, stripe, user)).toBe("cus_new");
+    expect(await getOrCreateCustomer(db, stripe, user)).toBe("cus_new");
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ email: "me@example.com", metadata: { accountId: "acct_1" } }),
+      { idempotencyKey: "billing-customer:acct_1" },
+    );
+    expect(await db.select().from(billingCustomers)).toEqual([expect.objectContaining({ accountId: "acct_1", stripeCustomerId: "cus_new" })]);
+  });
+
+  it("getOrCreateCustomer reuses an existing billing_customers row without calling Stripe", async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct_1", stripeCustomerId: "cus_old" });
+    const create = vi.fn();
+    const stripe = { customers: { create } } as unknown as Stripe;
+    expect(await getOrCreateCustomer(db, stripe, { id: "acct_1", email: "me@example.com" })).toBe("cus_old");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("concurrent getOrCreateCustomer calls create exactly one customer", async () => {
+    let n = 0;
+    const create = vi.fn(async () => ({ id: `cus_${++n}` }));
+    const stripe = { customers: { create } } as unknown as Stripe;
+    const user = { id: "acct_1", email: "me@example.com", emailVerified: true };
+    const ids = await Promise.all([getOrCreateCustomer(db, stripe, user), getOrCreateCustomer(db, stripe, user)]);
+    expect(new Set(ids).size).toBe(1);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("activeSiteCount ignores paused sites and other accounts", async () => {
+    await db.insert(sites).values([
+      { accountId: "acct_1", url: "https://a.com", domain: "a.com" },
+      { accountId: "acct_1", url: "https://b.com", domain: "b.com" },
+      { accountId: "acct_1", url: "https://c.com", domain: "c.com", pausedAt: new Date() },
+      { accountId: "other", url: "https://d.com", domain: "d.com" },
+    ]);
+    expect(await activeSiteCount(db, "acct_1")).toBe(2);
+  });
+
+  it("hasAccessSubscription is true only for active, trialing or past_due", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct_1", status: "canceled", plan: "pro", interval: "month" });
+    expect(await hasAccessSubscription(db, "acct_1")).toBe(false);
+    await db.insert(subscriptions).values({ id: "sub_2", accountId: "acct_1", status: "past_due", plan: "pro", interval: "month" });
+    expect(await hasAccessSubscription(db, "acct_1")).toBe(true);
+  });
+});
