@@ -186,9 +186,13 @@ describe("createExclusiveCheckoutSession", () => {
   /** In-memory Stripe Checkout fake: list(status: open) / expire / retrieve / create. */
   function fakeStripe() {
     const sessions: Sess[] = [];
+    const subs: { id: string; status: string; customer: string }[] = [];
     const log: string[] = [];
     let n = 0;
     const api = {
+      subscriptions: {
+        list: vi.fn(async (p: { customer: string; status: string }) => ({ data: subs.filter((x) => x.customer === p.customer) })),
+      },
       checkout: {
         sessions: {
           list: vi.fn(async (p: { customer: string; status: string }) => ({ data: sessions.filter((s) => s.customer === p.customer && s.status === p.status) })),
@@ -209,7 +213,7 @@ describe("createExclusiveCheckoutSession", () => {
         },
       },
     };
-    return { stripe: api as unknown as Stripe, api, sessions, log };
+    return { stripe: api as unknown as Stripe, api, sessions, subs, log };
   }
 
   let db: Db;
@@ -217,11 +221,16 @@ describe("createExclusiveCheckoutSession", () => {
     db = await createTestDb();
   });
   const params = { ...build("pro", "month"), customer: "cus_1" };
+  const created = async (p: Promise<Awaited<ReturnType<typeof createExclusiveCheckoutSession>>>) => {
+    const r = await p;
+    if (r.kind !== "created") throw new Error(`expected a session, got ${r.kind}`);
+    return r.session;
+  };
 
   it("two sequential checkouts: the first session is expired before the second is created", async () => {
     const f = fakeStripe();
-    const first = await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params);
-    const second = await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params);
+    const first = await created(createExclusiveCheckoutSession(db, f.stripe, "acct_1", params));
+    const second = await created(createExclusiveCheckoutSession(db, f.stripe, "acct_1", params));
     expect(f.log).toEqual([`create:${first.id}`, `expire:${first.id}`, `create:${second.id}`]);
     expect(f.sessions.filter((s) => s.status === "open").map((s) => s.id)).toEqual([second.id]);
     expect(f.api.checkout.sessions.list).toHaveBeenCalledWith({ customer: "cus_1", status: "open", limit: 10 });
@@ -236,15 +245,46 @@ describe("createExclusiveCheckoutSession", () => {
     expect(f.sessions.filter((s) => s.status === "open")).toHaveLength(1);
   });
 
-  it("ignores an expire error when the session already left open (completed meanwhile)", async () => {
+  it("a session paid in another tab (expire fails, session now complete) aborts: no new session", async () => {
     const f = fakeStripe();
     f.sessions.push({ id: "cs_old", status: "open", customer: "cus_1", url: "u" });
     f.api.checkout.sessions.expire.mockImplementationOnce(async () => {
       f.sessions[0]!.status = "complete";
       throw Object.assign(new Error("already complete"), { type: "StripeInvalidRequestError" });
     });
-    const s = await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params);
-    expect(s.status).toBe("open");
+    expect(await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params)).toEqual({ kind: "already_subscribed" });
+    expect(f.api.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("a session that completed before the list call, with the mirror still empty: Stripe's live subscription aborts", async () => {
+    const f = fakeStripe();
+    f.sessions.push({ id: "cs_paid", status: "complete", customer: "cus_1", url: "u" });
+    f.subs.push({ id: "sub_1", status: "active", customer: "cus_1" });
+    expect(await hasAccessSubscription(db, "acct_1")).toBe(false); // mirror lags the webhook
+    expect(await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params)).toEqual({ kind: "already_subscribed" });
+    expect(f.api.subscriptions.list).toHaveBeenCalledWith({ customer: "cus_1", status: "all", limit: 100 });
+    expect(f.api.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("past_due and trialing in Stripe also abort; canceled or incomplete do not", async () => {
+    for (const status of ["past_due", "trialing"]) {
+      const f = fakeStripe();
+      f.subs.push({ id: "sub_1", status, customer: "cus_1" });
+      expect((await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params)).kind).toBe("already_subscribed");
+    }
+    const f = fakeStripe();
+    f.subs.push({ id: "sub_1", status: "canceled", customer: "cus_1" }, { id: "sub_2", status: "incomplete_expired", customer: "cus_1" });
+    expect((await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params)).kind).toBe("created");
+  });
+
+  it("an expire error on a session that already expired is ignored and checkout proceeds", async () => {
+    const f = fakeStripe();
+    f.sessions.push({ id: "cs_old", status: "open", customer: "cus_1", url: "u" });
+    f.api.checkout.sessions.expire.mockImplementationOnce(async () => {
+      f.sessions[0]!.status = "expired";
+      throw Object.assign(new Error("already expired"), { type: "StripeInvalidRequestError" });
+    });
+    expect((await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params)).kind).toBe("created");
   });
 
   it("rethrows an expire error when the session is still open, and creates nothing", async () => {

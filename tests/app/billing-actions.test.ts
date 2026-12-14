@@ -6,6 +6,7 @@ import { createTestDb } from "../helpers/db";
 const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null }));
 const stripe = vi.hoisted(() => ({
   customers: { create: vi.fn() },
+  subscriptions: { list: vi.fn() },
   coupons: { retrieve: vi.fn() },
   checkout: { sessions: { create: vi.fn(), list: vi.fn(), expire: vi.fn(), retrieve: vi.fn() } },
   billingPortal: { sessions: { create: vi.fn() } },
@@ -30,6 +31,7 @@ beforeEach(async () => {
   stripe.customers.create.mockReset().mockResolvedValue({ id: "cus_new" });
   stripe.coupons.retrieve.mockReset().mockResolvedValue({ id: "founding-agency", valid: true });
   stripe.checkout.sessions.create.mockReset().mockResolvedValue({ url: "https://checkout.stripe.com/c/pay/cs_1" });
+  stripe.subscriptions.list.mockReset().mockResolvedValue({ data: [] });
   stripe.checkout.sessions.list.mockReset().mockResolvedValue({ data: [] });
   stripe.checkout.sessions.expire.mockReset().mockResolvedValue({});
   stripe.billingPortal.sessions.create.mockReset().mockResolvedValue({ url: "https://billing.stripe.com/p/session/1" });
@@ -122,6 +124,14 @@ describe("startCheckout double submit", () => {
     const expireOrder = stripe.checkout.sessions.expire.mock.invocationCallOrder[0]!;
     const secondCreateOrder = stripe.checkout.sessions.create.mock.invocationCallOrder[1]!;
     expect(expireOrder).toBeLessThan(secondCreateOrder);
+  });
+});
+
+describe("startCheckout when Stripe is ahead of the mirror", () => {
+  it("a live subscription in Stripe that the mirror lacks sends the owner to /billing/success, not a second Checkout", async () => {
+    stripe.subscriptions.list.mockResolvedValue({ data: [{ id: "sub_1", status: "active" }] });
+    await expect(startCheckout(form("pro", "month"))).rejects.toThrow("REDIRECT:/billing/success");
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
   });
 });
 

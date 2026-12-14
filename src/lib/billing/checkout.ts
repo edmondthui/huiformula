@@ -1,9 +1,9 @@
 import { randomInt } from "node:crypto";
-import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, count, eq, isNull, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
-import { billingCustomers, sites, subscriptions } from "@/lib/db/schema";
-import { ACCESS_STATUSES } from "@/lib/billing/entitlement";
+import { billingCustomers, sites } from "@/lib/db/schema";
+import { ACCESS_STATUSES, currentAccessSubscription } from "@/lib/billing/entitlement";
 import { extraSitesFor, lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
 
 export const FOUNDING_COUPON_ID = "founding-agency";
@@ -56,12 +56,7 @@ export async function activeSiteCount(db: Db, accountId: string): Promise<number
 
 /** True when the mirror holds an access-granting subscription (active, trialing, past_due) for the account. */
 export async function hasAccessSubscription(db: Db, accountId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ id: subscriptions.id })
-    .from(subscriptions)
-    .where(and(eq(subscriptions.accountId, accountId), inArray(subscriptions.status, [...ACCESS_STATUSES])))
-    .limit(1);
-  return Boolean(row);
+  return (await currentAccessSubscription(db, accountId)) !== null;
 }
 
 /** Whether the founding Agency coupon can still be redeemed. A deleted/missing coupon is simply invalid. */
@@ -118,19 +113,30 @@ export function buildCheckoutParams(args: CheckoutArgs): Stripe.Checkout.Session
   };
 }
 
+export type ExclusiveCheckoutResult =
+  | { kind: "created"; session: Stripe.Checkout.Session }
+  /** The customer already paid (a session completed) or Stripe already has a live subscription: no new session. */
+  | { kind: "already_subscribed" };
+
+const ACCESS = new Set<string>(ACCESS_STATUSES);
+
 /**
- * Creates the Checkout session after expiring every open session of the same customer, so at most
- * one open session per customer can ever be paid (a double-clicked "Subscribe" cannot yield two
- * subscriptions). A per-account advisory lock serializes concurrent callers across list+expire+create.
- * An expire that fails because the session already left `open` (completed or expired meanwhile) is
- * ignored; any other failure is rethrown.
+ * Creates a Checkout session only when the customer can't end up with two subscriptions. Under a
+ * per-account advisory lock (so concurrent submits serialize):
+ * 1. Expire every open session of the customer. If an expire fails, the session is re-read: if it
+ *    is `complete` (paid in another tab) we abort; if it is still `open` the error is rethrown; if it
+ *    has already expired we go on.
+ * 2. Ask Stripe directly (the local mirror lags the webhook) for the customer's subscriptions; any in
+ *    an access status means abort. This runs after step 1, so no session can complete in between
+ *    and a checkout paid before the list call is still caught here.
+ * 3. Create the session.
  */
 export async function createExclusiveCheckoutSession(
   db: Db,
   stripe: Stripe,
   accountId: string,
   params: Stripe.Checkout.SessionCreateParams & { customer: string },
-): Promise<Stripe.Checkout.Session> {
+): Promise<ExclusiveCheckoutResult> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`billing-checkout:${accountId}`}))`);
     const open = await stripe.checkout.sessions.list({ customer: params.customer, status: "open", limit: 10 });
@@ -139,9 +145,12 @@ export async function createExclusiveCheckoutSession(
         await stripe.checkout.sessions.expire(s.id);
       } catch (err) {
         const now = await stripe.checkout.sessions.retrieve(s.id);
+        if (now.status === "complete") return { kind: "already_subscribed" } as const;
         if (now.status === "open") throw err;
       }
     }
-    return stripe.checkout.sessions.create(params);
+    const subs = await stripe.subscriptions.list({ customer: params.customer, status: "all", limit: 100 });
+    if (subs.data.some((sub) => ACCESS.has(sub.status))) return { kind: "already_subscribed" } as const;
+    return { kind: "created", session: await stripe.checkout.sessions.create(params) } as const;
   });
 }

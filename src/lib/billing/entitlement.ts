@@ -19,18 +19,26 @@ export type Entitlement = {
 
 const NONE: Entitlement = { source: "none", plan: null, status: null, siteLimit: 0, articlesPerSite: 0, canManageBilling: false };
 
+export type SubscriptionRow = typeof subscriptions.$inferSelect;
+
+/** The account's most recently updated subscription in an access-granting status, from the webhook mirror; null if none. */
+export async function currentAccessSubscription(db: Db, accountId: string): Promise<SubscriptionRow | null> {
+  const [row] = await db
+    .select()
+    .from(subscriptions)
+    .where(and(eq(subscriptions.accountId, accountId), inArray(subscriptions.status, [...ACCESS_STATUSES])))
+    .orderBy(desc(subscriptions.updatedAt))
+    .limit(1);
+  return row ?? null;
+}
+
 export function hasPaidAccess(e: Entitlement): boolean {
   return e.source !== "none";
 }
 
 /** What an account may use: a live subscription wins, then the verified beta list, else nothing. */
 export async function getAccountEntitlement(db: Db, u: { id: string; email: string; emailVerified: boolean }): Promise<Entitlement> {
-  const [sub] = await db
-    .select({ plan: subscriptions.plan, status: subscriptions.status })
-    .from(subscriptions)
-    .where(and(eq(subscriptions.accountId, u.id), inArray(subscriptions.status, [...ACCESS_STATUSES])))
-    .orderBy(desc(subscriptions.updatedAt))
-    .limit(1);
+  const sub = await currentAccessSubscription(db, u.id);
   if (sub) {
     return { source: "subscription", plan: sub.plan, status: sub.status, siteLimit: siteLimit(sub.plan), articlesPerSite: PLANS[sub.plan].articlesPerSite, canManageBilling: true };
   }

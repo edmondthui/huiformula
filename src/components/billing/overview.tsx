@@ -1,14 +1,12 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { openBillingPortal } from "@/app/billing/actions";
 import { getSessionUser } from "@/lib/auth/auth";
 import { activeSiteCount } from "@/lib/billing/checkout";
-import { ACCESS_STATUSES, getAccountEntitlement } from "@/lib/billing/entitlement";
+import { currentAccessSubscription, getAccountEntitlement } from "@/lib/billing/entitlement";
 import { extraSitesFor, PLANS, type PlanId } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
-import { subscriptions } from "@/lib/db/schema";
 
 const CTA = "inline-flex h-10 items-center rounded-full bg-cta px-5 text-sm font-semibold text-cta-foreground hover:bg-cta-hover";
 
@@ -54,12 +52,7 @@ export async function BillingOverview() {
     );
   }
 
-  const [sub] = await db
-    .select()
-    .from(subscriptions)
-    .where(and(eq(subscriptions.accountId, user.id), inArray(subscriptions.status, [...ACCESS_STATUSES])))
-    .orderBy(desc(subscriptions.updatedAt))
-    .limit(1);
+  const sub = await currentAccessSubscription(db, user.id);
 
   if (!sub) {
     return (

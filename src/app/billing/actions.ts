@@ -57,7 +57,7 @@ export async function startCheckout(formData: FormData): Promise<void> {
     getPriceIdsByLookupKey(keys),
     planId === "agency" && intervalId === "year" ? foundingCouponValid(stripe) : Promise.resolve(false),
   ]);
-  const session = await createExclusiveCheckoutSession(db, stripe, user.id, {
+  const result = await createExclusiveCheckoutSession(db, stripe, user.id, {
     ...buildCheckoutParams({
       customerId,
       accountId: user.id,
@@ -71,8 +71,11 @@ export async function startCheckout(formData: FormData): Promise<void> {
     }),
     customer: customerId,
   });
-  if (!session.url) throw new Error("Stripe returned a Checkout session without a URL");
-  redirect(session.url);
+  // Paid in another tab, or Stripe already has a live subscription the mirror hasn't caught up with:
+  // the success page waits for the webhook instead of opening a second, payable Checkout.
+  if (result.kind === "already_subscribed") redirect("/billing/success");
+  if (!result.session.url) throw new Error("Stripe returned a Checkout session without a URL");
+  redirect(result.session.url);
 }
 
 /** "Manage billing": opens the Stripe Customer Portal for the signed-in account's customer. */

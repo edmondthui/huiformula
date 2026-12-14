@@ -1,12 +1,10 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
-import { ACCESS_STATUSES } from "@/lib/billing/entitlement";
+import { currentAccessSubscription } from "@/lib/billing/entitlement";
 import { PLANS } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
-import { subscriptions } from "@/lib/db/schema";
 import { ConfirmingPayment } from "@/components/billing/confirming-payment";
 
 export { ConfirmingPayment };
@@ -20,12 +18,7 @@ export { ConfirmingPayment };
 export async function BillingSuccessContent() {
   const user = await getSessionUser(await headers());
   if (!user) redirect("/sign-in?next=/billing/success");
-  const [sub] = await db
-    .select({ plan: subscriptions.plan })
-    .from(subscriptions)
-    .where(and(eq(subscriptions.accountId, user.id), inArray(subscriptions.status, [...ACCESS_STATUSES])))
-    .orderBy(desc(subscriptions.updatedAt))
-    .limit(1);
+  const sub = await currentAccessSubscription(db, user.id);
   if (!sub) return <ConfirmingPayment />;
   return (
     <div>
