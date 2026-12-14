@@ -16,7 +16,7 @@ vi.mock("@/lib/dashboard/sites", () => ({ listSiteCards: () => listSiteCards() }
 const site: SiteCard = {
   siteId: "s1", domain: "example.com", score: null, scoreReason: null,
   daily: { enabled: false, lastRunStatus: null, lastRunAt: null, missed: false },
-  gscConnected: false, latestAuditRunId: null,
+  gscConnected: false, latestAuditRunId: null, paused: false,
 };
 
 beforeEach(() => {
@@ -74,9 +74,17 @@ describe("DashboardContent", () => {
   it("shows the refusal copy for ?add=<reason>, and links an already added site", async () => {
     getSessionUser.mockResolvedValue({ id: "u2", email: "beta@example.com" });
     listSiteCards.mockResolvedValue([site]);
-    const a = render(await DashboardContent({ add: { reason: "site_limit" } }));
-    expect(screen.getByRole("alert").textContent).toBe("Beta accounts can have up to 10 sites.");
+    const a = render(await DashboardContent({ add: { reason: "site_limit", limit: "10" } }));
+    expect(screen.getByRole("alert").textContent).toBe("Your plan includes 10 sites. Upgrade to add more.");
+    expect(screen.getByRole("link", { name: "Upgrade to add more" }).getAttribute("href")).toBe("/dashboard/billing");
     a.unmount();
+    const one = render(await DashboardContent({ add: { reason: "site_limit", limit: "1" } }));
+    expect(screen.getByRole("alert").textContent).toBe("Your plan includes 1 site. Upgrade to add more.");
+    one.unmount();
+    const np = render(await DashboardContent({ add: { reason: "no_plan" } }));
+    expect(screen.getByRole("alert").textContent).toBe("Adding sites needs a plan. Choose a plan.");
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/dashboard/billing");
+    np.unmount();
     const b = render(await DashboardContent({ add: { reason: "invalid_url" } }));
     expect(screen.getByRole("alert").textContent).toBe("That doesn't look like a website address.");
     b.unmount();
@@ -85,5 +93,31 @@ describe("DashboardContent", () => {
     c.unmount();
     render(await DashboardContent({ add: { reason: "bogus" } }));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("confirm_extra_site shows the price and a form that resubmits the url with confirmExtraSite=1", async () => {
+    getSessionUser.mockResolvedValue({ id: "u2", email: "beta@example.com" });
+    listSiteCards.mockResolvedValue([site]);
+    const { container } = render(await DashboardContent({ add: { reason: "confirm_extra_site", url: "eleven.com" } }));
+    expect(screen.getByRole("alert").textContent).toBe("Adding this site costs $19/mo ($190/yr on annual), prorated. Add it?");
+    const button = screen.getByRole("button", { name: "Add it" });
+    const confirmForm = button.closest("form")!;
+    expect((confirmForm.querySelector('input[name="url"]') as HTMLInputElement).value).toBe("eleven.com");
+    expect((confirmForm.querySelector('input[name="confirmExtraSite"]') as HTMLInputElement).value).toBe("1");
+    expect(container.querySelectorAll("form")).toHaveLength(2);
+  });
+
+  it("confirm_extra_site without a url shows no confirmation", async () => {
+    getSessionUser.mockResolvedValue({ id: "u2", email: "beta@example.com" });
+    listSiteCards.mockResolvedValue([site]);
+    render(await DashboardContent({ add: { reason: "confirm_extra_site" } }));
+    expect(screen.queryByRole("button", { name: "Add it" })).toBeNull();
+  });
+
+  it("a paused site card says why", async () => {
+    getSessionUser.mockResolvedValue({ id: "u1", email: "me@example.com" });
+    listSiteCards.mockResolvedValue([{ ...site, paused: true }, { ...site, siteId: "s2", domain: "other.com" }]);
+    render(await DashboardContent());
+    expect(screen.getAllByText("Paused: over your plan's site limit")).toHaveLength(1);
   });
 });

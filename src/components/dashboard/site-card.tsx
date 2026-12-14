@@ -40,6 +40,11 @@ export function SiteCard({ card }: { card: SiteCardData }) {
           {card.domain}
         </Link>
       </h2>
+      {card.paused ? (
+        <p className="mt-1 inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+          Paused: over your plan&apos;s site limit
+        </p>
+      ) : null}
       <div className="mt-2">
         <ScoreLine card={card} />
       </div>

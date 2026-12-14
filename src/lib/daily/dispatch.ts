@@ -98,7 +98,12 @@ export interface DispatchDeps {
   now: Date;
   /** Hands one chunk to Trigger. Per-item run ids are not available (R17): the daily-run task stamps its own trigger_run_id. */
   trigger: (chunk: DueDailyRun[]) => Promise<void>;
+  /** Nightly Agency extra-site quantity repair (syncs with Stripe); run in the EXTRA_SITE_SWEEP_UTC_HOUR tick only. */
+  sweepExtraSites?: () => Promise<unknown>;
 }
+
+/** The hourly tick in which the nightly extra-site sweep runs (UTC). */
+export const EXTRA_SITE_SWEEP_UTC_HOUR = 4;
 
 /** One hourly tick: create due runs, then hand every still-unenqueued run of today to Trigger in chunks. */
 export async function dispatchDailyRuns(deps: DispatchDeps): Promise<{ created: number; enqueued: number; failedChunks: number }> {
@@ -131,6 +136,14 @@ export async function dispatchDailyRuns(deps: DispatchDeps): Promise<{ created: 
       } catch (err) {
         console.error("daily run stamp failed:", err instanceof Error ? err.name : "unknown error");
       }
+    }
+  }
+  if (deps.sweepExtraSites && now.getUTCHours() === EXTRA_SITE_SWEEP_UTC_HOUR) {
+    // After the hand-off, so Stripe latency never delays daily runs; a failure never fails the tick.
+    try {
+      await deps.sweepExtraSites();
+    } catch (err) {
+      console.error("agency extra-site sweep failed:", err instanceof Error ? err.name : "unknown error");
     }
   }
   return { created: created.length, enqueued, failedChunks };

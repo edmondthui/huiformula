@@ -9,7 +9,7 @@ function card(over: Partial<Data> = {}): Data {
     score: { value: 72, partial: false, source: "daily", at: "2026-12-12" },
     scoreReason: null,
     daily: { enabled: true, lastRunStatus: "succeeded", lastRunAt: "2026-12-12T08:00:00.000Z", missed: false },
-    gscConnected: true, latestAuditRunId: "run1",
+    gscConnected: true, latestAuditRunId: "run1", paused: false,
     ...over,
   };
 }
@@ -56,5 +56,13 @@ describe("SiteCard", () => {
   it("warns on a missed daily run", () => {
     renderCard(card({ daily: { enabled: true, lastRunStatus: "succeeded", lastRunAt: "2026-12-10", missed: true } }));
     expect(screen.getByRole("alert").textContent).toMatch(/Missed/);
+  });
+
+  it("shows the paused badge only on a paused site", () => {
+    const { unmount } = renderCard(card());
+    expect(screen.queryByText("Paused: over your plan's site limit")).toBeNull();
+    unmount();
+    renderCard(card({ paused: true }));
+    expect(screen.getByText("Paused: over your plan's site limit")).toBeTruthy();
   });
 });

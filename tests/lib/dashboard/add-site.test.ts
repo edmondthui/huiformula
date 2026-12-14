@@ -1,8 +1,11 @@
-import { eq } from "drizzle-orm";
+import { eq, isNull } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { freeAuditClaims, platformSpendDaily, runs, sites } from "@/lib/db/schema";
-import { addBetaSite, BETA_MAX_SITES, BETA_TOKEN_BUDGET } from "@/lib/dashboard/add-site";
+import { freeAuditClaims, platformSpendDaily, runs, sites, subscriptions } from "@/lib/db/schema";
+import { addSite, BETA_MAX_SITES, BETA_TOKEN_BUDGET } from "@/lib/dashboard/add-site";
+import type { PlanId } from "@/lib/billing/plans";
+import { syncAgencyExtraSites } from "@/lib/billing/site-limit";
+import { fakeStripeSubscription } from "../../helpers/fake-stripe";
 import { releaseQueuedFreeAudits } from "@/lib/free-audit/release";
 import { createTestDb } from "../../helpers/db";
 
@@ -12,8 +15,8 @@ const user = { id: "u1", email: "beta@example.com", emailVerified: true };
 let db: Db;
 let enqueue: ReturnType<typeof vi.fn<(runId: string) => Promise<void>>>;
 
-const add = (over: Partial<Parameters<typeof addBetaSite>[0]> = {}) =>
-  addBetaSite({ db, user, rawUrl: "https://example.com", now: NOW, dailyTokenCap: CAP, enqueue, ...over });
+const add = (over: Partial<Parameters<typeof addSite>[0]> = {}) =>
+  addSite({ db, user, rawUrl: "https://example.com", now: NOW, dailyTokenCap: CAP, enqueue, ...over });
 
 beforeEach(async () => {
   process.env.HUI_BETA_EMAILS = "beta@example.com";
@@ -21,7 +24,7 @@ beforeEach(async () => {
   enqueue = vi.fn(async () => {});
 });
 
-describe("addBetaSite", () => {
+describe("addSite (beta)", () => {
   it("starts: site + beta run, budget reserved, enqueued, no claim row", async () => {
     const d = await add();
     expect(d.kind).toBe("started");
@@ -62,7 +65,7 @@ describe("addBetaSite", () => {
   it("refuses the 11th site with no rows created", async () => {
     for (let i = 0; i < BETA_MAX_SITES; i++) expect((await add({ rawUrl: `site${i}.com` })).kind).toBe("started");
     enqueue.mockClear();
-    expect(await add({ rawUrl: "one-too-many.com" })).toEqual({ kind: "denied", reason: "site_limit" });
+    expect(await add({ rawUrl: "one-too-many.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: BETA_MAX_SITES });
     expect(await db.select().from(sites)).toHaveLength(BETA_MAX_SITES);
     expect(await db.select().from(runs)).toHaveLength(BETA_MAX_SITES);
     expect(enqueue).not.toHaveBeenCalled();
@@ -81,11 +84,122 @@ describe("addBetaSite", () => {
     expect(await db.select().from(runs)).toHaveLength(1);
   });
 
-  it("non-beta, unverified and invalid urls are denied without rows", async () => {
-    expect(await add({ user: { ...user, email: "other@example.com" } })).toEqual({ kind: "denied", reason: "not_beta" });
+  it("no plan, unverified and invalid urls are denied without rows", async () => {
+    expect(await add({ user: { ...user, email: "other@example.com" } })).toEqual({ kind: "denied", reason: "no_plan" });
     expect(await add({ user: { ...user, emailVerified: false } })).toEqual({ kind: "denied", reason: "email_unverified" });
     expect(await add({ rawUrl: "http://localhost" })).toEqual({ kind: "denied", reason: "invalid_url" });
     expect(await db.select().from(sites)).toHaveLength(0);
     expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe("addSite (paid plans)", () => {
+  const payer = { id: "p1", email: "payer@example.com", emailVerified: true };
+  const subscribe = (plan: PlanId, status = "active") =>
+    db.insert(subscriptions).values({ id: "sub_1", accountId: payer.id, status, plan, interval: "month" });
+  const seed = (n: number, over: Partial<typeof sites.$inferInsert> = {}) =>
+    db.insert(sites).values(Array.from({ length: n }, (_, i) => ({ accountId: payer.id, url: `https://s${i}.com`, domain: `s${i}.com`, ...over })));
+  const addAs = (over: Partial<Parameters<typeof addSite>[0]> = {}) => add({ user: payer, rawUrl: "new.com", ...over });
+  const siteCount = async () => (await db.select().from(sites).where(eq(sites.accountId, payer.id))).length;
+
+  it("a lapsed subscription is no_plan", async () => {
+    await subscribe("pro", "canceled");
+    expect(await addAs()).toEqual({ kind: "denied", reason: "no_plan" });
+  });
+
+  it("Pro with 5 sites adding a 6th is site_limit (limit 5), no rows", async () => {
+    await subscribe("pro");
+    await seed(5);
+    expect(await addAs()).toEqual({ kind: "denied", reason: "site_limit", limit: 5 });
+    expect(await siteCount()).toBe(5);
+    expect(await db.select().from(runs)).toHaveLength(0);
+  });
+
+  it("Starter adds its 1st site; paused sites do not count toward the limit", async () => {
+    await subscribe("starter");
+    await seed(3, { pausedAt: new Date() });
+    expect((await addAs()).kind).toBe("started");
+    expect(await addAs({ rawUrl: "second.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 1 });
+  });
+
+  it("Agency under 10 adds without confirmation or Stripe", async () => {
+    await subscribe("agency");
+    await seed(9);
+    const sync = vi.fn(async () => {});
+    expect((await addAs({ syncExtraSites: sync })).kind).toBe("started");
+    expect(sync).not.toHaveBeenCalled();
+  });
+
+  it("Agency at 10 without confirmation asks to confirm and creates nothing", async () => {
+    await subscribe("agency");
+    await seed(10);
+    const sync = vi.fn(async () => {});
+    expect(await addAs({ syncExtraSites: sync })).toEqual({ kind: "denied", reason: "confirm_extra_site" });
+    expect(await siteCount()).toBe(10);
+    expect(await db.select().from(runs)).toHaveLength(0);
+    expect(sync).not.toHaveBeenCalled();
+  });
+
+  it("Agency at 10 with confirmation creates the site and sets the Stripe extra-site quantity to 1", async () => {
+    await subscribe("agency");
+    await seed(10);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly");
+    const d = await addAs({ confirmExtraSite: true, syncExtraSites: (id) => syncAgencyExtraSites(db, id, { stripe: f.stripe }) });
+    expect(d.kind).toBe("started");
+    expect(await siteCount()).toBe(11);
+    expect(f.api.subscriptionItems.create).toHaveBeenCalledWith(expect.objectContaining({ subscription: "sub_1", quantity: 1, proration_behavior: "create_prorations" }));
+    expect(f.extraSites()).toBe(1);
+  });
+
+  it("Agency at 11 with an extra-site item updates its quantity to 2", async () => {
+    await subscribe("agency");
+    await seed(11);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly", 1);
+    await addAs({ confirmExtraSite: true, syncExtraSites: (id) => syncAgencyExtraSites(db, id, { stripe: f.stripe }) });
+    expect(f.api.subscriptionItems.update).toHaveBeenCalledWith("si_extra0", { quantity: 2, proration_behavior: "create_prorations" });
+  });
+
+  it("two concurrent confirmed adds at 10 end with 12 sites and quantity 2", async () => {
+    await subscribe("agency");
+    await seed(10);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly");
+    const syncExtraSites = (id: string) => syncAgencyExtraSites(db, id, { stripe: f.stripe });
+    const [a, b] = await Promise.all([
+      addAs({ rawUrl: "eleven.com", confirmExtraSite: true, syncExtraSites }),
+      addAs({ rawUrl: "twelve.com", confirmExtraSite: true, syncExtraSites }),
+    ]);
+    expect([a.kind, b.kind]).toEqual(["started", "started"]);
+    expect(await siteCount()).toBe(12);
+    expect(f.extraSites()).toBe(2);
+    expect(f.items.filter((i) => i.price.lookup_key.startsWith("hui_agency_extra_site_"))).toHaveLength(1);
+  });
+
+  it("a double-submitted add at 10 makes exactly one 11th site and quantity 1", async () => {
+    await subscribe("agency");
+    await seed(10);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly");
+    const syncExtraSites = (id: string) => syncAgencyExtraSites(db, id, { stripe: f.stripe });
+    const results = await Promise.all([addAs({ confirmExtraSite: true, syncExtraSites }), addAs({ confirmExtraSite: true, syncExtraSites })]);
+    expect(results.map((r) => r.kind).sort()).toEqual(["denied", "started"]);
+    expect(await siteCount()).toBe(11);
+    expect(f.extraSites()).toBe((await db.select().from(sites).where(isNull(sites.pausedAt))).length - 10);
+  });
+
+  it("a Stripe failure keeps the site and logs only the error name", async () => {
+    await subscribe("agency");
+    await seed(10);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const boom = Object.assign(new Error("secret detail rk_live_x"), { name: "StripeConnectionError" });
+    const d = await addAs({ confirmExtraSite: true, syncExtraSites: async () => { throw boom; } });
+    expect(d.kind).toBe("started");
+    expect(await siteCount()).toBe(11);
+    expect(err).toHaveBeenCalledWith(expect.any(String), "StripeConnectionError");
+    expect(JSON.stringify(err.mock.calls)).not.toContain("rk_live_x");
+    err.mockRestore();
+  });
+
+  it("beta accounts at 10 get site_limit, never the paid confirmation", async () => {
+    for (let i = 0; i < BETA_MAX_SITES; i++) await add({ rawUrl: `b${i}.com` });
+    expect(await add({ rawUrl: "b-extra.com", confirmExtraSite: true })).toEqual({ kind: "denied", reason: "site_limit", limit: BETA_MAX_SITES });
   });
 });

@@ -139,4 +139,12 @@ describe("listSiteCards", () => {
     const cards = await listSiteCards(db, "acct", NOW, true);
     expect(cards.map((c) => c.gscConnected)).toEqual([true, false, false, false]);
   });
+
+  it("a paused site is marked paused and its daily checks show as off", async () => {
+    await addSite({ domain: "a.com", dailyEnabled: true });
+    await addSite({ domain: "b.com", dailyEnabled: true, pausedAt: hoursAgo(1) });
+    const [a, b] = await listSiteCards(db, "acct", NOW, true);
+    expect([a.paused, a.daily.enabled]).toEqual([false, true]);
+    expect([b.paused, b.daily.enabled]).toEqual([true, false]);
+  });
 });

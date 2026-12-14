@@ -177,6 +177,30 @@ describe("dispatchDailyRuns", () => {
   });
 });
 
+describe("dispatchDailyRuns: nightly Agency extra-site sweep", () => {
+  it("runs once a day, in the 04:00 UTC tick, after the hand-off", async () => {
+    await addSite({ timezone: "UTC", dailyHour: 4 });
+    const order: string[] = [];
+    const trigger = vi.fn(async () => { order.push("trigger"); });
+    const sweepExtraSites = vi.fn(async () => { order.push("sweep"); });
+    for (let h = 0; h < 24; h++) {
+      await dispatchDailyRuns({ db, now: at(`2026-12-13T${String(h).padStart(2, "0")}:07:00Z`), trigger, sweepExtraSites });
+    }
+    expect(sweepExtraSites).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["trigger", "sweep"]);
+  });
+
+  it("a failing sweep never breaks dispatch and logs only the error name", async () => {
+    await addSite({ timezone: "UTC", dailyHour: 0 });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const sweepExtraSites = vi.fn().mockRejectedValue(Object.assign(new Error("rk_live_secret"), { name: "StripeAuthenticationError" }));
+    const res = await dispatchDailyRuns({ db, now: at("2026-12-13T04:07:00Z"), trigger: vi.fn(async () => {}), sweepExtraSites });
+    expect(res).toEqual({ created: 1, enqueued: 1, failedChunks: 0 });
+    expect(err).toHaveBeenCalledWith(expect.any(String), "StripeAuthenticationError");
+    expect(JSON.stringify(err.mock.calls)).not.toContain("rk_live_secret");
+  });
+});
+
 describe("unenqueuedDailyRuns", () => {
   it("picks up an unenqueued queued run of the previous local date but not older ones", async () => {
     const s = await addSite({ dailyEnabled: false });

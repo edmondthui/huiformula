@@ -17,6 +17,8 @@ export interface SiteCard {
   };
   gscConnected: boolean;
   latestAuditRunId: string | null;
+  /** Over the plan's site limit: no daily runs until the plan allows it again. */
+  paused: boolean;
 }
 
 const REACHABILITY_REASON = {
@@ -87,7 +89,8 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, beta: 
       if (audit.score === null) scoreReason = (audit.notMeasured as { reason?: string }[] | null)?.find((n) => n.reason)?.reason ?? null;
     }
 
-    const effectiveEnabled = site.dailyEnabled && beta;
+    const paused = site.pausedAt !== null;
+    const effectiveEnabled = site.dailyEnabled && beta && !paused;
     const lastAt = last ? (last.finishedAt ?? last.startedAt) : null;
     return {
       siteId: site.id,
@@ -102,6 +105,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, beta: 
       },
       gscConnected: gsc?.status === "active" && !!gsc.property,
       latestAuditRunId: audit?.runId ?? null,
+      paused,
     };
   });
 }
