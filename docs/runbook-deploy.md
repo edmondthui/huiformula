@@ -89,6 +89,41 @@ No migration. Order matters:
 3. Deploy the worker from the branch BEFORE merging to main. Main auto-deploys Vercel, and an old worker fails beta runs.
 4. Then merge to main.
 
+### Plan 5 deploy (AI key, review queue, WordPress connector)
+
+Migration `drizzle/0010_queue_connectors.sql` (adds `ai_credentials`, `connections`,
+`change_items`, `site_settings`; additive only). No new environment variables: AI keys and
+WordPress Application Passwords are encrypted with the existing secrets key. Order matters:
+
+1. Apply migration 0010 to Neon (`pnpm db:migrate` with the production `DATABASE_URL`).
+2. Deploy the worker from the branch BEFORE merging: it adds the `change-item` and
+   `propose-changes` tasks and the paid-audit mode. An old worker can't run them.
+3. Merge to main (Vercel deploys the web app, including `/downloads/hui-connector.zip`).
+
+Connecting a WordPress site (owner does this; HUI never sees the WordPress login password):
+
+1. Install the HUI Connector plugin (Settings tab → download the zip → WordPress → Plugins →
+   Add New → Upload). Version 1.1.0 is needed for robots.txt, llms.txt, redirects and title
+   templates.
+2. In WordPress, Users → Profile → Application Passwords: create one named "HUI" for an
+   Administrator (Editors can connect but get no whole-site changes).
+3. In HUI, site → Settings → Connection: WordPress address, username, the Application Password.
+4. Keep every "Automatic fixes" switch off until the dogfood protocol below has passed.
+
+Dogfood protocol (record results here):
+
+1. Add an AI key at `/account/ai`. Save it once on production to confirm the provider check
+   passes (base URLs are only accepted for OpenAI-compatible providers, public hosts only).
+2. On coffeeinformer.com create a published test post "HUI connector test": an image without
+   alt text, a broken internal link, a thin section, a long slug, no categories.
+3. Review queue → Propose fixes now. For each type the connection supports: approve → check the
+   live page → Undo → check it is restored. Apply and undo robots.txt, llms.txt, the tagline and
+   the title template within minutes of each other. After applying llms.txt, open
+   `/llms.txt` on the site. Make one item stale by editing the post in WordPress before
+   approving it.
+4. huiformula.com (manual mode): approve one item, paste it, Mark as done, and confirm the next
+   daily check marks it Live.
+
 ## Pre-deploy checks (local, no external services)
 
 ```sh
