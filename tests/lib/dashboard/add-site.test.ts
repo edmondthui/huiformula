@@ -147,7 +147,7 @@ describe("addSite (paid plans)", () => {
     const d = await addAs({ confirmExtraSite: true, syncExtraSites: (id) => syncAgencyExtraSites(db, id, { stripe: f.stripe }) });
     expect(d.kind).toBe("started");
     expect(await siteCount()).toBe(11);
-    expect(f.api.subscriptionItems.create).toHaveBeenCalledWith(expect.objectContaining({ subscription: "sub_1", quantity: 1, proration_behavior: "create_prorations" }));
+    expect(f.api.subscriptionItems.create).toHaveBeenCalledWith(expect.objectContaining({ subscription: "sub_1", quantity: 1, proration_behavior: "create_prorations" }), { timeout: 5_000, maxNetworkRetries: 0 });
     expect(f.extraSites()).toBe(1);
   });
 
@@ -156,7 +156,7 @@ describe("addSite (paid plans)", () => {
     await seed(11);
     const f = fakeStripeSubscription("sub_1", "hui_agency_monthly", 1);
     await addAs({ confirmExtraSite: true, syncExtraSites: (id) => syncAgencyExtraSites(db, id, { stripe: f.stripe }) });
-    expect(f.api.subscriptionItems.update).toHaveBeenCalledWith("si_extra0", { quantity: 2, proration_behavior: "create_prorations" });
+    expect(f.api.subscriptionItems.update).toHaveBeenCalledWith("si_extra0", { quantity: 2, proration_behavior: "create_prorations" }, { timeout: 5_000, maxNetworkRetries: 0 });
   });
 
   it("two concurrent confirmed adds at 10 end with 12 sites and quantity 2", async () => {
