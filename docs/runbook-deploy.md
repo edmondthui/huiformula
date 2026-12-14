@@ -34,7 +34,7 @@ No real values belong in this file or in the repo. Set them in each platform's d
 | `HUI_GSC_BETA_EMAILS` | required for GSC connect | not used | Comma-separated emails (case-insensitive) allowed to connect Search Console until Google verifies the app. Everyone else sees "coming soon". |
 | `HUI_BETA_EMAILS` | required | required | Comma-separated emails (trimmed, case-insensitive) in the HUI beta: daily checks, Rankings, Run now, Add a site (beta path), Review queue, Articles. The dispatcher only creates daily runs for sites whose owner is listed, so unset = no daily runs. Separate list from `HUI_GSC_BETA_EMAILS`. Synced to the worker via `WORKER_ENV`. |
 | `PAGESPEED_API_KEY` | not used | optional | Without it the performance category is "Not measured". |
-| `STRIPE_SECRET_KEY` | required | required (listed in `WORKER_ENV`) | A **restricted** key (`rk_`), never logged. Vercel: Checkout, Customer Portal, customers and the extra-site sync after "Add a site". Worker: the nightly Agency extra-site sweep in `daily-loop-dispatch` (04:07 UTC tick). Permissions: Customers write, Checkout Sessions write, Customer portal write, Subscriptions write (covers subscription items: create/update/delete the extra-site item), Prices read, Coupons read. Without it on the worker the sweep logs its error name each night and daily dispatch is unaffected. |
+| `STRIPE_SECRET_KEY` | required | required (listed in `WORKER_ENV`) | A **restricted** key (`rk_`), never logged. Vercel: Checkout, Customer Portal, customers and the extra-site sync after "Add a site". Worker: the nightly Agency extra-site sweep in `daily-loop-dispatch` (04:07 UTC tick). Permissions: see "Going live with billing" (Subscriptions write also covers the extra-site item create/update/delete). Without it on the worker the sweep logs its error name each night and daily dispatch is unaffected. |
 | `TRIGGER_SECRET_KEY` | required | provided by Trigger | Vercel uses it to trigger `audit-run`. Use the **prod** environment key. |
 | `TRIGGER_PROJECT_REF` | not needed at runtime | build/deploy time | Read by `trigger.config.ts` when running the Trigger CLI. |
 
@@ -213,3 +213,20 @@ The "Manage billing" button (`/dashboard/billing`) and "Subscribe" for an accoun
 Checkout notes: sessions are created with `mode: "subscription"`, the account's single Stripe customer (`billing_customers`), `client_reference_id` = account id and `subscription_data.metadata.accountId`. The `founding-agency` coupon is applied automatically to Agency annual while `coupon.valid`; every other checkout allows promotion codes instead. `automatic_tax` stays off until a Stripe Tax registration exists. `/billing/success` reads only the webhook-written mirror; it never grants access from the `session_id` in the URL.
 
 Sandbox smoke test (after the webhook endpoint is registered): buy Pro monthly with card `4242 4242 4242 4242`; `/billing/success` should flip from "Confirming your payment…" to "You're on Pro."; the `subscriptions` row should be `active`; "Manage billing" should open the Portal.
+
+## Going live with billing
+
+Do these in **live mode**, in this order, before the pricing page goes live (deploy order stays: migration, worker, web).
+
+1. **Restricted key.** Dashboard, Developers, API keys, create a restricted key (`rk_live_...`) with: Customers write, Checkout Sessions write, Subscriptions write, Prices read, Products read, Coupons read, Billing Portal write, Webhook endpoints read. Set it as `STRIPE_SECRET_KEY` in Vercel and the Trigger worker.
+2. **Catalog.** `STRIPE_SECRET_KEY=<live rk_ key> pnpm stripe:setup` creates the Products, the eight lookup-keyed Prices and the `founding-agency` coupon. It is safe to re-run.
+3. **Webhook endpoint.** Register `https://huiformula.com/api/stripe/webhook` with exactly these events (the ones `src/lib/billing/sync.ts` handles; any other event is ignored):
+   - `checkout.session.completed`
+   - `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`, `customer.subscription.resumed`
+   - `invoice.paid`, `invoice.payment_failed`
+   - `charge.refunded`, `charge.dispute.created`, `radar.early_fraud_warning.created`
+
+   Copy the signing secret into `STRIPE_WEBHOOK_SECRET` (Vercel). The endpoint must exist before the pricing page is live.
+4. **Customer Portal.** Configure it as in the section above.
+5. **Stripe Tax (not enabled in code).** First register in Edmond's tax jurisdictions in Stripe Tax and wait for an active registration. Only then ship a follow-up change that turns on `automatic_tax` and `customer_update.address: "auto"` in Checkout. Until then no tax is collected, so do not advertise tax-inclusive prices.
+6. **Smoke test** with a real card on the cheapest plan, then refund it (the 14-day guarantee covers this).

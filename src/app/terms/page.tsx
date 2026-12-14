@@ -29,8 +29,9 @@ export default function TermsPage() {
 
       <h2>Paid plans</h2>
       <p>
-        Paid plans and bring-your-own-AI-key features are not yet available. When they launch, pricing and billing terms will be shown
-        before purchase.
+        Paid plans are billed monthly or annually in advance through Stripe. You can cancel anytime in the billing portal and keep
+        access to the end of the period you paid for. We offer a 14-day money-back guarantee on your first payment: email
+        hello@huiformula.com. Prices may change with 30 days&rsquo; notice. You pay your own AI provider for the usage on your AI key.
       </p>
 
       <h2>Your content and ours</h2>

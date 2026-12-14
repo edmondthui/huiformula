@@ -1,0 +1,61 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/app/billing/actions", () => ({ startCheckout: async () => {} }));
+
+import PricingPage from "@/app/pricing/page";
+import { VerifyNotice } from "@/components/pricing/verify-notice";
+
+const card = (name: string) => screen.getByRole("heading", { level: 3, name }).closest("article") as HTMLElement;
+
+describe("pricing page", () => {
+  it("defaults to Annual and shows annual prices", () => {
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    expect(screen.getByRole("radio", { name: "Annual" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(card("Pro")).getByText(/\$1,290\/yr/)).toBeTruthy();
+    expect(within(card("Starter")).getByText(/\$490\/yr \(2 months free\)/)).toBeTruthy();
+  });
+
+  it("switches to Monthly", async () => {
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    await userEvent.click(screen.getByRole("radio", { name: "Monthly" }));
+    expect(within(card("Pro")).getByText(/\$129\/mo/)).toBeTruthy();
+    expect(within(card("Pro")).queryByText(/\/yr/)).toBeNull();
+    expect(within(card("Agency")).queryByText(/Founding Agency/)).toBeNull();
+  });
+
+  it("Agency card: extra-site price, founding offer on Annual, best-value badge", () => {
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    const agency = card("Agency");
+    expect(within(agency).getByText("+$19/site/mo after 10 sites")).toBeTruthy();
+    expect(within(agency).getByText("Founding Agency: 30% off for life (first 50)")).toBeTruthy();
+    expect(within(agency).getByText("Best value for agencies")).toBeTruthy();
+  });
+
+  it("buttons post plan and interval; Done-for-you books a call", () => {
+    const { container } = render(<PricingPage searchParams={Promise.resolve({})} />);
+    const pro = card("Pro").querySelector("form") as HTMLFormElement;
+    expect((pro.querySelector("input[name=plan]") as HTMLInputElement).value).toBe("pro");
+    expect((pro.querySelector("input[name=interval]") as HTMLInputElement).value).toBe("year");
+    expect(screen.getByRole("link", { name: "Book a call" }).getAttribute("href")).toBe("mailto:hello@huiformula.com?subject=Done-for-you");
+    expect(screen.getByRole("link", { name: /free audit/i }).getAttribute("href")).toBe("/start");
+    expect(container.textContent).toContain("14-day money-back guarantee. Email hello@huiformula.com.");
+  });
+
+  it("has no waitlist form", () => {
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    expect(screen.queryByLabelText("Email")).toBeNull();
+    expect(screen.queryByText(/waitlist/i)).toBeNull();
+  });
+
+  it("shows the verify notice only for billing=verify", async () => {
+    render(await VerifyNotice({ searchParams: Promise.resolve({ billing: "verify" }) }));
+    expect(screen.getByRole("status").textContent).toBe("Verify your email first, then pick a plan.");
+  });
+
+  it("shows no notice otherwise", async () => {
+    const { container } = render(await VerifyNotice({ searchParams: Promise.resolve({}) }));
+    expect(container.textContent).toBe("");
+  });
+});
