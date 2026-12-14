@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 import type { PageSnapshot } from "@/lib/crawl/types";
+import type { Interval, PlanId } from "@/lib/billing/plans";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -70,6 +71,39 @@ export const sites = pgTable("sites", {
   dailyHour: integer("daily_hour").notNull().default(5),
   lastDailySuccessAt: timestamp("last_daily_success_at", { withTimezone: true }),
   dailyFailureNotifiedAt: timestamp("daily_failure_notified_at", { withTimezone: true }),
+  /** Set when the site is over the plan's site limit; paused sites get no daily runs. Never deleted. */
+  pausedAt: timestamp("paused_at", { withTimezone: true }),
+});
+
+export const billingCustomers = pgTable("billing_customers", {
+  accountId: text("account_id").primaryKey(),
+  stripeCustomerId: text("stripe_customer_id").notNull().unique(),
+  createdAt: createdAt(),
+});
+
+/** Mirror of the Stripe subscription (id is Stripe's `sub_...`). */
+export const subscriptions = pgTable(
+  "subscriptions",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id").notNull(),
+    status: text("status").notNull(),
+    plan: text("plan").$type<PlanId>().notNull(),
+    interval: text("interval").$type<Interval>().notNull(),
+    extraSites: integer("extra_sites").notNull().default(0),
+    currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+    cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+    paymentFailedNotifiedAt: timestamp("payment_failed_notified_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("subscriptions_account_id_idx").on(table.accountId)],
+);
+
+/** Processed Stripe webhook event ids, for idempotency. */
+export const stripeEvents = pgTable("stripe_events", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const runs = pgTable(
