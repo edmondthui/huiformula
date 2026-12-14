@@ -11,13 +11,15 @@ export interface OwnedSite {
   timezone: string;
   dailyHour: number;
   dailyEnabled: boolean;
+  /** Set while the site is over the plan's site limit: no daily runs, no loop changes. */
+  pausedAt: Date | null;
 }
 
 /** The site when `accountId` owns it; null for a malformed id, a missing site or another account's site (callers answer 404). */
 export async function getOwnedSite(db: Db, siteId: string, accountId: string): Promise<OwnedSite | null> {
   if (!UUID.test(siteId)) return null;
   const [row] = await db
-    .select({ id: sites.id, domain: sites.domain, url: sites.url, timezone: sites.timezone, dailyHour: sites.dailyHour, dailyEnabled: sites.dailyEnabled })
+    .select({ id: sites.id, domain: sites.domain, url: sites.url, timezone: sites.timezone, dailyHour: sites.dailyHour, dailyEnabled: sites.dailyEnabled, pausedAt: sites.pausedAt })
     .from(sites)
     .where(and(eq(sites.id, siteId), eq(sites.accountId, accountId)));
   return row ?? null;

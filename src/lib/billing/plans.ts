@@ -2,6 +2,9 @@ export type PlanId = "starter" | "pro" | "agency";
 export type Interval = "month" | "year";
 type KeyedPlan = PlanId | "agency_extra_site";
 
+/** Badge and notice for a site paused because the account is over its plan's site limit. */
+export const PAUSED_SITE_LABEL = "Paused: over your plan's site limit";
+
 /** Site cap for beta emails (no Stripe subscription). */
 export const BETA_MAX_SITES = 10;
 

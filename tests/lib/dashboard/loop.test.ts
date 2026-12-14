@@ -85,6 +85,11 @@ describe("createRunNow", () => {
     expect(await createRunNow(db, siteId, new Date("2027-01-10T20:00:00Z"))).toEqual({ kind: "exists", status: "succeeded" });
     expect(await db.select().from(runs)).toHaveLength(1);
   });
+  it("a paused site gets no run", async () => {
+    await db.update(sites).set({ pausedAt: new Date() });
+    expect(await createRunNow(db, siteId, new Date("2027-01-10T08:00:00Z"))).toEqual({ kind: "paused" });
+    expect(await db.select().from(runs)).toHaveLength(0);
+  });
   it("uses the site's local date", async () => {
     await db.update(sites).set({ timezone: "Asia/Hong_Kong" });
     expect(await createRunNow(db, siteId, new Date("2027-01-10T20:00:00Z"))).toMatchObject({ kind: "created", localDate: "2027-01-11" });

@@ -12,13 +12,17 @@ import { sites } from "@/lib/db/schema";
 import { createRunNow } from "@/lib/dashboard/loop";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
 
-/** Session, owner and paid-access re-check for every action. Non-owner: 404. Owner without paid access: back to the (locked) tab. */
+/**
+ * Session, owner and paid-access re-check for every action. Non-owner: 404. Owner without paid
+ * access: back to the (locked) tab. Paused site (over the plan's site limit): back with ?loop=paused.
+ */
 async function requirePaidOwner(siteId: string): Promise<void> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/sites/${siteId}/loop`)}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
   if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(`/sites/${siteId}/loop`);
+  if (site.pausedAt) redirect(`/sites/${siteId}/loop?loop=paused`);
 }
 
 /** Saves the daily-check schedule. Arguments are untrusted: anything invalid saves nothing and redirects to ?loop=invalid. */
@@ -43,6 +47,8 @@ export async function saveLoopSettings(siteId: string, settings: { enabled: bool
 export async function runDailyNow(siteId: string): Promise<void> {
   await requirePaidOwner(siteId);
   const result = await createRunNow(db, siteId, new Date());
+  // Paused between the check above and the insert (the webhook enforced the limit meanwhile).
+  if (result.kind === "paused") redirect(`/sites/${siteId}/loop?loop=paused`);
   if (result.kind === "exists") {
     redirect(`/sites/${siteId}/loop?loop=${result.status === "queued" || result.status === "running" ? "running" : "exists"}`);
   }

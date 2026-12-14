@@ -4,6 +4,7 @@ import { LoopSettingsForm } from "@/components/site/loop-settings-form";
 import { formatDate } from "@/components/site/readout";
 import { GatedTab } from "@/components/site/gated-tab";
 import { buildLoopView } from "@/lib/dashboard/loop";
+import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
 import { runDailyNow } from "@/app/sites/[siteId]/loop/actions";
 
@@ -14,6 +15,7 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
   queued: { text: "Today's check is queued and will start shortly." },
   running: { text: "Today's check is running." },
   exists: { text: "Today's check has already run." },
+  paused: { text: PAUSED_SITE_LABEL, error: true },
 };
 
 const NOT_MEASURED = "Not measured";

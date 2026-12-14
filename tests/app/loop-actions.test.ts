@@ -75,6 +75,11 @@ describe("saveLoopSettings", () => {
     await expect(saveLoopSettings(siteId, good)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop`);
     expect(await site()).toMatchObject({ dailyEnabled: false });
   });
+  it("a paused site (over the plan's site limit) is sent back with the paused notice, nothing changes", async () => {
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    await expect(saveLoopSettings(siteId, good)).rejects.toThrow(new RegExp(`^REDIRECT:/sites/${siteId}/loop\\?loop=paused$`));
+    expect(await site()).toMatchObject({ dailyEnabled: false, timezone: "UTC", dailyHour: 5 });
+  });
   it("signed-out goes to sign-in", async () => {
     state.user = null;
     await expect(saveLoopSettings(siteId, good)).rejects.toThrow("REDIRECT:/sign-in");
@@ -108,6 +113,12 @@ describe("runDailyNow", () => {
     expect(row).toMatchObject({ status: "queued", enqueuedAt: null });
     expect(spy).toHaveBeenCalledWith("run now hand-off failed:", "Error");
     spy.mockRestore();
+  });
+  it("a paused site gets the paused notice and no run", async () => {
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    await expect(runDailyNow(siteId)).rejects.toThrow(new RegExp(`^REDIRECT:/sites/${siteId}/loop\\?loop=paused$`));
+    expect(await db.select().from(runs)).toHaveLength(0);
+    expect(trigger).not.toHaveBeenCalled();
   });
   it("non-owner and non-beta create nothing", async () => {
     state.user = { id: "intruder", email: "beta@example.com", emailVerified: true };

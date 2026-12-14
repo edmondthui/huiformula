@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { scoreHue } from "@/components/report/labels";
 import { formatDate } from "@/components/site/readout";
+import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import type { SiteCard as SiteCardData } from "@/lib/dashboard/sites";
 
 function ScoreLine({ card }: { card: SiteCardData }) {
@@ -42,7 +43,7 @@ export function SiteCard({ card }: { card: SiteCardData }) {
       </h2>
       {card.paused ? (
         <p className="mt-1 inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-          Paused: over your plan&apos;s site limit
+          {PAUSED_SITE_LABEL}
         </p>
       ) : null}
       <div className="mt-2">

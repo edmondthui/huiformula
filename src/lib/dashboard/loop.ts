@@ -76,15 +76,17 @@ export async function buildLoopView(db: Db, siteId: string, now: Date): Promise<
 
 /**
  * Creates today's daily run for the site now (same row and unique index as the scheduler), or reports the
- * one that already exists. The caller hands a created run to Trigger.
+ * one that already exists. A paused site (over the plan's site limit) gets no run. The caller hands a
+ * created run to Trigger.
  */
 export async function createRunNow(
   db: Db,
   siteId: string,
   now: Date,
-): Promise<{ kind: "created"; runId: string; localDate: string } | { kind: "exists"; status: RunStatus }> {
-  const [site] = await db.select({ timezone: sites.timezone }).from(sites).where(eq(sites.id, siteId));
+): Promise<{ kind: "created"; runId: string; localDate: string } | { kind: "exists"; status: RunStatus } | { kind: "paused" }> {
+  const [site] = await db.select({ timezone: sites.timezone, pausedAt: sites.pausedAt }).from(sites).where(eq(sites.id, siteId));
   if (!site) throw new Error("site not found");
+  if (site.pausedAt) return { kind: "paused" };
   const { localDate } = localDateAndHour(site.timezone, now);
   const runId = await insertDailyRun(db, siteId, localDate);
   if (runId) return { kind: "created", runId, localDate };

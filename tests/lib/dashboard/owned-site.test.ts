@@ -14,7 +14,7 @@ beforeEach(async () => {
 
 describe("getOwnedSite", () => {
   it("returns the site fields for the owner", async () => {
-    expect(await getOwnedSite(db, siteId, "acct")).toEqual({ id: siteId, domain: "example.com", url: "https://example.com", timezone: "Asia/Hong_Kong", dailyHour: 7, dailyEnabled: true });
+    expect(await getOwnedSite(db, siteId, "acct")).toEqual({ id: siteId, domain: "example.com", url: "https://example.com", timezone: "Asia/Hong_Kong", dailyHour: 7, dailyEnabled: true, pausedAt: null });
   });
   it("returns null for another account", async () => {
     expect(await getOwnedSite(db, siteId, "other")).toBeNull();
