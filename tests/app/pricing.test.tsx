@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/billing/actions", () => ({ startCheckout: async () => {} }));
 
@@ -8,6 +8,9 @@ import PricingPage from "@/app/pricing/page";
 import { VerifyNotice } from "@/components/pricing/verify-notice";
 
 const card = (name: string) => screen.getByRole("heading", { level: 3, name }).closest("article") as HTMLElement;
+
+beforeEach(() => vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_123"));
+afterEach(() => vi.unstubAllEnvs());
 
 describe("pricing page", () => {
   it("Done-for-you shows the from price and features on both intervals, with no checkout form", async () => {
@@ -56,10 +59,30 @@ describe("pricing page", () => {
     expect(container.textContent).toContain("14-day money-back guarantee. Email hello@huiformula.com.");
   });
 
-  it("has no waitlist form", () => {
+  it("has no waitlist form while billing is configured", () => {
     render(<PricingPage searchParams={Promise.resolve({})} />);
     expect(screen.queryByLabelText("Email")).toBeNull();
     expect(screen.queryByText(/waitlist/i)).toBeNull();
+  });
+
+  it("billing not configured: prices stay, Choose buttons become one waitlist form, Book a call stays", async () => {
+    vi.stubEnv("STRIPE_SECRET_KEY", "");
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    expect(within(card("Pro")).getByText(/\$1,290\/yr/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Choose / })).toBeNull();
+    for (const name of ["Starter", "Pro", "Agency"]) expect(card(name).querySelector("form")).toBeNull();
+    expect(screen.getByText("Paid plans open soon. Leave your email and we'll tell you the day they do.")).toBeTruthy();
+    expect(screen.getAllByLabelText("Email")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Notify me" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Book a call" }).getAttribute("href")).toBe("mailto:hello@huiformula.com?subject=Done-for-you");
+    await userEvent.click(screen.getByRole("radio", { name: "Monthly" }));
+    expect(within(card("Pro")).getByText(/\$129\/mo/)).toBeTruthy();
+  });
+
+  it("billing configured: every plan has its Choose button", () => {
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    expect(screen.getAllByRole("button", { name: /^Choose / }).map((b) => b.textContent)).toEqual(["Choose Starter", "Choose Pro", "Choose Agency"]);
+    expect(screen.queryByText(/Paid plans open soon/)).toBeNull();
   });
 
   it("shows the verify notice only for billing=verify", async () => {

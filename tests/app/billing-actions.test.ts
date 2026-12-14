@@ -3,7 +3,7 @@ import type { Db } from "@/lib/db/client";
 import { billingCustomers, sites, subscriptions } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
-const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null }));
+const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null, configured: true }));
 const stripe = vi.hoisted(() => ({
   customers: { create: vi.fn() },
   subscriptions: { list: vi.fn() },
@@ -16,7 +16,11 @@ vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); } }));
-vi.mock("@/lib/billing/stripe", () => ({ getStripe: () => stripe, getPriceIdsByLookupKey: (keys: string[]) => prices(keys) }));
+vi.mock("@/lib/billing/stripe", () => ({
+  getStripe: () => stripe,
+  getPriceIdsByLookupKey: (keys: string[]) => prices(keys),
+  isBillingConfigured: () => state.configured,
+}));
 
 import { openBillingPortal, startCheckout } from "@/app/billing/actions";
 
@@ -27,6 +31,7 @@ beforeEach(async () => {
   db = await createTestDb();
   state.db = db;
   state.user = { id: "acct", email: "me@example.com", emailVerified: true };
+  state.configured = true;
   vi.stubEnv("BETTER_AUTH_URL", "https://huiformula.com/");
   stripe.customers.create.mockReset().mockResolvedValue({ id: "cus_new" });
   stripe.coupons.retrieve.mockReset().mockResolvedValue({ id: "founding-agency", valid: true });
@@ -39,6 +44,13 @@ beforeEach(async () => {
 });
 
 describe("startCheckout", () => {
+  it("billing not configured goes back to /pricing without calling Stripe", async () => {
+    state.configured = false;
+    await expect(startCheckout(form("pro", "month"))).rejects.toThrow(/^REDIRECT:\/pricing$/);
+    expect(stripe.customers.create).not.toHaveBeenCalled();
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
   it("signed out goes to sign-in with next=/pricing", async () => {
     state.user = null;
     await expect(startCheckout(form("pro", "month"))).rejects.toThrow("REDIRECT:/sign-in?next=/pricing");

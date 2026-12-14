@@ -15,7 +15,7 @@ import {
   hasAccessSubscription,
 } from "@/lib/billing/checkout";
 import { lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
-import { getPriceIdsByLookupKey, getStripe } from "@/lib/billing/stripe";
+import { getPriceIdsByLookupKey, getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { db } from "@/lib/db/client";
 
 const PLAN_IDS: readonly string[] = ["starter", "pro", "agency"] satisfies PlanId[];
@@ -30,8 +30,10 @@ async function portalUrl(customer: string): Promise<string> {
  * Pricing-page "Subscribe": re-checks the session and verified email (the form is not trusted),
  * then sends the owner to Stripe Checkout. An account that already has an access-status
  * subscription is sent to the Customer Portal instead, so it never gets a second subscription.
+ * Before Stripe is set up (no secret key) it goes back to /pricing, which shows the waitlist.
  */
 export async function startCheckout(formData: FormData): Promise<void> {
+  if (!isBillingConfigured()) redirect("/pricing");
   const user = await getSessionUser(await headers());
   if (!user) redirect("/sign-in?next=/pricing");
   if (!user.emailVerified) redirect("/pricing?billing=verify");

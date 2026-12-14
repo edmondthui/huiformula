@@ -4,6 +4,7 @@ import { cn } from "cn";
 import { Check } from "lucide-react";
 import { useState } from "react";
 import { startCheckout } from "@/app/billing/actions";
+import { WaitlistForm } from "@/components/waitlist-form";
 import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, type Interval, PLANS, type PlanId } from "@/lib/billing/plans";
 
 const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US")}`;
@@ -19,7 +20,8 @@ function sitesLine(plan: PlanId): string {
   return p.unlimitedSites ? `${p.includedSites} sites included` : `${p.includedSites} ${p.includedSites === 1 ? "site" : "sites"}`;
 }
 
-export function PlanGrid() {
+/** `checkoutOpen` is false until Stripe is configured: prices still show, and one waitlist form replaces the Choose buttons. */
+export function PlanGrid({ checkoutOpen }: { checkoutOpen: boolean }) {
   const [interval, setInterval] = useState<Interval>("year");
   return (
     <div>
@@ -61,13 +63,15 @@ export function PlanGrid() {
                   {interval === "year" ? <p className="font-medium text-accent-300">Founding Agency: 30% off for life (first 50)</p> : null}
                 </div>
               ) : null}
-              <form action={startCheckout} className="mt-6">
-                <input type="hidden" name="plan" value={id} />
-                <input type="hidden" name="interval" value={interval} />
-                <button type="submit" className="w-full rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50 bg-accent-500 px-5 py-2.5 text-sm font-semibold text-ink-950 transition-colors duration-200 hover:bg-accent-400">
-                  Choose {p.name}
-                </button>
-              </form>
+              {checkoutOpen ? (
+                <form action={startCheckout} className="mt-6">
+                  <input type="hidden" name="plan" value={id} />
+                  <input type="hidden" name="interval" value={interval} />
+                  <button type="submit" className="w-full rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50 bg-accent-500 px-5 py-2.5 text-sm font-semibold text-ink-950 transition-colors duration-200 hover:bg-accent-400">
+                    Choose {p.name}
+                  </button>
+                </form>
+              ) : null}
             </article>
           );
         })}
@@ -86,6 +90,12 @@ export function PlanGrid() {
           </a>
         </article>
       </div>
+      {checkoutOpen ? null : (
+        <div className="card-hairline glass mx-auto mt-8 max-w-2xl rounded-3xl p-6 sm:p-8">
+          <p className="mb-4 text-sm text-fog-300">Paid plans open soon. Leave your email and we&apos;ll tell you the day they do.</p>
+          <WaitlistForm />
+        </div>
+      )}
     </div>
   );
 }
