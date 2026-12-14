@@ -1,0 +1,13 @@
+{
+  "core": null,
+  "phpVersion": "8.2",
+  "plugins": ["./hui-connector"],
+  "port": 8931,
+  "testsPort": 8932,
+  "config": {
+    "WP_DEBUG": true,
+    "WP_DEBUG_LOG": true,
+    "WP_DEBUG_DISPLAY": false,
+    "WP_ENVIRONMENT_TYPE": "local"
+  }
+}
