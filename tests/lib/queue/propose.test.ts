@@ -4,6 +4,9 @@ import type { Connector, ReadResult } from "@/lib/connectors/types";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Db } from "@/lib/db/client";
 import { changeItems, connections, dailyReadouts, findings, pageSnapshots, pageState, runs, siteSettings, sites } from "@/lib/db/schema";
+import { manualConnector } from "@/lib/connectors/manual";
+import { manualCopyText } from "@/lib/dashboard/queue";
+import { MANUAL_STEP } from "@/lib/queue/copy";
 import { rejectItem } from "@/lib/queue/items";
 import { NOT_FOUND_YET, proposeChanges, type AiProposer, type ProposeDeps } from "@/lib/queue/propose";
 import type { ChangeTarget, ChangeType } from "@/lib/queue/types";
@@ -222,6 +225,22 @@ describe("Review Focus 2: one pending item per target, rejected proposals stay r
   });
 });
 
+describe("an undo sticks (I2)", () => {
+  it("a change the owner undid is not proposed again, and auto mode can't put it back", async () => {
+    await propose(await auditRun([{ code: "MISSING_CANONICAL", url: `${ORIGIN}/p1/` }]));
+    const [item] = await items();
+    await db.update(changeItems).set({ status: "rolled_back", appliedAt: new Date(), appliedValue: item.proposedValue }).where(eq(changeItems.id, item.id));
+    await db.insert(siteSettings).values({ siteId, autoTypes: ["canonical"] }).onConflictDoUpdate({ target: siteSettings.siteId, set: { autoTypes: ["canonical"] } });
+    const res = await propose(await auditRun([{ code: "MISSING_CANONICAL", url: `${ORIGIN}/p1/` }]));
+    expect(res.created).toEqual([]);
+    expect(res.autoApproved).toEqual([]);
+    expect(enqueue).not.toHaveBeenCalled();
+    const rows = await items();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe("rolled_back");
+  });
+});
+
 describe("auto mode", () => {
   const canonicalRun = () => auditRun([{ code: "MISSING_CANONICAL", url: `${ORIGIN}/p1/` }]);
 
@@ -311,6 +330,44 @@ describe("manual verification", () => {
     const id = await markedDone();
     await propose(await auditRun([]), { connector: fake({ platform: "manual", read: () => ({ ok: false, reason: "Could not load the page.", transient: true }) }) });
     expect((await byId(id)).status).toBe("approved");
+  });
+
+  describe("FAQ, summary and structured data pasted by hand (I4)", () => {
+    const FAQ = "<h3>How fresh are the beans?</h3><p>Roasted to order.</p>";
+    const JSONLD = '{"@context":"https://schema.org","@type":"Organization","name":"Shop <b>"}';
+    const cases: [ChangeType, string][] = [
+      ["faq_section", FAQ],
+      ["summary_block", "<p>We roast coffee to order.</p>"],
+      ["schema_jsonld", JSONLD],
+    ];
+    async function waiting(type: ChangeType, proposedValue: string): Promise<string> {
+      const id = await markedDone(type);
+      await db.update(changeItems).set({ proposedValue }).where(eq(changeItems.id, id));
+      return id;
+    }
+    const pageWith = (body: string) => manualConnector(async () => `<html><head><title>T</title></head><body><h1>Shop</h1>${body}<p>Footer</p></body></html>`);
+
+    it.each(cases)("%s: the text Copy gives, pasted as it is, is found → applied", async (type, value) => {
+      const id = await waiting(type, value);
+      const res = await propose(await auditRun([]), { connector: pageWith(manualCopyText(type, value)) });
+      expect(res.verified).toEqual({ applied: 1, reopened: 0 });
+      expect(await byId(id)).toMatchObject({ status: "applied", error: null });
+    });
+
+    it.each(cases)("%s: pasted without HUI's markers is not found → back to pending with the note", async (type, value) => {
+      const id = await waiting(type, value);
+      const bare = type === "schema_jsonld" ? `<script type="application/ld+json">${value}</script>` : value;
+      const res = await propose(await auditRun([]), { connector: pageWith(bare) });
+      expect(res.verified).toEqual({ applied: 0, reopened: 1 });
+      expect(await byId(id)).toMatchObject({ status: "pending", error: NOT_FOUND_YET });
+    });
+
+    it("the manual step tells the owner to keep the markers", () => {
+      expect(MANUAL_STEP.faq_section).toMatch(/Keep the two hui:faq comment lines/);
+      expect(MANUAL_STEP.summary_block).toMatch(/Keep the two hui:summary comment lines/);
+      expect(MANUAL_STEP.schema_jsonld).toMatch(/Keep data-hui="1"/);
+      expect(manualCopyText("seo_title", "A title")).toBe("A title");
+    });
   });
 
   it("verifies through the live-page reader on a WordPress site", async () => {

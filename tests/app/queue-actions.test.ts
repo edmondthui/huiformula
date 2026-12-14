@@ -31,6 +31,8 @@ let db: Db;
 let siteId: string;
 let otherSiteId: string;
 const row = async (id: string) => (await db.select().from(changeItems).where(eq(changeItems.id, id)))[0];
+const seen = async (id: string) => (await row(id)).updatedAt.getTime();
+const seenList = async (...ids: string[]) => Promise.all(ids.map(async (id) => ({ id, at: await seen(id) })));
 const queue = (q: string, filters = "") => `REDIRECT:/sites/${siteId}/queue?${filters}q=${q}`;
 
 async function make(over: Partial<ProposalDraft> = {}): Promise<string> {
@@ -70,7 +72,7 @@ beforeEach(async () => {
 describe("approve", () => {
   it("approves a WordPress item and enqueues its apply with the item's key, one at a time per site", async () => {
     const id = await make();
-    await expect(approve(siteId, id)).rejects.toThrow(queue("applying"));
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow(queue("applying"));
     const r = await row(id);
     expect(r.status).toBe("approved");
     expect(trigger).toHaveBeenCalledWith(
@@ -82,53 +84,72 @@ describe("approve", () => {
 
   it("keeps the queue's filters in the redirect", async () => {
     const id = await make();
-    await expect(approve(siteId, id, undefined, { type: "seo_title", status: "pending" })).rejects.toThrow(
+    await expect(approve(siteId, id, await seen(id), undefined, { type: "seo_title", status: "pending" })).rejects.toThrow(
       queue("applying", "type=seo_title&status=pending&"),
     );
     // Unknown filter values are dropped.
     const id2 = await make({ target: { url: "https://example.com/b/", objectType: "post", objectId: 2 } });
-    await expect(approve(siteId, id2, undefined, { type: "<x>", status: "nope" })).rejects.toThrow(queue("applying"));
+    await expect(approve(siteId, id2, await seen(id2), undefined, { type: "<x>", status: "nope" })).rejects.toThrow(queue("applying"));
   });
 
   it("approves a manual item without enqueueing anything", async () => {
     const id = await make({ mode: "manual" });
-    await expect(approve(siteId, id)).rejects.toThrow(queue("approved"));
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow(queue("approved"));
     expect(trigger).not.toHaveBeenCalled();
   });
 
   it("an edited value is sanitized; one the sanitizer refuses approves nothing", async () => {
     const id = await make();
-    await expect(approve(siteId, id, "<b>Edited</b> title")).rejects.toThrow(queue("applying"));
+    await expect(approve(siteId, id, await seen(id), "<b>Edited</b> title")).rejects.toThrow(queue("applying"));
     expect((await row(id)).proposedValue).toBe("Edited title");
     const id2 = await make({ target: { url: "https://example.com/b/", objectType: "post", objectId: 2 } });
-    await expect(approve(siteId, id2, "x".repeat(301))).rejects.toThrow(queue("too_long"));
-    await expect(approve(siteId, id2, "<script>x</script>")).rejects.toThrow(queue("invalid"));
-    await expect(approve(siteId, id2, " Old ")).rejects.toThrow(queue("unchanged"));
-    await expect(approve(siteId, id2, 42 as unknown as string)).rejects.toThrow(queue("invalid"));
+    await expect(approve(siteId, id2, await seen(id2), "x".repeat(301))).rejects.toThrow(queue("too_long"));
+    await expect(approve(siteId, id2, await seen(id2), "<script>x</script>")).rejects.toThrow(queue("invalid"));
+    await expect(approve(siteId, id2, await seen(id2), " Old ")).rejects.toThrow(queue("unchanged"));
+    await expect(approve(siteId, id2, await seen(id2), 42 as unknown as string)).rejects.toThrow(queue("invalid"));
     expect((await row(id2)).status).toBe("pending");
   });
 
   it("a second approval changes nothing and enqueues nothing", async () => {
     const id = await make();
-    await expect(approve(siteId, id)).rejects.toThrow(queue("applying"));
-    await expect(approve(siteId, id)).rejects.toThrow(queue("not_allowed"));
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow(queue("applying"));
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow(queue("not_allowed"));
     expect(trigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("a proposal superseded between render and click approves nothing (C1)", async () => {
+    const id = await make();
+    const shown = await seen(id);
+    await new Promise((r) => setTimeout(r, 5));
+    // A later proposal run rewrites the pending value in place.
+    expect(await make({ proposedValue: "A title the owner never saw" })).toBe(id);
+    await expect(approve(siteId, id, shown)).rejects.toThrow(queue("changed"));
+    await expect(approve(siteId, id, shown, "My own edit of it")).rejects.toThrow(queue("changed"));
+    expect(await row(id)).toMatchObject({ status: "pending", proposedValue: "A title the owner never saw", approvedAt: null });
+    expect(trigger).not.toHaveBeenCalled();
+    // A request without (or with a forged) seen value approves nothing either.
+    await expect(approve(siteId, id, undefined as never)).rejects.toThrow(queue("changed"));
+    await expect(approve(siteId, id, "now" as never)).rejects.toThrow(queue("changed"));
+    expect((await row(id)).status).toBe("pending");
+    // Looking again (the new value) and approving works.
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow(queue("applying"));
+    expect(await row(id)).toMatchObject({ status: "approved", proposedValue: "A title the owner never saw" });
   });
 
   it("puts the item back to pending when the hand-off fails", async () => {
     const id = await make();
     trigger.mockRejectedValueOnce(new Error("trigger down"));
-    await expect(approve(siteId, id)).rejects.toThrow(queue("not_started"));
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow(queue("not_started"));
     expect(await row(id)).toMatchObject({ status: "pending", approvedAt: null, approvedBy: null });
   });
 
   it("another account's item → 404, nothing changes", async () => {
     const theirs = await make({ siteId: otherSiteId, target: { url: "https://other.example/a/", objectType: "post", objectId: 1 } });
     // Their site id with my session.
-    await expect(approve(otherSiteId, theirs)).rejects.toThrow("NOT_FOUND");
+    await expect(approve(otherSiteId, theirs, await seen(theirs))).rejects.toThrow("NOT_FOUND");
     // My site id with their item.
-    await expect(approve(siteId, theirs)).rejects.toThrow("NOT_FOUND");
-    await expect(approve(siteId, "not-a-uuid")).rejects.toThrow("NOT_FOUND");
+    await expect(approve(siteId, theirs, await seen(theirs))).rejects.toThrow("NOT_FOUND");
+    await expect(approve(siteId, "not-a-uuid", 1)).rejects.toThrow("NOT_FOUND");
     expect((await row(theirs)).status).toBe("pending");
     expect(trigger).not.toHaveBeenCalled();
   });
@@ -136,9 +157,9 @@ describe("approve", () => {
   it("non-beta owner goes back to the locked tab; signed-out goes to sign-in", async () => {
     const id = await make();
     state.user = { id: "acct", email: "other@example.com" };
-    await expect(approve(siteId, id)).rejects.toThrow(`REDIRECT:/sites/${siteId}/queue`);
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow(`REDIRECT:/sites/${siteId}/queue`);
     state.user = null;
-    await expect(approve(siteId, id)).rejects.toThrow("REDIRECT:/sign-in");
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow("REDIRECT:/sign-in");
     expect((await row(id)).status).toBe("pending");
   });
 });
@@ -148,17 +169,39 @@ describe("reject / bulkApproveType / markItemDone / refresh / undo", () => {
     const id = await make();
     await expect(reject(siteId, id)).rejects.toThrow(queue("rejected"));
     expect((await row(id)).status).toBe("rejected");
-    await expect(approve(siteId, id)).rejects.toThrow(queue("not_allowed"));
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow(queue("not_allowed"));
   });
 
   it("bulk approve enqueues every WordPress item it approved", async () => {
     const a = await make();
     const b = await make({ target: { url: "https://example.com/b/", objectType: "post", objectId: 2 } });
     await make({ type: "meta_description" });
-    await expect(bulkApproveType(siteId, "seo_title")).rejects.toThrow(queue("bulk_approved&n=2"));
+    await expect(bulkApproveType(siteId, "seo_title", await seenList(a, b))).rejects.toThrow(queue("bulk_approved&n=2"));
     expect(trigger).toHaveBeenCalledTimes(2);
     expect(trigger.mock.calls.map((call) => call[1].itemId).sort()).toEqual([a, b].sort());
-    await expect(bulkApproveType(siteId, "bogus" as never)).rejects.toThrow(queue("invalid"));
+    await expect(bulkApproveType(siteId, "bogus" as never, [])).rejects.toThrow(queue("invalid"));
+    await expect(bulkApproveType(siteId, "seo_title", "x" as never)).rejects.toThrow(queue("invalid"));
+    await expect(bulkApproveType(siteId, "seo_title", [{ id: "nope", at: 1 }])).rejects.toThrow(queue("invalid"));
+    await expect(bulkApproveType(siteId, "seo_title", [{ id: a, at: "1" as never }])).rejects.toThrow(queue("invalid"));
+  });
+
+  it("bulk approve takes only the items the page listed, and only while they are what it showed (C1)", async () => {
+    const a = await make();
+    const b = await make({ target: { url: "https://example.com/b/", objectType: "post", objectId: 2 } });
+    const shown = await seenList(a, b);
+    // After the page was rendered: a proposal run rewrites b and adds c.
+    await new Promise((r) => setTimeout(r, 5));
+    await make({ target: { url: "https://example.com/b/", objectType: "post", objectId: 2 }, proposedValue: "A title nobody saw" });
+    const c = await make({ target: { url: "https://example.com/c/", objectType: "post", objectId: 3 } });
+    await expect(bulkApproveType(siteId, "seo_title", shown)).rejects.toThrow(queue("bulk_approved&n=1&changed=1"));
+    expect((await row(a)).status).toBe("approved");
+    expect(await row(b)).toMatchObject({ status: "pending", proposedValue: "A title nobody saw" });
+    expect((await row(c)).status).toBe("pending");
+    expect(trigger.mock.calls.map((call) => call[1].itemId)).toEqual([a]);
+    // Another site's item in the list is never approved.
+    const theirs = await make({ siteId: otherSiteId, target: { url: "https://other.example/a/", objectType: "post", objectId: 1 } });
+    await expect(bulkApproveType(siteId, "seo_title", await seenList(theirs))).rejects.toThrow(queue("bulk_approved&n=0&changed=1"));
+    expect((await row(theirs)).status).toBe("pending");
   });
 
   it("mark as done for a manual item", async () => {

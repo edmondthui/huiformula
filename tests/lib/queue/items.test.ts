@@ -12,6 +12,9 @@ import {
   rejectItem,
   requestUndo,
   sanitizeEditedValue,
+  approvePendingOfType,
+  loadSettledTargets,
+  settledTargets,
   upsertProposal,
   type ProposalDraft,
 } from "@/lib/queue/items";
@@ -111,6 +114,106 @@ describe("upsertProposal", () => {
     const id = await insert(upsertProposal(db, draft()));
     expect(await approveItem(db, id, "acct")).toBe(true);
     expect(await upsertProposal(db, draft({ proposedValue: "Other" }))).toEqual({ skipped: "in_flight" });
+  });
+});
+
+describe("an undo sticks (I2)", () => {
+  async function undone(): Promise<string> {
+    const id = await insert(upsertProposal(db, draft()));
+    await db.update(changeItems).set({ status: "rolled_back", appliedAt: new Date(), appliedValue: "New title", preChangeValue: "Old title" }).where(eq(changeItems.id, id));
+    return id;
+  }
+
+  it("the value the owner undid is not proposed again; a different value is", async () => {
+    await undone();
+    expect(await upsertProposal(db, draft({ proposedValue: " New  title " }))).toEqual({ skipped: "undone_before" });
+    expect(await all()).toHaveLength(1);
+    expect(await upsertProposal(db, draft({ proposedValue: "A different title" }))).toHaveProperty("id");
+  });
+
+  it("only for the same target and type", async () => {
+    await undone();
+    expect(await upsertProposal(db, draft({ target: page(2) }))).toHaveProperty("id");
+    expect(await upsertProposal(db, draft({ siteId: otherSiteId }))).toHaveProperty("id");
+  });
+});
+
+describe("approval is bound to what the owner saw (C1)", () => {
+  const seenOf = async (id: string) => (await item(id)).updatedAt.getTime();
+
+  it("approves while the item is what the page showed", async () => {
+    const id = await insert(upsertProposal(db, draft()));
+    expect(await approveItem(db, id, "acct", undefined, await seenOf(id))).toBe(true);
+    expect((await item(id)).status).toBe("approved");
+  });
+
+  it("a proposal superseded after the page was rendered approves nothing", async () => {
+    const id = await insert(upsertProposal(db, draft()));
+    const shown = await seenOf(id);
+    await new Promise((r) => setTimeout(r, 5));
+    await insert(upsertProposal(db, draft({ proposedValue: "Rewritten overnight" })));
+    expect(await approveItem(db, id, "acct", undefined, shown)).toBe(false);
+    expect(await approveItem(db, id, "acct", "My edit", shown)).toBe(false);
+    expect(await item(id)).toMatchObject({ status: "pending", proposedValue: "Rewritten overnight", approvedBy: null });
+  });
+
+  it("a stamp stored with microseconds (database default) still matches its millisecond", async () => {
+    const [row] = await db
+      .insert(changeItems)
+      .values({ siteId, type: "seo_title", target: page(7), targetKey: "post:7", currentValue: "Old", proposedValue: "New", reason: "r", mode: "wordpress" })
+      .returning();
+    expect(await approveItem(db, row.id, "acct", undefined, row.updatedAt.getTime())).toBe(true);
+  });
+
+  it("bulk: only the listed items, each only while unchanged", async () => {
+    const a = await insert(upsertProposal(db, draft()));
+    const b = await insert(upsertProposal(db, draft({ target: page(2) })));
+    const shown = [{ id: a, at: await seenOf(a) }, { id: b, at: await seenOf(b) }, { id: a, at: await seenOf(a) }];
+    await new Promise((r) => setTimeout(r, 5));
+    await insert(upsertProposal(db, draft({ target: page(2), proposedValue: "Rewritten" })));
+    const c = await insert(upsertProposal(db, draft({ target: page(3) })));
+    const other = await insert(upsertProposal(db, draft({ siteId: otherSiteId })));
+    const approved = await approvePendingOfType(db, siteId, "seo_title", "acct", [...shown, { id: other, at: await seenOf(other) }]);
+    expect(approved.map((x) => x.id)).toEqual([a]);
+    expect((await item(b)).status).toBe("pending");
+    expect((await item(c)).status).toBe("pending");
+    expect((await item(other)).status).toBe("pending");
+    // The types approved one at a time stay out of bulk, list or no list.
+    const robots = await insert(upsertProposal(db, draft({ type: "robots_txt", target: { url: "https://shop.example/", objectType: "site", objectId: null }, currentValue: null, proposedValue: "User-agent: *\nAllow: /" })));
+    expect(await approvePendingOfType(db, siteId, "robots_txt", "acct", [{ id: robots, at: await seenOf(robots) }])).toEqual([]);
+  });
+});
+
+describe("settled targets (I1)", () => {
+  it("every status but failed and stale settles a target+type", async () => {
+    const statuses = ["pending", "approved", "applied", "rejected", "rolled_back", "failed", "stale"] as const;
+    for (const [i, status] of statuses.entries()) {
+      const id = await insert(upsertProposal(db, draft({ target: page(i + 1) })));
+      await db.update(changeItems).set({ status }).where(eq(changeItems.id, id));
+    }
+    const settled = await loadSettledTargets(db, siteId);
+    expect(statuses.map((_, i) => settled.target("seo_title", page(i + 1)))).toEqual([true, true, true, true, true, false, false]);
+    expect(settled.url("seo_title", "https://shop.example/p1")).toBe(true);
+    expect(settled.url("meta_description", "https://shop.example/p1/")).toBe(false);
+    expect((await loadSettledTargets(db, otherSiteId)).any("seo_title")).toBe(false);
+  });
+
+  it("images by src, links by destination, redirects by old path, sections by page", () => {
+    const settled = settledTargets([
+      { type: "image_alt", targetKey: "post:1|img:https://shop.example/a.jpg", target: { ...page(1), imageSrc: "https://shop.example/a.jpg" } },
+      { type: "internal_link", targetKey: "post:1|anchor:beans>https://shop.example/p9/", target: { ...page(1), anchorText: "beans", linkTo: "https://shop.example/p9/" } },
+      { type: "redirect", targetKey: "site:redirect|from:/old", target: { url: "https://shop.example/", objectType: "site", objectId: null, fromPath: "/old" } },
+      { type: "content_edit", targetKey: "post:1|sec:About", target: { ...page(1), sectionHeading: "About" } },
+    ]);
+    expect(settled.url("image_alt", page(1).url, "https://shop.example/a.jpg")).toBe(true);
+    expect(settled.url("image_alt", page(1).url, "https://shop.example/b.jpg")).toBe(false);
+    expect(settled.url("internal_link", "https://shop.example/p9/", "https://shop.example/p9/")).toBe(true);
+    expect(settled.url("internal_link", "https://shop.example/p8/", "https://shop.example/p8/")).toBe(false);
+    expect(settled.url("redirect", "https://shop.example/old/", "/old/")).toBe(true);
+    expect(settled.url("content_edit", page(1).url)).toBe(true);
+    expect(settled.page("content_edit", { ...page(1), sectionHeading: "Another" })).toBe(true);
+    expect(settled.target("content_edit", { ...page(1), sectionHeading: "Another" })).toBe(false);
+    expect(settled.page("content_edit", page(2))).toBe(false);
   });
 });
 

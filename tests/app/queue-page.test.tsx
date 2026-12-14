@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { cloneElement, isValidElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OwnedSite } from "@/lib/dashboard/owned-site";
@@ -51,7 +51,7 @@ function item(id: string, over: Partial<QueueItemView> = {}): QueueItemView {
   return {
     id, type: "seo_title", typeLabel: "SEO title", status: "pending", statusLabel: "Waiting for you", mode: "wordpress", auto: false,
     pageUrl: `https://example.com/${id}/`, reason: `Reason ${id}`, current: { kind: "text", text: "Old" }, proposed: { kind: "text", text: "New" },
-    diff: null, slugChange: null, note: null, rawProposed: "New", editable: true, editLimit: 300, editHint: null, manualStep: null,
+    diff: null, slugChange: null, note: null, rawProposed: "New", copyText: "New", seen: 1765670400000, editable: true, editLimit: 300, editHint: null, manualStep: null,
     doneNote: "", markedDone: false, selfReported: false, canUndo: false, error: null, createdAt: "2026-12-14T00:00:00.000Z",
     ...over,
   };
@@ -122,8 +122,8 @@ describe("Review queue page", () => {
       statusCounts: { pending: 3, approved: 0, rejected: 0, applied: 0, failed: 0, stale: 0, rolled_back: 0 },
       typeCounts: [{ type: "seo_title", label: "SEO title", count: 2 }, { type: "robots_txt", label: "robots.txt", count: 1 }],
       pendingByType: [
-        { type: "seo_title", label: "SEO title", count: 2, bulk: true },
-        { type: "robots_txt", label: "robots.txt", count: 2, bulk: false },
+        { type: "seo_title", label: "SEO title", count: 2, bulk: true, seen: [{ id: "a", at: 1 }, { id: "b", at: 2 }] },
+        { type: "robots_txt", label: "robots.txt", count: 2, bulk: false, seen: [] },
       ],
     });
     await page();
@@ -152,6 +152,7 @@ describe("Review queue page", () => {
     ["invalid", /couldn't use your version/, true],
     ["unchanged", /same as what is on your site now/, true],
     ["not_allowed", /can't be made any more/, true],
+    ["changed", /^This fix changed since you opened the page\. Check it and approve again\.$/, true],
     ["live", /already live on your site/, false],
     ["applying", /HUI is applying it/, false],
     ["approved", /then mark it as done/, false],
@@ -173,6 +174,10 @@ describe("Review queue page", () => {
   it("bulk and not_started messages use the count", async () => {
     await page({ q: "bulk_approved", n: "4" });
     expect(screen.getByText("Approved 4 changes.")).toBeTruthy();
+    cleanup();
+    await page({ q: "bulk_approved", n: "3", changed: "2" });
+    expect(screen.getByRole("alert").textContent).toBe("Approved 3 changes. 2 fixes changed since you opened the page, so they are still waiting. Check them and approve again.");
+    cleanup();
     await page({ q: "not_started", n: "2" });
     expect(screen.getByRole("alert").textContent).toMatch(/Approved 2\. HUI couldn't start applying the rest/);
   });

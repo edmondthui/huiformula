@@ -8,6 +8,10 @@
  *   plus other in-flight paid runs' unspent budgets). HUI's own key is never used.
  * - Every call goes through `runAiStep` against the run's token budget; the first call the
  *   budget can't cover stops the run (`budget_hit`) and keeps the drafts made so far.
+ * - It never writes again for a target+type that already has an item the owner is deciding on,
+ *   decided, or that HUI changed (`SETTLED_STATUSES`: everything but `failed` and `stale`): a
+ *   rejected title isn't reworded and sent back, an applied section isn't rewritten again. When
+ *   nothing else is left, it makes no AI call at all (`nothing_to_do`).
  * - AI output is untrusted: every value passes its Task 4 sanitizer and its length limits; a
  *   value the sanitizer would change is dropped, never stored cleaned-up. One bad value drops
  *   only itself.
@@ -30,7 +34,7 @@ import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, auditReports, gscWindows, runs } from "@/lib/db/schema";
 import * as P from "./ai-prompts";
-import { checkEditedValue } from "./items";
+import { checkEditedValue, loadSettledTargets, NOTHING_SETTLED, type SettledTargets } from "./items";
 import type { AiDraft, AiOutcome, AiProposer, ProposalContext } from "./propose";
 import { siteTarget, type ChangeTarget, type ChangeType } from "./types";
 
@@ -257,7 +261,12 @@ interface Plan {
   tagline: PageSnapshot | null;
 }
 
-type PlanContext = Pick<ProposalContext, "findings" | "snapshots"> & { siteUrl?: string; connector?: Pick<ProposalContext["connector"], "platform" | "supports" | "categories"> };
+type PlanContext = Pick<ProposalContext, "findings" | "snapshots"> & {
+  siteUrl?: string;
+  connector?: Pick<ProposalContext["connector"], "platform" | "supports" | "categories">;
+  /** Target+type pairs that already have an item (`loadSettledTargets`); left out of the plan and the estimate. */
+  settled?: SettledTargets;
+};
 
 const TITLE_REASON: Record<string, (e: Record<string, unknown>) => string> = {
   MISSING_TITLE: () => "This page has no title.",
@@ -280,6 +289,7 @@ function findHome(siteUrl: string | undefined, pages: PageSnapshot[]): PageSnaps
 const canDo = (ctx: PlanContext, type: ChangeType) => !ctx.connector || (ctx.connector.platform === "wordpress" && ctx.connector.supports(type));
 
 function plan(ctx: PlanContext): Plan {
+  const settled = ctx.settled ?? NOTHING_SETTLED;
   const byUrl = new Map(ctx.snapshots.map((p) => [trimSlash(p.url), p]));
   const ok = ctx.snapshots.filter(live);
   const home = findHome(ctx.siteUrl, ok);
@@ -295,6 +305,17 @@ function plan(ctx: PlanContext): Plan {
     for (const url of urls) {
       const p = page(url);
       if (!p || !live(p)) continue;
+      if (kind === "title" && settled.url("seo_title", p.url)) continue;
+      if (kind === "desc" && settled.url("meta_description", p.url)) continue;
+      let usable: string[] = [];
+      if (kind === "alt") {
+        const srcs = Array.isArray(f.evidence.srcs) ? f.evidence.srcs.filter((s): s is string => typeof s === "string") : p.images.filter((i) => i.alt === null).map((i) => i.src);
+        // data: URIs and very long addresses are never sent (the model must echo the src exactly).
+        const sendable = srcs.filter((s) => !/^\s*data:/i.test(s) && estimateTokens(s) <= P.SRC_MAX_TOKENS);
+        usable = sendable.filter((s) => !settled.url("image_alt", p.url, s));
+        // Every image already has an item: nothing to ask for this page.
+        if (sendable.length > 0 && usable.length === 0) continue;
+      }
       const key = trimSlash(p.url);
       let fix = fixes.get(key);
       if (!fix) {
@@ -304,12 +325,7 @@ function plan(ctx: PlanContext): Plan {
       }
       if (kind === "title") fix.title ??= { code: f.code, reason: TITLE_REASON[f.code](f.evidence) };
       else if (kind === "desc") fix.desc ??= { code: f.code, reason: DESC_REASON[f.code](f.evidence) };
-      else {
-        const srcs = Array.isArray(f.evidence.srcs) ? f.evidence.srcs.filter((s): s is string => typeof s === "string") : p.images.filter((i) => i.alt === null).map((i) => i.src);
-        // data: URIs and very long addresses are never sent (the model must echo the src exactly).
-        const usable = srcs.filter((s) => !/^\s*data:/i.test(s) && estimateTokens(s) <= P.SRC_MAX_TOKENS);
-        fix.alts = [...new Set([...fix.alts, ...usable])].slice(0, PROPOSAL_CAPS.imagesPerPage);
-      }
+      else fix.alts = [...new Set([...fix.alts, ...usable])].slice(0, PROPOSAL_CAPS.imagesPerPage);
     }
   }
 
@@ -318,7 +334,8 @@ function plan(ctx: PlanContext): Plan {
       ctx.findings
         .filter((f) => f.code === "THIN_CONTENT")
         .map((f) => page(f.url))
-        .filter((p): p is PageSnapshot => !!p && live(p) && p.h2.length + p.h3.length > 0),
+        // One rewrite per page: a page with a section item (whatever section) isn't rewritten again.
+        .filter((p): p is PageSnapshot => !!p && live(p) && p.h2.length + p.h3.length > 0 && !settled.url("content_edit", p.url)),
     ),
   ].slice(0, PROPOSAL_CAPS.sectionPagesExamined);
 
@@ -328,7 +345,7 @@ function plan(ctx: PlanContext): Plan {
     for (const l of new Set(p.internalLinks.map(trimSlash))) if (l !== trimSlash(p.url)) inbound.set(l, (inbound.get(l) ?? 0) + 1);
   }
   const onSite = (p: PageSnapshot) => !ctx.siteUrl || sameOrigin(p.url, ctx.siteUrl);
-  const targets = ok.filter((p) => p !== home && onSite(p) && !canonicalElsewhere(p) && (inbound.get(trimSlash(p.url)) ?? 0) <= 1).slice(0, PROPOSAL_CAPS.linkTargets);
+  const targets = ok.filter((p) => p !== home && onSite(p) && !canonicalElsewhere(p) && (inbound.get(trimSlash(p.url)) ?? 0) <= 1 && !settled.url("internal_link", p.url, p.url)).slice(0, PROPOSAL_CAPS.linkTargets);
   const sources = ok
     .filter(onSite)
     .map((p, i) => ({ p, i }))
@@ -340,7 +357,7 @@ function plan(ctx: PlanContext): Plan {
   // Schema: pages with unreadable JSON-LD, then (no structured data anywhere) the main pages.
   const schemaPages: { page: PageSnapshot; code: string }[] = [];
   const addSchema = (p: PageSnapshot | undefined, code: string) => {
-    if (p && live(p) && !schemaPages.some((s) => s.page === p) && schemaPages.length < PROPOSAL_CAPS.schemaPages) schemaPages.push({ page: p, code });
+    if (p && live(p) && !settled.url("schema_jsonld", p.url) && !schemaPages.some((s) => s.page === p) && schemaPages.length < PROPOSAL_CAPS.schemaPages) schemaPages.push({ page: p, code });
   };
   for (const f of ctx.findings) if (f.code === "INVALID_JSON_LD") addSchema(page(f.url), f.code);
   if (ctx.findings.some((f) => f.code === "NO_STRUCTURED_DATA")) {
@@ -362,6 +379,7 @@ function plan(ctx: PlanContext): Plan {
     if (ctx.siteUrl && !sameOrigin(p.url, ctx.siteUrl)) continue;
     const path = pathOf(p.url);
     if (!path || path === "/" || new URL(p.url).search !== "") continue;
+    if (settled.url("redirect", p.url, path)) continue;
     broken.push(p);
   }
   const candidates = ok.filter((p) => onSite(p) && p.url.length <= 200 && !canonicalElsewhere(p) && new URL(p.url).search === "").slice(0, PROPOSAL_CAPS.redirectCandidates);
@@ -369,15 +387,15 @@ function plan(ctx: PlanContext): Plan {
 
   const slugs = canDo(ctx, "slug_change")
     ? ok
-        .filter((p) => p !== home)
+        .filter((p) => p !== home && !settled.url("slug_change", p.url))
         .flatMap((p) => {
           const slug = slugOf(p.url);
           return slug && (slug.length > SLUG_MAX || /^\d+$/.test(slug)) ? [{ page: p, slug }] : [];
         })
     : [];
 
-  const terms = canDo(ctx, "post_terms") && (!ctx.connector || ctx.connector.categories) ? ok.filter((p) => p !== home).slice(0, PROPOSAL_CAPS.termLookups) : [];
-  const tagline = canDo(ctx, "site_tagline") ? (home ?? ok[0] ?? null) : null;
+  const terms = canDo(ctx, "post_terms") && (!ctx.connector || ctx.connector.categories) ? ok.filter((p) => p !== home && !settled.url("post_terms", p.url)).slice(0, PROPOSAL_CAPS.termLookups) : [];
+  const tagline = canDo(ctx, "site_tagline") && !settled.any("site_tagline") ? (home ?? ok[0] ?? null) : null;
 
   return { pageFixes: [...fixes.values()], sections, links, schema: schemaPages, redirects, slugs, terms, tagline };
 }
@@ -387,10 +405,14 @@ function plan(ctx: PlanContext): Plan {
 /** Upper bound on one call's step estimate (`estimateCallTokens` of the clipped prompt), split into prompt and output. */
 const callTokens = (s: P.Source) => ({ input: estimateTokens(P.SYSTEMS[s]) + P.PROMPT_MAX[s], output: P.OUTPUT_TOKENS[s] });
 
+/** Both the FAQ and the summary of this page already have an item: no call for it. */
+const faqSettled = (settled: SettledTargets, url: string) => settled.url("faq_section", url) && settled.url("summary_block", url);
+
 /** `estimateProposalTokens`, split into prompt (input) and output tokens, for pricing. */
 export function estimateProposalTokenSplit(ctx: PlanContext, opts: { faqPages?: number } = {}): { input: number; output: number } {
   const p = plan(ctx);
-  const faq = Math.min(PROPOSAL_CAPS.faqPages, opts.faqPages ?? ctx.snapshots.filter(live).length);
+  const settled = ctx.settled ?? NOTHING_SETTLED;
+  const faq = Math.min(PROPOSAL_CAPS.faqPages, opts.faqPages ?? ctx.snapshots.filter((s) => live(s) && !faqSettled(settled, s.url)).length);
   const calls: [P.Source, number][] = [
     ["pageFix", p.pageFixes.length],
     ["section", Math.min(PROPOSAL_CAPS.sectionPages, p.sections.length)],
@@ -414,7 +436,8 @@ export function estimateProposalTokenSplit(ctx: PlanContext, opts: { faqPages?: 
 /**
  * Expected token use of a proposal run (one attempt per call), from the findings and snapshots
  * alone: no reads, no I/O. `faqPages` is how many pages have qualifying Search Console queries;
- * unknown, it assumes the most. Without a connector, every WordPress-only source counts.
+ * unknown, it assumes the most. Without a connector, every WordPress-only source counts. With
+ * `ctx.settled`, targets that already have an item are left out, as the proposer leaves them out.
  */
 export function estimateProposalTokens(ctx: PlanContext, opts: { faqPages?: number } = {}): number {
   const { input, output } = estimateProposalTokenSplit(ctx, opts);
@@ -477,13 +500,16 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
       const [cred] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, opts.accountId));
       if (!cred) return none("no_key");
 
-      const faq = await faqTargets(db, ctx);
-      const estimate = estimateProposalTokens(ctx, { faqPages: faq.length });
+      // What already has an item (deterministic drafts of this run included) is not written again.
+      const settled = await loadSettledTargets(db, ctx.siteId);
+      const planCtx = { ...ctx, settled };
+      const faq = (await faqTargets(db, ctx)).filter((f) => !faqSettled(settled, f.page.url));
+      const estimate = estimateProposalTokens(planCtx, { faqPages: faq.length });
       if (estimate === 0) return none("nothing_to_do");
       // Other queued/running paid runs' unspent budgets count too (not this run's own: the estimate stands for it).
       if (cred.cap !== null && (await monthlyTokensCommitted(db, opts.accountId, now(), { excludeRunId: opts.runId })) + estimate > cred.cap) return none("over_cap");
 
-      const p = plan(ctx);
+      const p = plan(planCtx);
       const pc: P.PromptContext = { businessType: await lastBusinessType(db, ctx.siteId) };
       const { connector } = ctx;
       const drafts: AiDraft[] = [];
@@ -551,20 +577,25 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
         for (const fix of p.pageFixes) {
           await item(async () => {
             const target = await resolve(fix.page.url);
+            // Checked again on the resolved target (the plan matched by address only).
+            const title = fix.title && !settled.target("seo_title", target) ? fix.title : undefined;
+            const desc = fix.desc && !settled.target("meta_description", target) ? fix.desc : undefined;
+            const alts = fix.alts.filter((src) => !settled.target("image_alt", { ...target, imageSrc: src }));
             let excerpt = false;
-            if (target.objectType === "post" && wp("excerpt", target)) {
+            if (target.objectType === "post" && wp("excerpt", target) && !settled.target("excerpt", target) && !settled.url("excerpt", fix.page.url)) {
               const current = await read("excerpt", target);
               excerpt = current === null || (typeof current === "string" && current.trim() === "");
             }
-            const out = await ask("pageFix", P.pageFixPrompt(pc, fix.page, { seoTitle: fix.title, metaDescription: fix.desc, alts: fix.alts, excerpt }), P.PageFixSchema);
+            if (!title && !desc && alts.length === 0 && !excerpt) return;
+            const out = await ask("pageFix", P.pageFixPrompt(pc, fix.page, { seoTitle: title, metaDescription: desc, alts, excerpt }), P.PageFixSchema);
             if (!out) return;
-            const title = fix.title && plainValue("seo_title", out.seoTitle, 30, 60);
-            if (fix.title && title) add("seo_title", target, title, fix.title.reason, fix.title.code);
-            const description = fix.desc && plainValue("meta_description", out.metaDescription, 70, 160);
-            if (fix.desc && description) add("meta_description", target, description, fix.desc.reason, fix.desc.code);
+            const newTitle = title && plainValue("seo_title", out.seoTitle, 30, 60);
+            if (title && newTitle) add("seo_title", target, newTitle, title.reason, title.code);
+            const description = desc && plainValue("meta_description", out.metaDescription, 70, 160);
+            if (desc && description) add("meta_description", target, description, desc.reason, desc.code);
             const done = new Set<string>();
             for (const a of out.alts ?? []) {
-              if (!fix.alts.includes(a.src) || done.has(a.src)) continue;
+              if (!alts.includes(a.src) || done.has(a.src)) continue;
               const alt = plainValue("image_alt", a.alt, 1, 125);
               if (!alt) continue;
               done.add(a.src);
@@ -580,6 +611,7 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
         for (const { page, code } of p.schema) {
           await item(async () => {
             const target = await resolve(page.url);
+            if (settled.target("schema_jsonld", target)) return;
             const current = await read("schema_jsonld", target);
             if (current === undefined) return;
             let hui = new Set<string>();
@@ -645,12 +677,14 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
             if (!phrase || phrase.split(" ").length > 8 || occurrences(src.textSample, phrase) !== 1) return;
             const key = `${trimSlash(src.url)}|${phrase.toLowerCase()}`;
             if (seen.has(key)) return;
+            const linkTarget = { ...(await resolve(src.url)), anchorText: phrase, linkTo: tgt.url };
+            if (settled.target("internal_link", linkTarget)) return;
             seen.add(key);
             count++;
             const n = inbound.get(trimSlash(tgt.url)) ?? 0;
             add(
               "internal_link",
-              { ...(await resolve(src.url)), anchorText: phrase, linkTo: tgt.url },
+              linkTarget,
               linkedForm(phrase, tgt.url),
               `${n === 0 ? "No other page links" : "Only one other page links"} to ${pathOf(tgt.url) ?? tgt.url}.`,
             );
@@ -664,6 +698,7 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
           if (done >= PROPOSAL_CAPS.sectionPages) break;
           await item(async () => {
             const target = await resolve(page.url);
+            if (settled.page("content_edit", target)) return;
             let chosen: { heading: string; current: string } | null = null;
             for (const heading of [...page.h2, ...page.h3].slice(0, PROPOSAL_CAPS.sectionReads)) {
               const current = await read("content_edit", { ...target, sectionHeading: heading });
@@ -697,10 +732,13 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
         for (const { page, queries } of faq) {
           await item(async () => {
             const target = await resolve(page.url);
+            const faqOpen = !settled.target("faq_section", target) && !settled.url("faq_section", page.url);
+            const summaryOpen = !settled.target("summary_block", target) && !settled.url("summary_block", page.url);
+            if (!faqOpen && !summaryOpen) return;
             const [faqNow, summaryNow] = [await read("faq_section", target), await read("summary_block", target)];
-            // Only where HUI's block isn't there yet (and the page could be read).
-            const wantFaq = faqNow === null;
-            const wantSummary = summaryNow === null;
+            // Only where HUI's block isn't there yet (and the page could be read), and no item exists for it.
+            const wantFaq = faqOpen && faqNow === null;
+            const wantSummary = summaryOpen && summaryNow === null;
             if (!wantFaq && !wantSummary) return;
             const out = await ask("faq", P.faqPrompt(pc, page, queries), P.FaqSchema, true);
             if (!out) return;
@@ -727,6 +765,7 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
           await item(async () => {
             const target = await resolve(page.url);
             if ((target.objectType !== "post" && target.objectType !== "page") || !wp("slug_change", target)) return;
+            if (settled.target("slug_change", target)) return;
             n++;
             const out = await ask("slug", P.slugPrompt(pc, page, slug), P.SlugSchema);
             if (!out) return;
@@ -749,7 +788,7 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
           if (posts.length >= PROPOSAL_CAPS.termPosts) break;
           await item(async () => {
             const target = await resolve(page.url);
-            if (target.objectType !== "post" || !wp("post_terms", target)) return;
+            if (target.objectType !== "post" || !wp("post_terms", target) || settled.target("post_terms", target)) return;
             const current = await read("post_terms", target);
             if (typeof current !== "string") return;
             let parsed: { categories?: unknown; tags?: unknown };

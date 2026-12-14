@@ -16,21 +16,33 @@ export const EMPTY_COPY = "Nothing to review. HUI proposes fixes after each dail
 export const NO_KEY_COPY = "Fixes that need no AI still appear.";
 
 /** One plain message per `?q=` result code from the queue actions. */
-function flash(q: string | undefined, n: string | undefined): { text: string; error?: boolean } | null {
+/** Shown when an approval was refused because the item is not what the page showed any more. */
+export const CHANGED_COPY = "This fix changed since you opened the page. Check it and approve again.";
+
+function flash(q: string | undefined, n: string | undefined, changedRaw?: string): { text: string; error?: boolean } | null {
   const count = n !== undefined && /^\d+$/.test(n) ? Number(n) : null;
+  const changed = changedRaw !== undefined && /^\d+$/.test(changedRaw) ? Number(changedRaw) : 0;
+  const left =
+    changed === 0
+      ? ""
+      : changed === 1
+        ? " 1 fix changed since you opened the page, so it is still waiting. Check it and approve again."
+        : ` ${changed} fixes changed since you opened the page, so they are still waiting. Check them and approve again.`;
   switch (q) {
     case "applying":
       return { text: "Approved. HUI is applying it to your site." };
     case "approved":
       return { text: "Approved. Make the change on your site, then mark it as done." };
     case "bulk_approved":
-      return { text: count === 1 ? "Approved 1 change." : `Approved ${count ?? 0} changes.` };
+      return { text: `${count === 1 ? "Approved 1 change." : `Approved ${count ?? 0} changes.`}${left}`, ...(changed > 0 ? { error: true } : {}) };
+    case "changed":
+      return { text: CHANGED_COPY, error: true };
     case "not_started":
       return {
         text:
           count === null
             ? "HUI couldn't start applying this, so it is back in the queue. Try again."
-            : `Approved ${count}. HUI couldn't start applying the rest, so they are back in the queue. Try again.`,
+            : `Approved ${count}. HUI couldn't start applying the rest, so they are back in the queue. Try again.${left}`,
         error: true,
       };
     case "rejected":
@@ -124,7 +136,7 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
   const [view, credential] = await Promise.all([buildQueueView(db, siteId, filters), getCredentialSummary(db, user.id)]);
   // The no-key notice and the estimate both come from this one credential summary.
   const propose = await buildProposeState(db, siteId, credential, site.url, new Date());
-  const message = flash(typeof query.q === "string" ? query.q : undefined, typeof query.n === "string" ? query.n : undefined);
+  const message = flash(typeof query.q === "string" ? query.q : undefined, typeof query.n === "string" ? query.n : undefined, typeof query.changed === "string" ? query.changed : undefined);
   const itemFilters = view.filters;
   const bulk = view.pendingByType.filter((p) => p.bulk && p.count > 1);
   const filtered = Boolean(view.filters.type || view.filters.status);
@@ -155,7 +167,7 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
       {bulk.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {bulk.map((b) => (
-            <form key={b.type} action={bulkApproveType.bind(null, siteId, b.type, itemFilters)}>
+            <form key={b.type} action={bulkApproveType.bind(null, siteId, b.type, b.seen, itemFilters)}>
               <Button type="submit" size="sm" variant="outline">
                 {`Approve all ${b.count} ${b.label}`}
               </Button>

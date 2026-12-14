@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { changeItems, findings, pageSnapshots, runs, sites } from "@/lib/db/schema";
@@ -7,6 +8,7 @@ import {
   INDEX_NOTE,
   latestSourceRun,
   lineDiff,
+  manualCopyText,
   PAGE_SIZE,
   parseQueueFilters,
   pendingCounts,
@@ -124,11 +126,25 @@ describe("buildQueueView", () => {
     expect(new Set([...first.items, ...second.items].map((i) => i.id)).size).toBe(PAGE_SIZE + 3);
   });
 
+  it("items carry their seen stamp; Approve all names every pending item of the type, beyond this page (C1)", async () => {
+    const rows: Awaited<ReturnType<typeof item>>[] = [];
+    for (let i = 0; i < PAGE_SIZE + 2; i++) rows.push(await item());
+    const applied = await item({ status: "applied" });
+    await item({ siteId: otherId });
+    const view = await buildQueueView(db, siteId, {});
+    expect(view.items[0].seen).toBe((view.items[0].id === applied.id ? applied : rows.find((r) => r.id === view.items[0].id)!).updatedAt.getTime());
+    const [titles] = view.pendingByType;
+    expect(titles).toMatchObject({ type: "seo_title", count: PAGE_SIZE + 2, bulk: true });
+    expect(titles.seen.map((s) => s.id).sort()).toEqual(rows.map((r) => r.id).sort());
+    expect(titles.seen.every((s) => s.at === rows.find((r) => r.id === s.id)!.updatedAt.getTime())).toBe(true);
+  });
+
   it("NEVER_AUTO types are not bulk-approvable", async () => {
     await item({ type: "robots_txt", target: { url: "https://example.com/", objectType: "site", objectId: null } });
     await item({ type: "noindex" });
     const view = await buildQueueView(db, siteId, {});
     expect(view.pendingByType.every((p) => p.bulk === false)).toBe(true);
+    expect(view.pendingByType.every((p) => p.seen.length === 0)).toBe(true);
   });
 });
 
@@ -230,6 +246,21 @@ describe("item view", () => {
     expect((await view({ status: "applied", mode: "manual", appliedAt: NOW })).canUndo).toBe(false);
   });
 
+  it("Copy text of a manual FAQ, summary or structured data carries HUI's markers (I4)", async () => {
+    const faq = await view({ type: "faq_section", mode: "manual", proposedValue: "<h3>Q</h3><p>A</p>" });
+    expect(faq.copyText).toBe("<!-- hui:faq -->\n<h3>Q</h3><p>A</p>\n<!-- /hui:faq -->");
+    expect(faq.rawProposed).toBe("<h3>Q</h3><p>A</p>");
+    expect(faq.manualStep).toMatch(/Keep the two hui:faq comment lines/);
+    expect((await view({ type: "summary_block", mode: "manual", proposedValue: "<p>S</p>" })).copyText).toBe("<!-- hui:summary -->\n<p>S</p>\n<!-- /hui:summary -->");
+    const ld = await view({ type: "schema_jsonld", mode: "manual", proposedValue: '{"@type":"Thing","name":"</script><b>"}' });
+    expect(ld.copyText.startsWith('<script type="application/ld+json" data-hui="1">\n{')).toBe(true);
+    expect(ld.copyText.endsWith("\n</script>")).toBe(true);
+    expect(ld.copyText.match(/<\/script>/g)).toHaveLength(1);
+    expect(manualCopyText("meta_description", "Plain")).toBe("Plain");
+    // WordPress items are applied by HUI: nothing to wrap.
+    expect((await view({ type: "faq_section", proposedValue: "<p>x</p>" })).copyText).toBe("<p>x</p>");
+  });
+
   it("categories and tags read as text", async () => {
     const v = await view({ type: "post_terms", currentValue: '{"categories":["News"]}', proposedValue: '{"categories":["Coffee"],"tags":["beans","brew"]}' });
     expect(v.proposed).toEqual({ kind: "text", text: "Categories: Coffee. Tags: beans, brew" });
@@ -316,6 +347,12 @@ describe("propose state", () => {
     expect(priced.hasKey).toBe(true);
     expect(priced.tokens).toBeGreaterThan(0);
     expect(priced.costUsd).toBeGreaterThan(0);
+
+    // A title that already has an item (here: rejected) is not in the estimate (I1).
+    const rejected = await item({ status: "rejected", target: { url: "https://example.com/a/", objectType: "post", objectId: 1 }, targetKey: "post:1" });
+    const less = await buildProposeState(db, siteId, { model: "claude-sonnet-5-5", writerModel: null }, "https://example.com", NOW);
+    expect(less.tokens).toBeLessThan(priced.tokens!);
+    await db.delete(changeItems).where(eq(changeItems.id, rejected.id));
 
     const unknown = await buildProposeState(db, siteId, { model: "some-unknown-model", writerModel: null }, "https://example.com", NOW);
     expect(unknown.tokens).toBe(priced.tokens);

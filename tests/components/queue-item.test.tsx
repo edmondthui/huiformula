@@ -20,7 +20,7 @@ function item(over: Partial<QueueItemView> = {}): QueueItemView {
     id: "i1", type: "seo_title", typeLabel: "SEO title", status: "pending", statusLabel: "Waiting for you", mode: "wordpress", auto: false,
     pageUrl: "https://example.com/a/", reason: "This page has no title.",
     current: { kind: "none" }, proposed: { kind: "text", text: "Good title" }, diff: null, slugChange: null, note: null,
-    rawProposed: "Good title", editable: true, editLimit: 300, editHint: "Titles show in full in search results up to about 60 characters.",
+    rawProposed: "Good title", copyText: "Good title", seen: 1765670400000, editable: true, editLimit: 300, editHint: "Titles show in full in search results up to about 60 characters.",
     manualStep: null, doneNote: "HUI checks your live page on the next daily check.", markedDone: false, selfReported: false, canUndo: false, error: null,
     createdAt: "2026-12-14T00:00:00.000Z",
     ...over,
@@ -133,6 +133,21 @@ describe("QueueItem", () => {
     expect(live.getAttribute("aria-live")).toBe("polite");
   });
 
+  it("Copy gives the marked text for a manual FAQ, not the bare value (I4)", () => {
+    const writeText = vi.fn(async () => {});
+    Object.assign(navigator, { clipboard: { writeText } });
+    show({ type: "faq_section", mode: "manual", rawProposed: "<h3>Q</h3><p>A</p>", copyText: "<!-- hui:faq -->\n<h3>Q</h3><p>A</p>\n<!-- /hui:faq -->" });
+    fireEvent.click(button("Copy")!);
+    expect(writeText).toHaveBeenCalledWith("<!-- hui:faq -->\n<h3>Q</h3><p>A</p>\n<!-- /hui:faq -->");
+  });
+
+  it("Approve sends the item's seen stamp (C1)", async () => {
+    show();
+    fireEvent.click(button("Approve")!);
+    await waitFor(() => expect(actions.approve).toHaveBeenCalled());
+    expect(actions.approve.mock.calls[0].slice(0, 5)).toEqual(["s1", "i1", 1765670400000, undefined, { status: "pending" }]);
+  });
+
   it("a self-reported manual change is not shown as confirmed Live", () => {
     show({ type: "excerpt", mode: "manual", status: "applied", statusLabel: "Marked as done", markedDone: true, selfReported: true });
     expect(screen.getByText("Marked as done by you. HUI can't check this on your live page.")).toBeTruthy();
@@ -172,7 +187,7 @@ describe("QueueItem", () => {
     const submit = button("Approve this version")! as HTMLButtonElement;
     expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
-    expect(actions.approve).toHaveBeenCalledWith("s1", "i1", "x".repeat(301), { status: "pending" });
+    expect(actions.approve).toHaveBeenCalledWith("s1", "i1", 1765670400000, "x".repeat(301), { status: "pending" });
   });
 });
 

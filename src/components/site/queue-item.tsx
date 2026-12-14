@@ -108,7 +108,7 @@ function EditForm({ siteId, item, filters, onCancel }: { siteId: string; item: Q
       className="space-y-2"
       onSubmit={(e) => {
         e.preventDefault();
-        startTransition(() => approve(siteId, item.id, value, filters));
+        startTransition(() => approve(siteId, item.id, item.seen, value, filters));
       }}
     >
       <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
@@ -207,7 +207,7 @@ export function QueueItem({ siteId, item, filters }: { siteId: string; item: Que
         <div className="flex flex-wrap items-center gap-2">
           {status === "pending" ? (
             <>
-              <ActionButton action={approve.bind(null, siteId, item.id, undefined, filters)} variant="default">
+              <ActionButton action={approve.bind(null, siteId, item.id, item.seen, undefined, filters)} variant="default">
                 Approve
               </ActionButton>
               {item.editable ? (
@@ -219,7 +219,7 @@ export function QueueItem({ siteId, item, filters }: { siteId: string; item: Que
           ) : null}
           {showManual ? (
             <>
-              <CopyButton text={item.rawProposed} />
+              <CopyButton text={item.copyText} />
               <ActionButton action={markItemDone.bind(null, siteId, item.id, filters)}>Mark as done</ActionButton>
             </>
           ) : null}

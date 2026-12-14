@@ -9,6 +9,7 @@ import type { Db } from "@/lib/db/client";
 import { aiCredentials, auditReports, changeItems, findings as findingsTable, gscWindows, pageSnapshots, runs, runSteps, sites } from "@/lib/db/schema";
 import { createAiProposer, estimateProposalTokens, PROPOSAL_CAPS } from "@/lib/queue/ai-proposals";
 import * as P from "@/lib/queue/ai-prompts";
+import { loadSettledTargets, upsertProposal } from "@/lib/queue/items";
 import { proposeChanges, type AiDraft, type ProposalContext } from "@/lib/queue/propose";
 import { siteTarget, type ChangeTarget, type ChangeType } from "@/lib/queue/types";
 import { createTestDb } from "../../helpers/db";
@@ -211,6 +212,141 @@ describe("page fixes: AI output is untrusted (Review Focus 3)", () => {
     // Token use is recorded on the proposal run.
     const [run] = await db.select().from(runs).where(eq(runs.id, runId));
     expect(run.tokensUsed).toBe(100);
+  });
+});
+
+// ------------------------------------------------------------------ memory of existing items (I1)
+
+describe("the AI proposer never writes again for a settled target+type (I1)", () => {
+  type Status = "pending" | "approved" | "applied" | "rejected" | "rolled_back" | "failed" | "stale";
+  /** An existing item on /p1/ (object 1), as an earlier run left it. */
+  async function existing(type: ChangeType, status: Status, target: Partial<ChangeTarget> = {}, path = "/p1/") {
+    const res = await upsertProposal(db, {
+      siteId, type, target: { url: `${ORIGIN}${path}`, objectType: "page", objectId: Number(/\d+/.exec(path)?.[0] ?? 1), ...target },
+      currentValue: null, proposedValue: type === "content_edit" ? "<p>Earlier rewrite.</p>" : "An earlier proposal for this", reason: "r", mode: "manual",
+    });
+    if (!("id" in res)) throw new Error("skipped");
+    await db.update(changeItems).set({ status }).where(eq(changeItems.id, res.id));
+  }
+  const answer = () => ({
+    seoTitle: TITLE_OK,
+    metaDescription: DESC_OK,
+    alts: [{ src: `${ORIGIN}/a.jpg`, alt: "Coffee beans on a scale" }, { src: `${ORIGIN}/b.jpg`, alt: "Bag of beans" }],
+    excerpt: null,
+  });
+
+  it.each(["pending", "approved", "applied", "rejected", "rolled_back"] as const)("everything on the page is %s: zero AI calls, nothing_to_do", async (status) => {
+    const { page, findings } = pageFixPage();
+    await existing("seo_title", status);
+    await existing("meta_description", status);
+    await existing("image_alt", status, { imageSrc: `${ORIGIN}/a.jpg` });
+    await existing("image_alt", status, { imageSrc: `${ORIGIN}/b.jpg` });
+    const { calls, generate } = fakeGenerate(answer);
+    const ctx = ctxFor(findings, [page]);
+    const res = await proposer(generate).propose(ctx);
+    expect(calls).toHaveLength(0);
+    expect(res).toEqual({ drafts: [], outcome: "nothing_to_do" });
+    // The Queue estimate uses the same filter.
+    expect(estimateProposalTokens({ ...ctx, settled: await loadSettledTargets(db, siteId) }, { faqPages: 0 })).toBe(0);
+    expect(estimateProposalTokens(ctx, { faqPages: 0 })).toBeGreaterThan(0);
+  });
+
+  it("a rejected title is not reworded: the call asks only for what is still open", async () => {
+    const { page, findings } = pageFixPage();
+    await existing("seo_title", "rejected");
+    await existing("image_alt", "applied", { imageSrc: `${ORIGIN}/a.jpg` });
+    const { calls, generate } = fakeGenerate(answer);
+    const res = await proposer(generate).propose(ctxFor(findings, [page]));
+    expect(callsTo(calls, P.PAGE_FIX_SYSTEM)).toHaveLength(1);
+    expect(calls[0].prompt).not.toContain(`${ORIGIN}/a.jpg`);
+    expect(calls[0].prompt).toContain(`${ORIGIN}/b.jpg`);
+    // The model answered for everything; only the open ones are kept.
+    expect(res.drafts.map((d) => [d.type, d.target.imageSrc ?? null]).sort()).toEqual([
+      ["image_alt", `${ORIGIN}/b.jpg`],
+      ["meta_description", null],
+    ]);
+  });
+
+  it("failed and stale items leave the target open", async () => {
+    const { page, findings } = pageFixPage();
+    await existing("seo_title", "failed");
+    await existing("meta_description", "stale");
+    const { calls, generate } = fakeGenerate(answer);
+    const res = await proposer(generate).propose(ctxFor(findings, [page]));
+    expect(calls).toHaveLength(1);
+    expect(byType(res.drafts, "seo_title")).toHaveLength(1);
+    expect(byType(res.drafts, "meta_description")).toHaveLength(1);
+  });
+
+  it("an item stored under the resolved object (another address for the same post) still blocks", async () => {
+    const { page, findings } = pageFixPage();
+    for (const type of ["seo_title", "meta_description"] as const) await existing(type, "rejected", { url: `${ORIGIN}/old-address-1/` });
+    for (const src of ["a", "b"]) await existing("image_alt", "applied", { url: `${ORIGIN}/old-address-1/`, imageSrc: `${ORIGIN}/${src}.jpg` });
+    const { calls, generate } = fakeGenerate(answer);
+    const res = await proposer(generate).propose(ctxFor(findings, [page]));
+    expect(calls).toHaveLength(0);
+    expect(res.outcome).toBe("nothing_to_do");
+  });
+
+  it("an applied section rewrite is not rewritten again, nor another section of that page", async () => {
+    const page = snap("/p1/", { wordCount: 120, h2: ["About us", "Shipping"] });
+    await existing("content_edit", "applied", { sectionHeading: "About us" });
+    const connector = fake({ read: (type) => ({ ok: true, value: type === "content_edit" ? "<p>We roast.</p>" : null }) });
+    const { calls, generate } = fakeGenerate(() => ({ heading: "Shipping", html: "<p>We ship every Monday.</p>" }));
+    const res = await proposer(generate).propose(ctxFor([f("THIN_CONTENT", "/p1/")], [page], connector));
+    expect(callsTo(calls, P.SECTION_SYSTEM)).toHaveLength(0);
+    expect(byType(res.drafts, "content_edit")).toEqual([]);
+  });
+
+  it("a page whose FAQ and summary both have items gets no FAQ call; one of the two still open gets only that one", async () => {
+    const p1 = snap("/p1/", { title: TITLE_OK });
+    await db.insert(gscWindows).values({ siteId, window: "current", startDate: "2026-11-15", endDate: "2026-12-12", rows: [{ query: "fresh coffee beans", page: p1.url, impressions: 80, position: 7, clicks: 1, ctr: 0.01 }] });
+    const out = () => ({
+      faq: [
+        { question: "How fresh are the beans?", answer: "They are roasted to order every week." },
+        { question: "Where do you ship?", answer: "We ship within the country." },
+        { question: "Can I pick them up?", answer: "Yes, from the roastery." },
+      ],
+      summary: "We roast coffee beans to order and ship them weekly.",
+    });
+    await existing("faq_section", "pending");
+    const first = fakeGenerate(out);
+    const res = await proposer(first.generate).propose(ctxFor([], [p1]));
+    expect(callsTo(first.calls, P.FAQ_SYSTEM)).toHaveLength(1);
+    expect(res.drafts.map((d) => d.type)).toEqual(["summary_block"]);
+    await existing("summary_block", "rejected");
+    const second = fakeGenerate(out);
+    expect(await proposer(second.generate).propose(ctxFor([], [p1]))).toEqual({ drafts: [], outcome: "nothing_to_do" });
+    expect(second.calls).toHaveLength(0);
+  });
+
+  it("end to end: the run after a rejection makes no AI call and re-creates nothing", async () => {
+    const { page, findings } = pageFixPage();
+    const source = async () => {
+      const [src] = await db.insert(runs).values({ siteId, type: "audit", mode: "beta", status: "succeeded", tokenBudget: 1 }).returning();
+      await db.insert(findingsTable).values(findings.map((x) => ({ runId: src.id, code: x.code, category: "onPage", severity: "low", url: x.url, message: "m", evidence: x.evidence })));
+      await db.insert(pageSnapshots).values({ runId: src.id, url: page.url, data: page });
+      return src.id;
+    };
+    let n = 0;
+    const { calls, generate } = fakeGenerate(() => ({ ...answer(), seoTitle: `${TITLE_OK.slice(0, 40)} take ${++n}` }));
+    const run = async () =>
+      proposeChanges(db, { siteId, sourceRunId: await source(), proposalRunId: runId }, { connector: fake(), ai: proposer(generate), refresh: async () => null, enqueue: async () => {} });
+    expect((await run()).ai).toBe("ran");
+    expect(calls).toHaveLength(1);
+    const before = await db.select().from(changeItems);
+    expect(before.map((r) => r.type).sort()).toEqual(["image_alt", "image_alt", "meta_description", "seo_title"]);
+    const title = before.find((r) => r.type === "seo_title")!;
+    await db.update(changeItems).set({ status: "rejected" }).where(eq(changeItems.id, title.id));
+    // The next daily check: same findings, the model would word the title differently.
+    const again = await run();
+    expect(again.ai).toBe("nothing_to_do");
+    expect(again.created).toEqual([]);
+    expect(calls).toHaveLength(1);
+    const after = await db.select().from(changeItems);
+    expect(after).toHaveLength(4);
+    // Pending values were not rewritten under the owner either (C1).
+    expect(after.map((r) => [r.id, r.proposedValue, r.updatedAt.getTime()]).sort()).toEqual(before.map((r) => [r.id, r.proposedValue, r.id === title.id ? expect.any(Number) : r.updatedAt.getTime()]).sort());
   });
 });
 

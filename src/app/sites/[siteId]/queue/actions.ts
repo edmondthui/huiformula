@@ -61,7 +61,7 @@ async function requireBetaOwner(siteId: string): Promise<{ userId: string }> {
 async function requireItem(siteId: string, itemId: unknown) {
   if (typeof itemId !== "string" || !UUID.test(itemId)) notFound();
   const [item] = await db
-    .select({ id: changeItems.id, mode: changeItems.mode, type: changeItems.type, currentValue: changeItems.currentValue })
+    .select({ id: changeItems.id, mode: changeItems.mode, type: changeItems.type, currentValue: changeItems.currentValue, status: changeItems.status })
     .from(changeItems)
     .where(and(eq(changeItems.id, itemId), eq(changeItems.siteId, siteId)));
   if (!item) notFound();
@@ -79,9 +79,19 @@ async function handOff(itemId: string, action: "apply" | "undo"): Promise<boolea
   }
 }
 
-export async function approve(siteId: string, itemId: string, editedValue?: string, filters?: QueueFilters): Promise<void> {
+/** A `seen` value from the page: an item's `updatedAt` in ms. Untrusted. */
+const isSeen = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0 && v < 8.64e15;
+const MAX_BULK = 5_000;
+
+/**
+ * Approves one item as the owner saw it. `seen` is the item's `updatedAt` (ms) from the rendered
+ * page; when the item changed since (a proposal run rewrote the value, a refresh), nothing is
+ * approved and the owner is asked to look again (`q=changed`).
+ */
+export async function approve(siteId: string, itemId: string, seen: number, editedValue?: string, filters?: QueueFilters): Promise<void> {
   const { userId } = await requireBetaOwner(siteId);
   const item = await requireItem(siteId, itemId);
+  if (!isSeen(seen)) back(siteId, filters, "changed");
   if (editedValue !== undefined && editedValue !== null) {
     if (typeof editedValue !== "string") back(siteId, filters, "invalid");
     if (editedValue.length > MAX_EDIT_CHARS) back(siteId, filters, "too_long");
@@ -91,7 +101,11 @@ export async function approve(siteId: string, itemId: string, editedValue?: stri
     if (editMatchesCurrent(item.type, check.value, item.currentValue)) back(siteId, filters, "unchanged");
   }
   const edited = typeof editedValue === "string" ? editedValue : undefined;
-  if (!(await approveItem(db, item.id, userId, edited))) back(siteId, filters, "not_allowed");
+  if (!(await approveItem(db, item.id, userId, edited, seen))) {
+    // Still waiting for the owner, so it was the value that moved, not the state.
+    const [now] = await db.select({ status: changeItems.status }).from(changeItems).where(eq(changeItems.id, item.id));
+    back(siteId, filters, now?.status === "pending" ? "changed" : "not_allowed");
+  }
   if (item.mode !== "wordpress") back(siteId, filters, "approved");
   if (await handOff(item.id, "apply")) back(siteId, filters, "applying");
   // Nothing will apply it: put it back so the owner can approve it again.
@@ -105,11 +119,22 @@ export async function reject(siteId: string, itemId: string, filters?: QueueFilt
   back(siteId, filters, (await rejectItem(db, item.id)) ? "rejected" : "not_allowed");
 }
 
-/** Approves every pending item of one type (not the types approved one at a time). */
-export async function bulkApproveType(siteId: string, type: ChangeType, filters?: QueueFilters): Promise<void> {
+/**
+ * Approves the pending items of one type that the page listed (not the types approved one at a
+ * time). `seen` is that list: each item's id and `updatedAt` (ms). Items that changed since, or
+ * that a proposal run added after the page was rendered, stay pending.
+ */
+export async function bulkApproveType(siteId: string, type: ChangeType, seen: { id: string; at: number }[], filters?: QueueFilters): Promise<void> {
   const { userId } = await requireBetaOwner(siteId);
   if (typeof type !== "string" || !(CHANGE_TYPES as readonly string[]).includes(type)) back(siteId, filters, "invalid");
-  const approved = await approvePendingOfType(db, siteId, type, userId);
+  if (!Array.isArray(seen) || seen.length > MAX_BULK) back(siteId, filters, "invalid");
+  const list: { id: string; at: number }[] = [];
+  for (const s of seen as unknown[]) {
+    const { id, at } = (s && typeof s === "object" ? s : {}) as { id?: unknown; at?: unknown };
+    if (typeof id !== "string" || !UUID.test(id) || !isSeen(at)) back(siteId, filters, "invalid");
+    list.push({ id, at });
+  }
+  const approved = await approvePendingOfType(db, siteId, type, userId, list);
   let notStarted = 0;
   for (const item of approved) {
     if (item.mode !== "wordpress") continue;
@@ -118,8 +143,10 @@ export async function bulkApproveType(siteId: string, type: ChangeType, filters?
       notStarted++;
     }
   }
-  if (notStarted > 0) back(siteId, filters, "not_started", { n: String(approved.length - notStarted) });
-  back(siteId, filters, "bulk_approved", { n: String(approved.length) });
+  const changed = new Set(list.map((s) => s.id)).size - approved.length;
+  const extra: Record<string, string> = changed > 0 ? { changed: String(changed) } : {};
+  if (notStarted > 0) back(siteId, filters, "not_started", { n: String(approved.length - notStarted), ...extra });
+  back(siteId, filters, "bulk_approved", { n: String(approved.length), ...extra });
 }
 
 export async function markItemDone(siteId: string, itemId: string, filters?: QueueFilters): Promise<void> {

@@ -28,7 +28,7 @@ import { normalizeValue } from "@/lib/connectors/values";
 import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
 import type { Db } from "@/lib/db/client";
 import { changeItems } from "@/lib/db/schema";
-import { NEVER_AUTO, targetKey, type ChangeTarget, type ChangeType } from "./types";
+import { NEVER_AUTO, targetKey, type ChangeStatus, type ChangeTarget, type ChangeType } from "./types";
 
 export interface ProposalDraft {
   siteId: string;
@@ -44,12 +44,13 @@ export interface ProposalDraft {
   mode: "wordpress" | "manual";
 }
 
-export type UpsertResult = { id: string } | { skipped: "same_as_current" | "rejected_before" | "in_flight" };
+export type UpsertResult = { id: string } | { skipped: "same_as_current" | "rejected_before" | "undone_before" | "in_flight" };
 
 /**
  * Stores a proposal. Skips it when it would change nothing, when the owner already rejected
- * this exact value for this target, or while an approved item for the target is waiting to be
- * applied. Otherwise the one pending row per site+target+type is inserted or superseded.
+ * this exact value for this target or undid it after it went live (so an undo sticks and auto
+ * mode can't put it back), or while an approved item for the target is waiting to be applied.
+ * Otherwise the one pending row per site+target+type is inserted or superseded.
  */
 export async function upsertProposal(db: Db, draft: ProposalDraft): Promise<UpsertResult> {
   const { type } = draft;
@@ -61,9 +62,11 @@ export async function upsertProposal(db: Db, draft: ProposalDraft): Promise<Upse
   const blockers = await db
     .select({ status: changeItems.status, proposedValue: changeItems.proposedValue })
     .from(changeItems)
-    .where(and(sameTarget, inArray(changeItems.status, ["rejected", "approved"])));
+    .where(and(sameTarget, inArray(changeItems.status, ["rejected", "approved", "rolled_back"])));
   if (blockers.some((b) => b.status === "approved")) return { skipped: "in_flight" };
-  if (blockers.some((b) => normalizeValue(type, b.proposedValue) === proposed)) return { skipped: "rejected_before" };
+  const sameValue = blockers.filter((b) => normalizeValue(type, b.proposedValue) === proposed);
+  if (sameValue.some((b) => b.status === "rejected")) return { skipped: "rejected_before" };
+  if (sameValue.some((b) => b.status === "rolled_back")) return { skipped: "undone_before" };
 
   const values = {
     target: draft.target,
@@ -85,6 +88,75 @@ export async function upsertProposal(db: Db, draft: ProposalDraft): Promise<Upse
     })
     .returning({ id: changeItems.id });
   return { id: row.id };
+}
+
+// ------------------------------------------------------------------ settled targets (AI proposer)
+
+/**
+ * Statuses that settle a target+type for the AI proposer: the owner is still deciding (pending),
+ * decided (approved, rejected), or HUI changed it (applied, rolled back). Only `failed` and
+ * `stale` items leave the target open for a new AI proposal.
+ */
+export const SETTLED_STATUSES: ChangeStatus[] = ["pending", "approved", "applied", "rejected", "rolled_back"];
+
+const trimSlash = (u: string) => u.replace(/\/+$/, "");
+const baseKey = (t: ChangeTarget) => `${t.objectType ?? "url"}:${t.objectId ?? trimSlash(t.url)}`;
+
+/**
+ * Which target+type pairs of a site already have an item the AI proposer must not write again
+ * (a reworded title for a rejected one, a fresh rewrite of an applied section). Matched two
+ * ways: by page address (works before a target is resolved, so the token estimate can use it)
+ * and by the stored target key (exact, after resolving).
+ */
+export interface SettledTargets {
+  /** By page address. `part`: the image src, the redirect's old path or the link's destination. */
+  url(type: ChangeType, url: string, part?: string): boolean;
+  /** By resolved target (the item's own key). */
+  target(type: ChangeType, target: ChangeTarget): boolean;
+  /** Any item of this type on the target's page, whatever section, image or phrase. */
+  page(type: ChangeType, target: ChangeTarget): boolean;
+  /** Any item of this type on the site. */
+  any(type: ChangeType): boolean;
+}
+
+export const NOTHING_SETTLED: SettledTargets = { url: () => false, target: () => false, page: () => false, any: () => false };
+
+/** Settled by their part alone: a link by where it points, a redirect by its old path. */
+const NO_PAGE: ChangeType[] = ["internal_link", "redirect"];
+
+function partOf(type: ChangeType, t: ChangeTarget): string {
+  if (type === "image_alt") return t.imageSrc ?? "";
+  if (type === "redirect") return trimSlash(t.fromPath ?? "");
+  if (type === "internal_link") return trimSlash(t.linkTo ?? "");
+  return "";
+}
+
+export function settledTargets(rows: { type: ChangeType; targetKey: string; target: ChangeTarget }[]): SettledTargets {
+  const byUrl = new Set<string>();
+  const byKey = new Set<string>();
+  const byPage = new Set<string>();
+  const types = new Set<ChangeType>();
+  for (const r of rows) {
+    types.add(r.type);
+    byKey.add(`${r.type}\n${r.targetKey}`);
+    byPage.add(`${r.type}\n${baseKey(r.target)}`);
+    byPage.add(`${r.type}\nurl:${trimSlash(r.target.url)}`);
+    byUrl.add(`${r.type}\n${NO_PAGE.includes(r.type) ? "" : trimSlash(r.target.url)}\n${partOf(r.type, r.target)}`);
+  }
+  return {
+    url: (type, url, part = "") => byUrl.has(`${type}\n${NO_PAGE.includes(type) ? "" : trimSlash(url)}\n${type === "image_alt" ? part : trimSlash(part)}`),
+    target: (type, target) => byKey.has(`${type}\n${targetKey(target, type)}`),
+    page: (type, target) => byPage.has(`${type}\n${baseKey(target)}`) || byPage.has(`${type}\nurl:${trimSlash(target.url)}`),
+    any: (type) => types.has(type),
+  };
+}
+
+export async function loadSettledTargets(db: Db, siteId: string): Promise<SettledTargets> {
+  const rows = await db
+    .select({ type: changeItems.type, targetKey: changeItems.targetKey, target: changeItems.target })
+    .from(changeItems)
+    .where(and(eq(changeItems.siteId, siteId), inArray(changeItems.status, SETTLED_STATUSES)));
+  return settledTargets(rows.map((r) => ({ ...r, target: r.target as ChangeTarget })));
 }
 
 // ------------------------------------------------------------------ edited values
@@ -223,11 +295,21 @@ function sanitizeOther(type: ChangeType, value: string): string | null {
 
 const byId = (itemId: string) => eq(changeItems.id, itemId);
 
+/** What the owner was shown: the item's `updatedAt` in ms when the page was rendered. */
+export type SeenAt = number;
+
+/** `updated_at` still is what the owner saw (compared to the millisecond, as the page carries it). */
+const seenIs = (seenAt: SeenAt) => sql`date_trunc('milliseconds', ${changeItems.updatedAt}) = ${new Date(seenAt).toISOString()}::timestamptz`;
+
 /**
  * pending → approved. An edited value must pass the type's sanitizer and differ from the live
  * value HUI read (`currentValue`); otherwise nothing changes and false is returned.
+ *
+ * `seenAt` binds the approval to what the owner saw: every change to an item (a proposal run
+ * superseding its value, a refresh) moves `updatedAt`, and the UPDATE only matches while it is
+ * still the one the page was rendered with. The queue actions always pass it.
  */
-export async function approveItem(db: Db, itemId: string, userId: string, editedValue?: string): Promise<boolean> {
+export async function approveItem(db: Db, itemId: string, userId: string, editedValue?: string, seenAt?: SeenAt): Promise<boolean> {
   const [row] = await db
     .select({ type: changeItems.type, currentValue: changeItems.currentValue })
     .from(changeItems)
@@ -243,7 +325,7 @@ export async function approveItem(db: Db, itemId: string, userId: string, edited
   const updated = await db
     .update(changeItems)
     .set({ status: "approved", approvedBy: userId, approvedAt: now, updatedAt: now, error: null, ...(proposedValue !== undefined ? { proposedValue } : {}) })
-    .where(and(byId(itemId), eq(changeItems.status, "pending")))
+    .where(and(byId(itemId), eq(changeItems.status, "pending"), seenAt !== undefined ? seenIs(seenAt) : undefined))
     .returning({ id: changeItems.id });
   return updated.length === 1;
 }
@@ -254,22 +336,39 @@ export function editMatchesCurrent(type: ChangeType, edited: string, currentValu
 }
 
 /**
- * Approves every pending item of `type` on the site; returns the approved rows (the caller
- * enqueues the WordPress ones). Types in NEVER_AUTO are approved one at a time only.
+ * Approves pending items of `type` on the site; returns the approved rows (the caller enqueues
+ * the WordPress ones). Types in NEVER_AUTO are approved one at a time only.
+ *
+ * With `seen` (what the queue actions pass) only the listed items are approved, and each only
+ * while its `updatedAt` still is the one the page showed: an item a proposal run created or
+ * rewrote after the page was rendered is left pending. Without it, every pending item of the type.
  */
 export async function approvePendingOfType(
   db: Db,
   siteId: string,
   type: ChangeType,
   userId: string,
+  seen?: { id: string; at: SeenAt }[],
 ): Promise<{ id: string; mode: "wordpress" | "manual" }[]> {
   if (NEVER_AUTO.includes(type)) return [];
   const now = new Date();
-  return db
-    .update(changeItems)
-    .set({ status: "approved", approvedBy: userId, approvedAt: now, updatedAt: now, error: null })
-    .where(and(eq(changeItems.siteId, siteId), eq(changeItems.type, type), eq(changeItems.status, "pending")))
-    .returning({ id: changeItems.id, mode: changeItems.mode });
+  const set = { status: "approved" as const, approvedBy: userId, approvedAt: now, updatedAt: now, error: null };
+  const pendingOfType = and(eq(changeItems.siteId, siteId), eq(changeItems.type, type), eq(changeItems.status, "pending"));
+  if (!seen) return db.update(changeItems).set(set).where(pendingOfType).returning({ id: changeItems.id, mode: changeItems.mode });
+  const approved: { id: string; mode: "wordpress" | "manual" }[] = [];
+  const done = new Set<string>();
+  for (const { id, at } of seen) {
+    if (done.has(id)) continue;
+    done.add(id);
+    approved.push(
+      ...(await db
+        .update(changeItems)
+        .set(set)
+        .where(and(pendingOfType, byId(id), seenIs(at)))
+        .returning({ id: changeItems.id, mode: changeItems.mode })),
+    );
+  }
+  return approved;
 }
 
 export async function bulkApprove(db: Db, siteId: string, type: ChangeType, userId: string): Promise<number> {

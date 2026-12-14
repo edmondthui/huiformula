@@ -15,6 +15,7 @@ import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
 import type { Db } from "@/lib/db/client";
 import { changeItems, runs } from "@/lib/db/schema";
 import { estimateProposalTokenSplit } from "@/lib/queue/ai-proposals";
+import { loadSettledTargets } from "@/lib/queue/items";
 import { loadSource } from "@/lib/queue/propose";
 import { CHECKED_NEXT_DAILY, INDEX_NOTE, MANUAL_STEP, MARKED_DONE_LABEL, SLUG_NOTE, STATUS_LABEL } from "@/lib/queue/copy";
 import {
@@ -75,8 +76,15 @@ export interface QueueItemView {
   slugChange: { from: string; to: string } | null;
   /** A fixed explanation for the type (URL change, noindex → index). */
   note: string | null;
-  /** The proposed value as stored, for Copy and Edit. */
+  /** The proposed value as stored, for Edit. */
   rawProposed: string;
+  /**
+   * What Copy gives a manual item's owner: the value, wrapped in HUI's markers for the types the
+   * daily check can only find by them (FAQ, summary, structured data).
+   */
+  copyText: string;
+  /** The item's `updatedAt` (ms) as shown: an approval is only taken while it is still this. */
+  seen: number;
   editable: boolean;
   editLimit: number | null;
   editHint: string | null;
@@ -109,8 +117,12 @@ export interface QueueView {
   statusCounts: Record<ChangeStatus, number>;
   /** Site-wide, all statuses; only types with items, in CHANGE_TYPES order. */
   typeCounts: { type: ChangeType; label: string; count: number }[];
-  /** Pending items per type; `bulk` false for types approved one at a time. */
-  pendingByType: { type: ChangeType; label: string; count: number; bulk: boolean }[];
+  /**
+   * Pending items per type; `bulk` false for types approved one at a time. `seen`: exactly the
+   * items "Approve all" covers (id + `updatedAt` in ms), so nothing added or rewritten after the
+   * page was rendered is approved with them.
+   */
+  pendingByType: { type: ChangeType; label: string; count: number; bulk: boolean; seen: { id: string; at: number }[] }[];
 }
 
 /** Untrusted query values to filters; unknown values are dropped. */
@@ -221,6 +233,23 @@ function addressOf(path: string, base: string): string {
 
 type Row = typeof changeItems.$inferSelect;
 
+/**
+ * The text a manual item's owner pastes. The daily check finds an FAQ or summary only between
+ * HUI's two comment lines and structured data only in a script tagged `data-hui="1"`, so Copy
+ * includes them (MANUAL_STEP says to keep them).
+ */
+export function manualCopyText(type: ChangeType, proposedValue: string): string {
+  if (type === "faq_section" || type === "summary_block") {
+    const marker = type === "faq_section" ? "faq" : "summary";
+    return `<!-- hui:${marker} -->\n${proposedValue}\n<!-- /hui:${marker} -->`;
+  }
+  if (type === "schema_jsonld") {
+    // "<" escaped so the JSON can never close the script tag; it parses to the same value.
+    return `<script type="application/ld+json" data-hui="1">\n${prettyJson(proposedValue).replace(/</g, "\\u003c")}\n</script>`;
+  }
+  return proposedValue;
+}
+
 export function toItemView(row: Row): QueueItemView {
   const type = row.type;
   const target = row.target as ChangeTarget;
@@ -263,6 +292,8 @@ export function toItemView(row: Row): QueueItemView {
     slugChange,
     note,
     rawProposed: type === "schema_jsonld" ? prettyJson(row.proposedValue) : row.proposedValue,
+    copyText: row.mode === "manual" ? manualCopyText(type, row.proposedValue) : row.proposedValue,
+    seen: row.updatedAt.getTime(),
     editable: !NOT_EDITABLE.includes(type),
     editLimit: EDIT_LIMIT[type] ?? null,
     editHint: EDIT_HINT[type] ?? null,
@@ -285,13 +316,18 @@ export async function buildQueueView(db: Db, siteId: string, filters: QueueFilte
     filters.type ? eq(changeItems.type, filters.type) : undefined,
     filters.status ? eq(changeItems.status, filters.status) : undefined,
   );
-  const [counts, [{ total }]] = await Promise.all([
+  const [counts, [{ total }], pendingRows] = await Promise.all([
     db
       .select({ type: changeItems.type, status: changeItems.status, n: count() })
       .from(changeItems)
       .where(site)
       .groupBy(changeItems.type, changeItems.status),
     db.select({ total: count() }).from(changeItems).where(where),
+    // Every pending item, not only this page of the list: "Approve all" names them one by one.
+    db
+      .select({ id: changeItems.id, type: changeItems.type, updatedAt: changeItems.updatedAt })
+      .from(changeItems)
+      .where(and(site, eq(changeItems.status, "pending"))),
   ]);
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const page = Math.min(Math.max(1, filters.page ?? 1), pageCount);
@@ -305,12 +341,12 @@ export async function buildQueueView(db: Db, siteId: string, filters: QueueFilte
 
   const statusCounts = Object.fromEntries(CHANGE_STATUSES.map((s) => [s, 0])) as Record<ChangeStatus, number>;
   const byType = new Map<ChangeType, number>();
-  const pendingType = new Map<ChangeType, number>();
+  const pendingType = new Map<ChangeType, { id: string; at: number }[]>();
   for (const c of counts) {
     statusCounts[c.status] = (statusCounts[c.status] ?? 0) + c.n;
     byType.set(c.type, (byType.get(c.type) ?? 0) + c.n);
-    if (c.status === "pending") pendingType.set(c.type, (pendingType.get(c.type) ?? 0) + c.n);
   }
+  for (const r of pendingRows) pendingType.set(r.type, [...(pendingType.get(r.type) ?? []), { id: r.id, at: r.updatedAt.getTime() }]);
   const ordered = CHANGE_TYPES.filter((t) => byType.has(t));
   return {
     items: rows.map(toItemView),
@@ -323,8 +359,9 @@ export async function buildQueueView(db: Db, siteId: string, filters: QueueFilte
     pendingByType: CHANGE_TYPES.filter((t) => pendingType.has(t)).map((type) => ({
       type,
       label: CHANGE_TYPE_LABEL[type],
-      count: pendingType.get(type)!,
+      count: pendingType.get(type)!.length,
       bulk: !NEVER_AUTO.includes(type),
+      seen: NEVER_AUTO.includes(type) ? [] : pendingType.get(type)!,
     })),
   };
 }
@@ -413,8 +450,9 @@ export async function buildProposeState(db: Db, siteId: string, credential: Prop
   const cred = credential;
   const state: ProposeState = { hasSource: run !== null, recent, hasKey: cred !== null, tokens: null, costUsd: null };
   if (!run || !cred) return state;
-  const { findings, snapshots } = await loadSource(db, run);
-  const split = estimateProposalTokenSplit({ findings, snapshots, siteUrl });
+  const [{ findings, snapshots }, settled] = await Promise.all([loadSource(db, run), loadSettledTargets(db, siteId)]);
+  // The same filter the proposer uses: what already has an item costs nothing.
+  const split = estimateProposalTokenSplit({ findings, snapshots, siteUrl, settled });
   state.tokens = split.input + split.output;
   // Priced at the dearer of the owner's two models; unknown price for either: no estimate.
   const models = [cred.model, ...(cred.writerModel && cred.writerModel !== cred.model ? [cred.writerModel] : [])];
