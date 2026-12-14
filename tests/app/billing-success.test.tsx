@@ -15,7 +15,8 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh }),
 }));
 
-import { BillingSuccessContent, ConfirmingPayment } from "@/components/billing/success";
+import { ConfirmingPayment } from "@/components/billing/confirming-payment";
+import { BillingSuccessContent } from "@/components/billing/success";
 
 let db: Db;
 beforeEach(async () => {

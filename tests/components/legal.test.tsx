@@ -12,6 +12,14 @@ describe("legal pages", () => {
     expect(screen.getByText(/identifies itself as HUIbot/)).toBeTruthy();
   });
 
+  it("discloses the waitlist and that Stripe processes payments, with no card numbers stored", () => {
+    render(<PrivacyPage />);
+    expect(screen.getByText(/if you join the pricing waitlist/)).toBeTruthy();
+    expect(screen.getByText(/Payments are processed by Stripe/)).toBeTruthy();
+    expect(screen.getByText(/never card numbers/)).toBeTruthy();
+    expect(screen.getByText(/^Stripe: payments/)).toBeTruthy();
+  });
+
   it("discloses Search Console use with Google's Limited Use statement", () => {
     render(<PrivacyPage />);
     expect(screen.getByRole("heading", { level: 2, name: "Google Search Console data" })).toBeTruthy();

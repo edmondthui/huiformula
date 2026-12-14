@@ -49,6 +49,43 @@ describe("pricing page", () => {
     expect(within(agency).getByText("Best value for agencies")).toBeTruthy();
   });
 
+  it("Agency card on Monthly: the same extra-site line, no founding offer", async () => {
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    await userEvent.click(screen.getByRole("radio", { name: "Monthly" }));
+    const agency = card("Agency");
+    expect(within(agency).getByText("$279/mo")).toBeTruthy();
+    expect(within(agency).getByText("+$19/site/mo after 10 sites")).toBeTruthy();
+    expect(within(agency).queryByText(/Founding Agency/)).toBeNull();
+  });
+
+  it("billing interval radiogroup follows the WAI-ARIA pattern: roving tabindex and arrow keys", async () => {
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    const annual = screen.getByRole("radio", { name: "Annual" });
+    const monthly = screen.getByRole("radio", { name: "Monthly" });
+    expect(annual.getAttribute("tabindex")).toBe("0");
+    expect(monthly.getAttribute("tabindex")).toBe("-1");
+
+    annual.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(monthly.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(monthly);
+    expect(monthly.getAttribute("tabindex")).toBe("0");
+    expect(annual.getAttribute("tabindex")).toBe("-1");
+    expect(within(card("Pro")).getByText(/\$129\/mo/)).toBeTruthy();
+
+    await userEvent.keyboard("{ArrowRight}"); // wraps to the first
+    expect(annual.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(annual);
+
+    await userEvent.keyboard("{ArrowLeft}"); // wraps to the last
+    expect(monthly.getAttribute("aria-checked")).toBe("true");
+    await userEvent.keyboard("{ArrowUp}");
+    expect(annual.getAttribute("aria-checked")).toBe("true");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(monthly.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(monthly);
+  });
+
   it("buttons post plan and interval; Done-for-you books a call", () => {
     const { container } = render(<PricingPage searchParams={Promise.resolve({})} />);
     const pro = card("Pro").querySelector("form") as HTMLFormElement;

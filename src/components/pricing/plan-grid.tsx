@@ -2,13 +2,16 @@
 
 import { cn } from "cn";
 import { Check } from "lucide-react";
-import { useState } from "react";
+import { type KeyboardEvent, useRef, useState } from "react";
 import { startCheckout } from "@/app/billing/actions";
 import { WaitlistForm } from "@/components/waitlist-form";
+import { usd } from "@/lib/billing/format";
 import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, type Interval, PLANS, type PlanId } from "@/lib/billing/plans";
 
-const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US")}`;
 const ORDER: PlanId[] = ["starter", "pro", "agency"];
+const INTERVALS = ["year", "month"] as const;
+/** Done-for-you is sold by call, so its article count is not in PLANS. */
+const DONE_FOR_YOU_ARTICLES_PER_SITE = 8;
 const SHARED = "Daily checks, review queue, one-click WordPress fixes, Search Console";
 
 function priceLine(plan: PlanId, interval: Interval): string {
@@ -23,15 +26,32 @@ function sitesLine(plan: PlanId): string {
 /** `checkoutOpen` is false until Stripe is configured: prices still show, and one waitlist form replaces the Choose buttons. */
 export function PlanGrid({ checkoutOpen }: { checkoutOpen: boolean }) {
   const [interval, setInterval] = useState<Interval>("year");
+  const radios = useRef<Record<Interval, HTMLButtonElement | null>>({ year: null, month: null });
+
+  // WAI-ARIA radio group: arrows move the selection and focus (wrapping); only the selected radio is a Tab stop.
+  function onRadioKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = INTERVALS[(INTERVALS.indexOf(interval) + step + INTERVALS.length) % INTERVALS.length];
+    setInterval(next);
+    radios.current[next]?.focus();
+  }
+
   return (
     <div>
       <div role="radiogroup" aria-label="Billing interval" className="card-hairline glass mx-auto mt-10 flex w-fit rounded-full p-1">
-        {(["year", "month"] as const).map((v) => (
+        {INTERVALS.map((v) => (
           <button
             key={v}
+            ref={(el) => {
+              radios.current[v] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={interval === v}
+            tabIndex={interval === v ? 0 : -1}
+            onKeyDown={onRadioKeyDown}
             onClick={() => setInterval(v)}
             className={cn(
               "rounded-full px-5 py-2 text-sm font-semibold outline-none transition-colors duration-200 focus-visible:ring-3 focus-visible:ring-ring/50",
@@ -79,7 +99,7 @@ export function PlanGrid({ checkoutOpen }: { checkoutOpen: boolean }) {
           <h3 className="text-xl font-semibold text-fog-100">Done-for-you</h3>
           <p className="mt-3 text-lg font-semibold text-fog-100">{`from ${usd(DONE_FOR_YOU_FROM_CENTS)}/site/mo`}</p>
           <ul className="mt-5 flex flex-1 flex-col gap-2.5 text-sm text-fog-400">
-            <Feature>8 articles/site/month, human-reviewed</Feature>
+            <Feature>{`${DONE_FOR_YOU_ARTICLES_PER_SITE} articles/site/month, human-reviewed`}</Feature>
             <Feature>We run HUI for you: fixes, articles and a monthly report</Feature>
           </ul>
           <a
