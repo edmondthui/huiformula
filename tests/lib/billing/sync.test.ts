@@ -68,6 +68,12 @@ describe("mirrorFromSubscription", () => {
     expect(mirrorFromSubscription(sub(proMonthly))).toMatchObject({ plan: "pro", interval: "month", extraSites: 0 });
   });
 
+  it("a scheduled cancellation (cancel_at, as the Portal sets it) counts as cancel at period end", () => {
+    expect(mirrorFromSubscription(sub(proMonthly, { cancel_at_period_end: false, cancel_at: 1798761600 })).cancelAtPeriodEnd).toBe(true);
+    expect(mirrorFromSubscription(sub(proMonthly, { cancel_at_period_end: true, cancel_at: null })).cancelAtPeriodEnd).toBe(true);
+    expect(mirrorFromSubscription(sub(proMonthly, { cancel_at_period_end: false, cancel_at: null })).cancelAtPeriodEnd).toBe(false);
+  });
+
   it("throws UnknownPriceError when no item maps to a plan", () => {
     const s = sub(proMonthly);
     s.items.data[0].price.lookup_key = "something_else";

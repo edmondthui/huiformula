@@ -54,7 +54,8 @@ export function mirrorFromSubscription(sub: Stripe.Subscription): SubscriptionMi
     interval: base.interval,
     extraSites,
     currentPeriodEnd: base.item.current_period_end ? new Date(base.item.current_period_end * 1000) : null,
-    cancelAtPeriodEnd: sub.cancel_at_period_end,
+    // Newer Portal and API flows schedule the cancellation with `cancel_at` instead of the flag.
+    cancelAtPeriodEnd: sub.cancel_at_period_end || sub.cancel_at != null,
   };
 }
 
