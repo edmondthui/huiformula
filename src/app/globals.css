@@ -5,6 +5,11 @@
 /* Design system: see /design.md. Dark only: ink canvas, fog text, one lime accent. */
 
 @custom-variant dark (&:is(.dark *));
+/* Wide but short screens (laptops, browser windows): the two-column hero must still fit above the fold. */
+@custom-variant short (@media (min-width: 64rem) and (max-height: 65.625rem));
+@custom-variant tiny (@media (min-width: 64rem) and (max-height: 43.75rem));
+/* Short phones (e.g. iPhone SE): headline through the audit form must fit above the fold. */
+@custom-variant squat (@media (max-width: 63.99rem) and (max-height: 46rem));
 
 @theme {
   /* Ink: backgrounds and surfaces */
