@@ -30,6 +30,7 @@ docker info >/dev/null 2>&1 || { echo "BLOCKED all: Docker is not running"; exit
 TMP="$(mktemp -d)"
 ADMIN_AUTH="$TMP/admin.hdr"
 SUB_AUTH="$TMP/sub.hdr"
+AUTHOR_AUTH="$TMP/author.hdr"
 MODE="setup"
 BLOCKED=0
 CODE=""
@@ -43,6 +44,7 @@ cleanup() {
   set +e
   wp user application-password delete admin --all >/dev/null 2>&1
   wp user delete hui_smoke_sub --yes >/dev/null 2>&1
+  wp user delete hui_smoke_author --yes >/dev/null 2>&1
   rm -rf "$TMP"
   if [ "${HUI_SMOKE_KEEP:-0}" != "1" ]; then
     "${WPENV[@]}" stop >/dev/null 2>&1
@@ -107,7 +109,12 @@ wp user create hui_smoke_sub hui_smoke_sub@example.com --role=subscriber --porce
 SUB_PW="$(wp_last user application-password create hui_smoke_sub "hui-smoke-$$" --porcelain)"
 [ -n "$SUB_PW" ] || fail "could not create the subscriber application password"
 make_auth hui_smoke_sub "$SUB_PW" "$SUB_AUTH"
-unset PW SUB_PW
+wp user create hui_smoke_author hui_smoke_author@example.com --role=author --porcelain >/dev/null || true
+AUTHOR_PW="$(wp_last user application-password create hui_smoke_author "hui-smoke-$$" --porcelain)"
+[ -n "$AUTHOR_PW" ] || fail "could not create the author application password"
+make_auth hui_smoke_author "$AUTHOR_PW" "$AUTHOR_AUTH"
+AUTHOR_ID="$(wp_last user get hui_smoke_author --field=ID)"
+unset PW SUB_PW AUTHOR_PW
 
 run_mode() {
   MODE="$1"
@@ -165,6 +172,41 @@ run_mode() {
   api GET "/hui/v1/meta/999999999"
   expect_code 404 "read missing post"
 
+  # --- only posts and pages: attachments and revisions are 404
+  local att rev own
+  att="$(wp_last post create --post_type=attachment --post_status=inherit --post_title="HUI smoke attachment" --porcelain)"
+  rev="$(wp_last post create --post_type=revision --post_status=inherit --post_parent="$id" --post_title="HUI smoke revision" --porcelain)"
+  case "$att$rev" in ''|*[!0-9]*) fail "could not create attachment/revision fixtures" ;; esac
+  api GET "/hui/v1/meta/$att"
+  expect_code 404 "read attachment"
+  api POST "/hui/v1/meta/$att" '{"seo_title":"x"}'
+  expect_code 404 "write attachment"
+  api GET "/hui/v1/meta/$rev"
+  expect_code 404 "read revision"
+  api POST "/hui/v1/meta/$rev" '{"seo_title":"x"}'
+  expect_code 404 "write revision"
+  wp post delete "$att" "$rev" --force >/dev/null || true
+
+  # --- Author: no access to other people's posts; own post takes title but not canonical / noindex
+  api POST "/hui/v1/meta/$id" '{"canonical":"https://example.com/evil/"}' "$AUTHOR_AUTH"
+  expect_code 403 "author canonical on another user's post"
+  api POST "/hui/v1/meta/$id" '{"seo_title":"x"}' "$AUTHOR_AUTH"
+  expect_code 403 "author title on another user's post"
+  own="$(wp_last post create --post_type=post --post_status=publish --post_author="$AUTHOR_ID" --post_title="HUI smoke author post $MODE" --porcelain)"
+  case "$own" in ''|*[!0-9]*) fail "could not create the author's post" ;; esac
+  api POST "/hui/v1/meta/$own" '{"seo_title":"Author title"}' "$AUTHOR_AUTH"
+  expect_code 200 "author title on own post"
+  expect_json '.seo_title' '"Author title"' "author title on own post"
+  api POST "/hui/v1/meta/$own" '{"canonical":"https://example.com/evil/"}' "$AUTHOR_AUTH"
+  expect_code 403 "author canonical on own post"
+  api POST "/hui/v1/meta/$own" '{"noindex":true}' "$AUTHOR_AUTH"
+  expect_code 403 "author noindex on own post"
+  api POST "/hui/v1/meta/$own" '{"seo_title":"Should not save","noindex":true}' "$AUTHOR_AUTH"
+  expect_code 403 "author title plus noindex on own post"
+  api GET "/hui/v1/meta/$own" "" "$AUTHOR_AUTH"
+  expect_json '[.seo_title, .canonical, .noindex]' '["Author title",null,null]' "author's refused writes saved nothing"
+  wp post delete "$own" --force >/dev/null || true
+
   # --- write every field
   title="HUI Smoke Title $MODE"
   desc="HUI smoke description for $MODE with a backslash \\ and \"quotes\"."
@@ -195,6 +237,14 @@ run_mode() {
   # --- JSON-LD only on that post's own view
   curl -sS --max-time 60 "$BASE/" -o "$TMP/home.html"
   if grep -q 'data-hui="1"' "$TMP/home.html"; then fail "JSON-LD printed on the home page"; fi
+
+  # --- no JSON-LD while the post is password protected
+  wp post update "$id" --post_password=hui-smoke-secret >/dev/null
+  fetch_html "$id"
+  html_lacks 'data-hui="1"' "JSON-LD printed on a locked password-protected post"
+  wp post update "$id" --post_password= >/dev/null
+  fetch_html "$id"
+  html_has 'data-hui="1"' "JSON-LD missing after removing the post password"
 
   # --- noindex on
   api POST "/hui/v1/meta/$id" '{"noindex":true}'
@@ -297,7 +347,7 @@ for m in "${MODES[@]}"; do
   esac
 done
 
-# --- uninstall removes only HUI's own data (run without deleting the plugin files)
+# --- uninstall removes only HUI's own exact meta keys; options are left alone (run without deleting the plugin files)
 MODE="uninstall"
 wp plugin deactivate wordpress-seo seo-by-rank-math all-in-one-seo-pack >/dev/null 2>&1 || true
 uid="$(wp_last post create --post_type=post --post_status=draft --post_title="HUI uninstall check" --porcelain)"
@@ -306,14 +356,14 @@ wp post meta update "$uid" _hui_seo_title 'x' >/dev/null
 wp post meta update "$uid" _yoast_wpseo_title 'keep' >/dev/null
 wp post meta update "$uid" rank_math_title 'keep' >/dev/null
 wp post meta update "$uid" xhui_other 'keep' >/dev/null
-wp option update hui_smoke_option 1 >/dev/null
+wp option update hui_smoke_option keep >/dev/null
 wp option update huismoke_other keep >/dev/null
 wp eval 'define( "WP_UNINSTALL_PLUGIN", "hui-connector/hui-connector.php" ); require WP_PLUGIN_DIR . "/hui-connector/uninstall.php";' >/dev/null
 case "$uid" in ''|*[!0-9]*) fail "could not create a post (got '$uid')" ;; esac
 got="$(wp_last eval "\$i = $uid; echo wp_json_encode( array( get_post_meta( \$i, '_hui_jsonld', true ), get_post_meta( \$i, '_hui_seo_title', true ), get_post_meta( \$i, '_yoast_wpseo_title', true ), get_post_meta( \$i, 'rank_math_title', true ), get_post_meta( \$i, 'xhui_other', true ), get_option( 'hui_smoke_option', null ), get_option( 'huismoke_other', null ) ) );")"
-[ "$got" = '["","","keep","keep","keep",null,"keep"]' ] || fail "uninstall result: $got"
+[ "$got" = '["","","keep","keep","keep","keep","keep"]' ] || fail "uninstall result: $got"
 wp post delete "$uid" --force >/dev/null || true
-wp option delete huismoke_other >/dev/null || true
+wp option delete huismoke_other hui_smoke_option >/dev/null || true
 echo "PASS uninstall"
 
 if [ "$BLOCKED" = "1" ]; then

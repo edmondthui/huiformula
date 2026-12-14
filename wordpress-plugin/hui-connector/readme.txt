@@ -39,7 +39,7 @@ All endpoints live under `/wp-json/hui/v1` and require a logged-in WordPress use
 
 * `GET /status` (needs `edit_posts`): plugin version, WordPress version, the detected SEO plugin, whether the user can manage options, and whether a physical `robots.txt` or `llms.txt` file exists in the site root.
 * `GET /meta/<id>` (needs permission to edit that post or page): the stored `seo_title`, `meta_description`, `canonical`, `noindex` and `jsonld`. Unset values are `null`. Values are returned as stored; title templates are not rendered.
-* `POST /meta/<id>` (same permission): send any of those fields as JSON. An empty string clears a text field. `noindex` is `true`, `false`, or `null` to go back to the SEO plugin's default. `jsonld` is a JSON string of at most 20 KB. The response is the values read back after the write.
+* `POST /meta/<id>` (same permission; changing `canonical` or `noindex` also needs a user who can edit other people's posts, that is an Editor or Administrator): send any of those fields as JSON. An empty string clears a text field. `noindex` is `true`, `false`, or `null` to go back to the SEO plugin's default. `jsonld` is a JSON string of at most 20 KB. The response is the values read back after the write.
 
 = Where values are stored =
 
@@ -67,7 +67,7 @@ HUI Connector writes to the same fields your SEO plugin's editor box writes to. 
 
 = What is removed when I delete the plugin? =
 
-Only data the plugin stored itself: post meta starting with `_hui_` and options starting with `hui_`. Values written to your SEO plugin stay.
+Only data the plugin stored itself: the post meta `_hui_seo_title`, `_hui_meta_description`, `_hui_canonical`, `_hui_noindex` and `_hui_jsonld`. Values written to your SEO plugin stay.
 
 == Changelog ==
 

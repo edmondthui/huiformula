@@ -211,6 +211,16 @@ class HUI_Meta {
 			$params = array();
 		}
 
+		// Canonical and noindex can take a page out of search results, so they
+		// need an Editor-level user, as the SEO plugins' own advanced settings do.
+		if ( array_key_exists( 'canonical', $params ) || array_key_exists( 'noindex', $params ) ) {
+			$type_object = get_post_type_object( $post->post_type );
+			$others_cap  = ( $type_object && isset( $type_object->cap->edit_others_posts ) ) ? $type_object->cap->edit_others_posts : 'edit_others_posts';
+			if ( ! current_user_can( $others_cap ) ) {
+				return new WP_Error( 'hui_forbidden_advanced', 'Changing canonical or noindex needs a user who can edit other people\'s posts (Editor or Administrator).', array( 'status' => 403 ) );
+			}
+		}
+
 		$seo_fields = array();
 		$has_jsonld = false;
 		$jsonld     = '';
@@ -447,13 +457,14 @@ class HUI_Meta {
 	 *
 	 * The stored string is decoded and re-encoded with JSON_HEX_TAG, so "<"
 	 * and ">" leave as < / > and nothing stored can close the
-	 * script element. Unparseable data is never printed.
+	 * script element. Unparseable data is never printed, and nothing is
+	 * printed while a password-protected post is still locked.
 	 *
 	 * @return void
 	 */
 	public static function print_jsonld() {
 		$post_id = self::singular_id();
-		if ( ! $post_id ) {
+		if ( ! $post_id || post_password_required( $post_id ) ) {
 			return;
 		}
 		$decoded = self::decode_jsonld( get_post_meta( $post_id, self::JSONLD_KEY, true ) );
