@@ -1,0 +1,47 @@
+import { desc, eq, inArray, and } from "drizzle-orm";
+import { isBetaUser } from "@/lib/beta";
+import type { Db } from "@/lib/db/client";
+import { subscriptions, user } from "@/lib/db/schema";
+import { BETA_MAX_SITES, PLANS, siteLimit, type PlanId } from "@/lib/billing/plans";
+
+/** Subscription statuses that grant paid access (`past_due` = Stripe is still retrying the card). */
+export const ACCESS_STATUSES = ["active", "trialing", "past_due"] as const;
+
+export type Entitlement = {
+  source: "subscription" | "beta" | "none";
+  plan: PlanId | null;
+  status: string | null;
+  /** Max sites; null = unlimited (Agency pays per extra site). */
+  siteLimit: number | null;
+  articlesPerSite: number;
+  canManageBilling: boolean;
+};
+
+const NONE: Entitlement = { source: "none", plan: null, status: null, siteLimit: 0, articlesPerSite: 0, canManageBilling: false };
+
+export function hasPaidAccess(e: Entitlement): boolean {
+  return e.source !== "none";
+}
+
+/** What an account may use: a live subscription wins, then the verified beta list, else nothing. */
+export async function getAccountEntitlement(db: Db, u: { id: string; email: string; emailVerified: boolean }): Promise<Entitlement> {
+  const [sub] = await db
+    .select({ plan: subscriptions.plan, status: subscriptions.status })
+    .from(subscriptions)
+    .where(and(eq(subscriptions.accountId, u.id), inArray(subscriptions.status, [...ACCESS_STATUSES])))
+    .orderBy(desc(subscriptions.updatedAt))
+    .limit(1);
+  if (sub) {
+    return { source: "subscription", plan: sub.plan, status: sub.status, siteLimit: siteLimit(sub.plan), articlesPerSite: PLANS[sub.plan].articlesPerSite, canManageBilling: true };
+  }
+  if (u.emailVerified && isBetaUser(u.email)) {
+    return { source: "beta", plan: "agency", status: null, siteLimit: BETA_MAX_SITES, articlesPerSite: PLANS.agency.articlesPerSite, canManageBilling: false };
+  }
+  return NONE;
+}
+
+/** Same, loading the user row first; an unknown account has no entitlement. */
+export async function getAccountEntitlementById(db: Db, accountId: string): Promise<Entitlement> {
+  const [row] = await db.select({ id: user.id, email: user.email, emailVerified: user.emailVerified }).from(user).where(eq(user.id, accountId));
+  return row ? getAccountEntitlement(db, row) : NONE;
+}

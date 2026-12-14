@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { sites, user } from "@/lib/db/schema";
+import { sites, subscriptions, user } from "@/lib/db/schema";
 import { isSiteEntitled } from "@/lib/daily/entitlement";
 import { createTestDb } from "../../helpers/db";
 
@@ -20,8 +20,8 @@ afterEach(() => {
   else process.env.HUI_BETA_EMAILS = saved;
 });
 
-async function addSite(accountId: string, dailyEnabled: boolean) {
-  const [s] = await db.insert(sites).values({ accountId, url: "https://e.com", domain: "e.com", dailyEnabled }).returning();
+async function addSite(accountId: string, dailyEnabled: boolean, pausedAt: Date | null = null) {
+  const [s] = await db.insert(sites).values({ accountId, url: "https://e.com", domain: "e.com", dailyEnabled, pausedAt }).returning();
   return s.id;
 }
 
@@ -40,5 +40,16 @@ describe("isSiteEntitled", () => {
   });
   it("unknown site is not entitled", async () => {
     expect(await isSiteEntitled(db, "00000000-0000-0000-0000-000000000000")).toBe(false);
+  });
+  it("paused site is not entitled even when daily is on and the owner has access", async () => {
+    expect(await isSiteEntitled(db, await addSite("beta", true, new Date()))).toBe(false);
+  });
+  it("active Starter owner's unpaused site with daily on is entitled", async () => {
+    await db.insert(subscriptions).values({ id: "s1", accountId: "plain", status: "active", plan: "starter", interval: "month" });
+    expect(await isSiteEntitled(db, await addSite("plain", true))).toBe(true);
+  });
+  it("canceled subscription on a non-beta owner is not entitled", async () => {
+    await db.insert(subscriptions).values({ id: "s1", accountId: "plain", status: "canceled", plan: "pro", interval: "month" });
+    expect(await isSiteEntitled(db, await addSite("plain", true))).toBe(false);
   });
 });

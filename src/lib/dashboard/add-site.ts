@@ -2,13 +2,15 @@ import { and, count, eq, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { runs, sites } from "@/lib/db/schema";
 import { isBetaUser } from "@/lib/beta";
+import { BETA_MAX_SITES } from "@/lib/billing/plans";
 import { BETA_SAMPLE_SIZE, estimateAuditTokens } from "@/lib/audit/estimate";
 import { InvalidUrlError, normalizeInputUrl } from "@/lib/crawl/url";
 import { releaseSpend, reserveSpend, utcDay } from "@/lib/free-audit/spend";
 
-export const BETA_MAX_SITES = 10;
 /** Same shape as FREE_TOKEN_BUDGET: worst case for one attempt of every step on 8 sample pages, plus 1.5x for a schema retry. */
 export const BETA_TOKEN_BUDGET = Math.round(estimateAuditTokens(BETA_SAMPLE_SIZE) * 1.5);
+
+export { BETA_MAX_SITES } from "@/lib/billing/plans";
 
 export type AddSiteDecision =
   | { kind: "started"; siteId: string; runId: string }

@@ -2,7 +2,7 @@ export type PlanId = "starter" | "pro" | "agency";
 export type Interval = "month" | "year";
 type KeyedPlan = PlanId | "agency_extra_site";
 
-/** Site cap for beta emails (no Stripe subscription). Also lives in dashboard/add-site until that is re-pointed here. */
+/** Site cap for beta emails (no Stripe subscription). */
 export const BETA_MAX_SITES = 10;
 
 export const PLANS: Record<
