@@ -2,13 +2,17 @@ import { describe, expect, it } from "vitest";
 import { billingCustomers, sites, stripeEvents, subscriptions } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
+/** Drizzle wraps the driver error; the Postgres constraint name is on `cause`. */
+const violates = (constraint: string) =>
+  expect.objectContaining({ cause: expect.objectContaining({ code: "23505", constraint }) });
+
 describe("billing schema", () => {
   it("rejects a second billing customer with the same stripe customer id", async () => {
     const db = await createTestDb();
     await db.insert(billingCustomers).values({ accountId: "acct_1", stripeCustomerId: "cus_1" });
     await expect(
       db.insert(billingCustomers).values({ accountId: "acct_2", stripeCustomerId: "cus_1" }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject(violates("billing_customers_stripe_customer_id_unique"));
   });
 
   it("rejects the same stripe event id twice", async () => {
@@ -16,7 +20,7 @@ describe("billing schema", () => {
     await db.insert(stripeEvents).values({ id: "evt_1", type: "customer.subscription.updated" });
     await expect(
       db.insert(stripeEvents).values({ id: "evt_1", type: "customer.subscription.updated" }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject(violates("stripe_events_pkey"));
   });
 
   it("applies subscription defaults", async () => {
