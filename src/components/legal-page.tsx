@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import { PageHeader } from "@/components/ui/section-heading";
+import { PAGE_PAD } from "@/components/ui/page-spacing";
 
 export function LegalPage({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <main className="mx-auto w-full max-w-3xl flex-1 px-5 py-24 sm:py-32 md:px-8">
+    <main className={`mx-auto w-full max-w-3xl flex-1 ${PAGE_PAD}`}>
       <PageHeader eyebrow="Legal" title={title}>
         <p className="text-sm text-fog-500">Last updated: December 13, 2026</p>
       </PageHeader>

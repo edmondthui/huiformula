@@ -8,6 +8,7 @@ import { isSkippedRun } from "@/lib/daily/run-display";
 import { db } from "@/lib/db/client";
 import { realtimeForRun } from "@/lib/realtime/token";
 import { buildReportView, getOwnedRun } from "@/lib/report/view";
+import { PAGE_PAD } from "@/components/ui/page-spacing";
 
 // Session, DB and params are all request-time data: read only inside this component, under <Suspense>.
 async function AuditContent({ params }: { params: Promise<{ runId: string }> }) {
@@ -41,7 +42,7 @@ async function AuditContent({ params }: { params: Promise<{ runId: string }> }) 
 
 export default function AuditPage(props: PageProps<"/audits/[runId]">) {
   return (
-    <main className="mx-auto w-full max-w-3xl flex-1 px-5 py-10 sm:py-14">
+    <main className={`mx-auto w-full max-w-3xl flex-1 ${PAGE_PAD}`}>
       <Suspense fallback={<p role="status" className="text-muted-foreground">Loading your audit.</p>}>
         <AuditContent params={props.params} />
       </Suspense>

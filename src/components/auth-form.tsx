@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
 import { safeRedirectPath } from "@/lib/safe-redirect";
+import { PAGE_PAD } from "@/components/ui/page-spacing";
 
 const input =
   "h-11 w-full rounded-full border border-ink-600 bg-ink-950/60 px-4 text-base text-fog-100 outline-none transition-colors placeholder:text-fog-600 focus:border-accent-500/60 focus-visible:outline-none";
@@ -61,7 +62,7 @@ export function AuthForm({ mode, googleEnabled = false }: { mode: "sign-up" | "s
   }
 
   return (
-    <main className="mx-auto w-full max-w-md flex-1 px-5 py-20 sm:py-28">
+    <main className={`mx-auto w-full max-w-md flex-1 ${PAGE_PAD}`}>
       <div className="card-hairline glass relative overflow-hidden rounded-3xl px-6 py-10 sm:px-10">
       <div aria-hidden className="pointer-events-none absolute inset-0 opacity-70" style={{ background: "radial-gradient(80% 60% at 50% 0%, #9bfd5c1a 0%, transparent 70%)" }} />
       <div className="relative">

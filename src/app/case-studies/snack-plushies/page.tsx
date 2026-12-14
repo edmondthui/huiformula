@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import { AuditCta } from "@/components/home/audit-cta";
 import { Eyebrow } from "@/components/ui/eyebrow";
+import { PAGE_PAD } from "@/components/ui/page-spacing";
 
 export const metadata: Metadata = {
   title: "Case study: Snack Plushies | HUI",
@@ -70,7 +71,7 @@ function CompareTable({ caption, head, data }: { caption: string; head: [string,
 export default function SnackPlushiesCaseStudy() {
   const max = Math.max(...monthlyClicks.map((m) => m.clicks));
   return (
-    <main className="mx-auto w-full max-w-3xl flex-1 px-5 py-24 sm:py-32 md:px-8">
+    <main className={`mx-auto w-full max-w-3xl flex-1 ${PAGE_PAD}`}>
       <div className="flex flex-wrap items-center gap-3">
         <Eyebrow>Case study</Eyebrow>
         <span className="rounded-full bg-fog-100 px-3 py-1.5">

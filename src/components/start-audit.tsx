@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { DENIAL_MESSAGE } from "@/lib/free-audit/messages";
 import { AuditScan, displayDomain } from "./audit-scan";
 import { UrlForm } from "./url-form";
+import { PAGE_PAD } from "@/components/ui/page-spacing";
 
 type Outcome = { kind: "working" } | { kind: "denied"; reason: string };
 
@@ -50,7 +51,7 @@ export function StartAudit() {
 
   if (outcome.kind === "working") {
     return (
-      <main className="mx-auto w-full max-w-xl flex-1 px-5 py-16 sm:py-20" aria-busy="true">
+      <main className={`mx-auto w-full max-w-xl flex-1 ${PAGE_PAD}`} aria-busy="true">
         <h1 className="font-heading text-3xl font-semibold">Starting your audit</h1>
         <p role="status" className="mt-3 break-all text-muted-foreground">Checking {url} with HUI.</p>
         <div className="mt-10">
@@ -65,7 +66,7 @@ export function StartAudit() {
     return <InvalidUrl url={url} />;
   }
   return (
-    <main className="mx-auto w-full max-w-md flex-1 px-5 py-20">
+    <main className={`mx-auto w-full max-w-md flex-1 ${PAGE_PAD}`}>
       <h1 className="font-heading text-3xl font-semibold">Your audit has not started</h1>
       <p role="alert" className="mt-3">{DENIAL_MESSAGE[reason] ?? "Something went wrong reaching HUI. Please try again."}</p>
       <div className="mt-6 flex gap-4 text-sm">
@@ -80,7 +81,7 @@ export function StartAudit() {
 
 function InvalidUrl({ url }: { url: string }) {
   return (
-    <main className="mx-auto w-full max-w-xl flex-1 px-5 py-20">
+    <main className={`mx-auto w-full max-w-xl flex-1 ${PAGE_PAD}`}>
       <h1 className="font-heading text-3xl font-semibold">Check the website address</h1>
       <div className="mt-6">
         <UrlForm initialUrl={url} initialError={DENIAL_MESSAGE.invalid_url} />

@@ -3,6 +3,7 @@
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
+import { PAGE_PAD } from "@/components/ui/page-spacing";
 
 export function VerifyPanel() {
   const params = useSearchParams();
@@ -17,7 +18,7 @@ export function VerifyPanel() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-md flex-1 px-5 py-20 sm:py-28">
+    <main className={`mx-auto w-full max-w-md flex-1 ${PAGE_PAD}`}>
       <div className="card-hairline glass rounded-3xl px-6 py-10 sm:px-10">
       <h1 className="text-3xl font-semibold">Check your inbox</h1>
       <p className="mt-3 text-muted-foreground">

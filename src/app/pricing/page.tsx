@@ -5,6 +5,7 @@ import { PlanGrid } from "@/components/pricing/plan-grid";
 import { VerifyNotice } from "@/components/pricing/verify-notice";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { isBillingConfigured } from "@/lib/billing/stripe";
+import { PAGE_PAD } from "@/components/ui/page-spacing";
 
 /** PageHeader's format, with the short-screen variants so the plan cards' prices and buttons stay above the fold. */
 function PricingHeader() {
@@ -27,7 +28,7 @@ function PricingHeader() {
 
 export default function PricingPage({ searchParams }: { searchParams: Promise<{ billing?: string }> }) {
   return (
-    <main className="mx-auto w-full max-w-6xl flex-1 px-5 py-14 sm:py-20 md:px-8 short:py-8 tiny:py-5 squat:py-6">
+    <main className={`mx-auto w-full max-w-6xl flex-1 ${PAGE_PAD}`}>
       {/* Read when the page renders (at build for this static page): set the Stripe key, then redeploy. */}
       <PlanGrid
         checkoutOpen={isBillingConfigured()}
