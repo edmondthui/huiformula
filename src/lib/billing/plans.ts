@@ -17,6 +17,9 @@ export const PLANS: Record<
 /** Agency charges this per site beyond the 10 included. */
 export const EXTRA_SITE_CENTS = { month: 1900, year: 19000 } as const;
 
+/** Done-for-you "from" price per site per month (sold by call, not through checkout). */
+export const DONE_FOR_YOU_FROM_CENTS = 79900;
+
 const KEYED: KeyedPlan[] = ["starter", "pro", "agency", "agency_extra_site"];
 
 /** Stripe Price lookup key, e.g. `hui_pro_monthly`, `hui_agency_extra_site_annual`. */

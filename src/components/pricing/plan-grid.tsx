@@ -4,7 +4,7 @@ import { cn } from "cn";
 import { Check } from "lucide-react";
 import { useState } from "react";
 import { startCheckout } from "@/app/billing/actions";
-import { EXTRA_SITE_CENTS, type Interval, PLANS, type PlanId } from "@/lib/billing/plans";
+import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, type Interval, PLANS, type PlanId } from "@/lib/billing/plans";
 
 const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US")}`;
 const ORDER: PlanId[] = ["starter", "pro", "agency"];
@@ -32,7 +32,7 @@ export function PlanGrid() {
             aria-checked={interval === v}
             onClick={() => setInterval(v)}
             className={cn(
-              "rounded-full px-5 py-2 text-sm font-semibold transition-colors duration-200",
+              "rounded-full px-5 py-2 text-sm font-semibold outline-none transition-colors duration-200 focus-visible:ring-3 focus-visible:ring-ring/50",
               interval === v ? "bg-accent-500 text-ink-950" : "text-fog-400 hover:text-fog-100",
             )}
           >
@@ -64,7 +64,7 @@ export function PlanGrid() {
               <form action={startCheckout} className="mt-6">
                 <input type="hidden" name="plan" value={id} />
                 <input type="hidden" name="interval" value={interval} />
-                <button type="submit" className="w-full rounded-full bg-accent-500 px-5 py-2.5 text-sm font-semibold text-ink-950 transition-colors duration-200 hover:bg-accent-400">
+                <button type="submit" className="w-full rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50 bg-accent-500 px-5 py-2.5 text-sm font-semibold text-ink-950 transition-colors duration-200 hover:bg-accent-400">
                   Choose {p.name}
                 </button>
               </form>
@@ -73,11 +73,14 @@ export function PlanGrid() {
         })}
         <article className="card-hairline glass flex flex-col rounded-3xl p-6">
           <h3 className="text-xl font-semibold text-fog-100">Done-for-you</h3>
-          <p className="mt-3 text-lg font-semibold text-fog-100">Custom</p>
-          <p className="mt-5 flex-1 text-sm leading-relaxed text-fog-400">We run HUI on your sites for you. Tell us what you need and we will scope it.</p>
+          <p className="mt-3 text-lg font-semibold text-fog-100">{`from ${usd(DONE_FOR_YOU_FROM_CENTS)}/site/mo`}</p>
+          <ul className="mt-5 flex flex-1 flex-col gap-2.5 text-sm text-fog-400">
+            <Feature>8 articles/site/month, human-reviewed</Feature>
+            <Feature>We run HUI for you: fixes, articles and a monthly report</Feature>
+          </ul>
           <a
             href="mailto:hello@huiformula.com?subject=Done-for-you"
-            className="mt-6 block w-full rounded-full border border-ink-600 px-5 py-2.5 text-center text-sm font-semibold text-fog-100 transition-colors duration-200 hover:border-accent-500/50 hover:text-accent-300"
+            className="mt-6 block w-full rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50 border border-ink-600 px-5 py-2.5 text-center text-sm font-semibold text-fog-100 transition-colors duration-200 hover:border-accent-500/50 hover:text-accent-300"
           >
             Book a call
           </a>

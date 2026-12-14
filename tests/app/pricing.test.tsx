@@ -10,6 +10,19 @@ import { VerifyNotice } from "@/components/pricing/verify-notice";
 const card = (name: string) => screen.getByRole("heading", { level: 3, name }).closest("article") as HTMLElement;
 
 describe("pricing page", () => {
+  it("Done-for-you shows the from price and features on both intervals, with no checkout form", async () => {
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    for (let i = 0; i < 2; i++) {
+      const dfy = card("Done-for-you");
+      expect(within(dfy).getByText("from $799/site/mo")).toBeTruthy();
+      expect(within(dfy).getByText("8 articles/site/month, human-reviewed")).toBeTruthy();
+      expect(within(dfy).getByText("We run HUI for you: fixes, articles and a monthly report")).toBeTruthy();
+      expect(dfy.querySelector("form")).toBeNull();
+      expect(within(dfy).getByRole("link", { name: "Book a call" })).toBeTruthy();
+      if (i === 0) await userEvent.click(screen.getByRole("radio", { name: "Monthly" }));
+    }
+  });
+
   it("defaults to Annual and shows annual prices", () => {
     render(<PricingPage searchParams={Promise.resolve({})} />);
     expect(screen.getByRole("radio", { name: "Annual" }).getAttribute("aria-checked")).toBe("true");
