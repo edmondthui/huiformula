@@ -21,6 +21,29 @@ export const CHANGE_TYPES = [
 ] as const;
 export type ChangeType = (typeof CHANGE_TYPES)[number];
 
+/** What each change type is called in the product. */
+export const CHANGE_TYPE_LABEL: Record<ChangeType, string> = {
+  seo_title: "SEO title",
+  meta_description: "Meta description",
+  image_alt: "Image alt text",
+  broken_link_fix: "Broken link",
+  canonical: "Canonical URL",
+  content_edit: "Section rewrite",
+  faq_section: "FAQ section",
+  summary_block: "Summary",
+  internal_link: "Internal link",
+  excerpt: "Excerpt",
+  post_terms: "Categories and tags",
+  slug_change: "Page address",
+  redirect: "Redirect",
+  noindex: "Search visibility",
+  schema_jsonld: "Structured data",
+  robots_txt: "robots.txt",
+  llms_txt: "llms.txt",
+  site_tagline: "Site tagline",
+  seo_template: "Title template",
+};
+
 /** Types that are never applied automatically, whatever the owner's auto switches say. */
 export const NEVER_AUTO: ChangeType[] = ["noindex", "slug_change", "robots_txt", "seo_template"];
 

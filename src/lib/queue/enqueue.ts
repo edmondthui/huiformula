@@ -1,8 +1,10 @@
 import { idempotencyKeys, tasks } from "@trigger.dev/sdk";
 import { eq } from "drizzle-orm";
 import { db as defaultDb, type Db } from "@/lib/db/client";
-import { changeItems } from "@/lib/db/schema";
+import { isAccountBeta } from "@/lib/beta";
+import { changeItems, runs, sites } from "@/lib/db/schema";
 import type { changeItem } from "@/trigger/change-item";
+import type { proposeChangesTask } from "@/trigger/propose-changes";
 
 export const changeItemKeyName = (itemId: string, action: "apply" | "undo", updatedAt: Date) =>
   `change:${itemId}:${action}:${updatedAt.getTime()}`;
@@ -21,4 +23,39 @@ export async function enqueueChangeItem(itemId: string, action: "apply" | "undo"
   if (!item) throw new Error("change item not found");
   const idempotencyKey = await idempotencyKeys.create(changeItemKeyName(itemId, action, item.updatedAt), { scope: "global" });
   await tasks.trigger<typeof changeItem>("change-item", { itemId, action }, { idempotencyKey, concurrencyKey: item.siteId });
+}
+
+export const proposeKeyName = (sourceRunId: string) => `propose:${sourceRunId}`;
+
+/** Hands a succeeded run to the `propose-changes` task; one proposal run per source run. */
+export async function enqueueProposals(siteId: string, sourceRunId: string): Promise<void> {
+  const idempotencyKey = await idempotencyKeys.create(proposeKeyName(sourceRunId), { scope: "global" });
+  await tasks.trigger<typeof proposeChangesTask>("propose-changes", { siteId, sourceRunId }, { idempotencyKey });
+}
+
+/**
+ * Called after a daily run or an audit finishes: proposals follow a succeeded daily run or a
+ * succeeded `beta`/`paid` audit of a beta owner. Never throws (the source run must not fail
+ * because of it); logs the error name only. True when the hand-off was made.
+ */
+export async function proposeAfterRun(
+  database: Db,
+  runId: string,
+  trigger: (siteId: string, sourceRunId: string) => Promise<void> = enqueueProposals,
+): Promise<boolean> {
+  try {
+    const [row] = await database
+      .select({ siteId: runs.siteId, type: runs.type, mode: runs.mode, status: runs.status, accountId: sites.accountId })
+      .from(runs)
+      .innerJoin(sites, eq(sites.id, runs.siteId))
+      .where(eq(runs.id, runId));
+    if (!row || row.status !== "succeeded") return false;
+    const eligible = row.type === "daily" || (row.type === "audit" && (row.mode === "beta" || row.mode === "paid"));
+    if (!eligible || !(await isAccountBeta(database, row.accountId))) return false;
+    await trigger(row.siteId, runId);
+    return true;
+  } catch (err) {
+    console.warn("proposal enqueue failed", err instanceof Error ? err.name : "unknown");
+    return false;
+  }
 }

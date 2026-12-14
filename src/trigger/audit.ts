@@ -8,6 +8,7 @@ import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { notifyFreeAuditFinished } from "@/lib/free-audit/notify";
+import { proposeAfterRun } from "@/lib/queue/enqueue";
 
 const MAX_ATTEMPTS = 3;
 
@@ -59,6 +60,8 @@ export const auditRun = task({
     try {
       await executeAudit(payload.runId, deps);
       await notifyFreeAuditFinished(db, payload.runId); // best-effort, never throws
+      // Change proposals after a beta/paid audit of a beta owner; never throws, never fails this run.
+      await proposeAfterRun(db, payload.runId);
     } catch (err) {
       // executeAudit recorded the sanitized error (status failed unless a retry is coming).
       if (isRetryableError(err)) throw err; // Trigger retries; the run stays running meanwhile.

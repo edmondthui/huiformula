@@ -8,6 +8,7 @@ import { notifyDailyOutcome } from "@/lib/daily/notify";
 import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { fetchGscData, refreshAccessToken } from "@/lib/gsc/client";
+import { proposeAfterRun } from "@/lib/queue/enqueue";
 
 const MAX_ATTEMPTS = 3;
 
@@ -49,6 +50,8 @@ export const dailyRun = task({
     try {
       await executeDailyRun(payload.runId, deps);
       await notifyBestEffort(payload.runId);
+      // Change proposals for beta owners; never throws, never fails this run.
+      await proposeAfterRun(db, payload.runId);
     } catch (err) {
       // executeDailyRun recorded the sanitized error (status failed unless a retry is coming).
       if (isRetryableError(err)) throw err; // Trigger retries; the run stays running meanwhile.
