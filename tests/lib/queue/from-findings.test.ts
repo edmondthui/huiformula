@@ -92,6 +92,10 @@ describe("MISSING_CANONICAL", () => {
     expect(spec.build(null)).toEqual({ value: `${ORIGIN}/a/` });
   });
 
+  it("never proposes a self-canonical for a query-string variant", () => {
+    expect(deterministicDrafts([f("MISSING_CANONICAL", `${ORIGIN}/a/?replytocom=12`)], [], site())).toEqual([]);
+  });
+
   it("leaves a canonical that has been set since alone", () => {
     const [spec] = deterministicDrafts([f("MISSING_CANONICAL", `${ORIGIN}/a/`)], [], site());
     expect(spec.build(`${ORIGIN}/other/`)).toBeNull();
@@ -231,6 +235,35 @@ describe("NO_LLMS_TXT", () => {
     expect(spec.build(null)!.value.split("\n").filter((l) => l.startsWith("- ["))).toHaveLength(50);
   });
 
+  it("leaves out pages with robots none or a canonical pointing elsewhere", () => {
+    const extra = [
+      home,
+      snap(`${ORIGIN}/none/`, { robotsMeta: "none" }),
+      snap(`${ORIGIN}/dup/`, { canonical: `${ORIGIN}/beans/` }),
+      snap(`${ORIGIN}/self/`, { canonical: `${ORIGIN}/self` }),
+    ];
+    const out = deterministicDrafts([f("NO_LLMS_TXT")], extra, site())[0].build(null)!.value;
+    expect(out).not.toContain("/none/");
+    expect(out).not.toContain("/dup/");
+    expect(out).toContain(`(${ORIGIN}/self/)`);
+  });
+
+  it("percent-encodes parentheses and spaces in link URLs", () => {
+    const out = deterministicDrafts([f("NO_LLMS_TXT")], [home, snap(`${ORIGIN}/a_(b) c/`, { title: "Odd" })], site())[0].build(null)!.value;
+    expect(out).toContain(`- [Odd](${ORIGIN}/a_%28b%29%20c/)`);
+  });
+
+  it("stops adding pages before the file gets too long, instead of dropping it", () => {
+    const long = "x".repeat(150);
+    const many = [home, ...Array.from({ length: 50 }, (_, i) => snap(`${ORIGIN}/p${String(i).padStart(2, "0")}/`, { title: long, metaDescription: long.repeat(2) }))];
+    const [spec] = deterministicDrafts([f("NO_LLMS_TXT")], many, site());
+    const out = spec.build(null)!.value;
+    expect(out.length).toBeLessThanOrEqual(20_000);
+    const count = out.split("\n").filter((l) => l.startsWith("- [")).length;
+    expect(count).toBeGreaterThan(10);
+    expect(count).toBeLessThan(51);
+  });
+
   it("makes no item when an llms.txt exists now", () => {
     const [spec] = deterministicDrafts([f("NO_LLMS_TXT")], pages, site());
     expect(spec.build("# Existing")).toBeNull();
@@ -239,11 +272,13 @@ describe("NO_LLMS_TXT", () => {
 
 describe("seo_template", () => {
   const posts = Array.from({ length: 5 }, (_, i) => `${ORIGIN}/post-${i}/`);
-  const titles = posts.map((url, i) => f("TITLE_LENGTH", url, { title: `A very long post title number ${i} about coffee | Shop Example`, length: 70 }));
+  const titles = posts.map((url, i) => f("TITLE_LENGTH", url, { title: `A very long post title number ${i} about fresh coffee beans | Shop Example`, length: 70 }));
   const postTypes = new Map(posts.map((u) => [u, "post" as const]));
+  const homeSnap = snap(`${ORIGIN}/`, { jsonLd: [{ raw: "", parsed: { "@type": "WebSite", name: "shop example " }, error: null }] });
+  const named = [homeSnap];
 
   it("proposes the post template without the site name when 5 post titles share the suffix", () => {
-    const specs = deterministicDrafts(titles, [], site({ templates: true, objectTypes: postTypes }));
+    const specs = deterministicDrafts(titles, named, site({ templates: true, objectTypes: postTypes }));
     expect(specs).toHaveLength(1);
     expect(specs[0]).toMatchObject({ type: "seo_template", url: `${ORIGIN}/`, target: { templateKey: "post" }, findingCode: "TITLE_LENGTH" });
     expect(specs[0].build("%%title%% %%page%% %%sep%% %%sitename%%")).toEqual({ value: "%%title%% %%page%%" });
@@ -253,12 +288,29 @@ describe("seo_template", () => {
   });
 
   it("needs five on the same kind, the same suffix, and template support", () => {
-    expect(deterministicDrafts(titles.slice(0, 4), [], site({ templates: true, objectTypes: postTypes }))).toEqual([]);
-    expect(deterministicDrafts(titles, [], site({ templates: false, objectTypes: postTypes }))).toEqual([]);
+    expect(deterministicDrafts(titles.slice(0, 4), named, site({ templates: true, objectTypes: postTypes }))).toEqual([]);
+    expect(deterministicDrafts(titles, named, site({ templates: false, objectTypes: postTypes }))).toEqual([]);
     const mixed = new Map(posts.map((u, i) => [u, i < 3 ? ("post" as const) : ("page" as const)]));
-    expect(deterministicDrafts(titles, [], site({ templates: true, objectTypes: mixed }))).toEqual([]);
+    expect(deterministicDrafts(titles, named, site({ templates: true, objectTypes: mixed }))).toEqual([]);
     const otherSuffix = titles.map((t, i) => (i === 0 ? f("TITLE_LENGTH", t.url, { title: "Something else - Other" }) : t));
-    expect(deterministicDrafts(otherSuffix, [], site({ templates: true, objectTypes: postTypes }))).toEqual([]);
+    expect(deterministicDrafts(otherSuffix, named, site({ templates: true, objectTypes: postTypes }))).toEqual([]);
+  });
+
+  it("counts only titles that are too long", () => {
+    const short = posts.map((url, i) => f("TITLE_LENGTH", url, { title: `Post ${i} | Shop Example`, length: 21 }));
+    expect(deterministicDrafts(short, named, site({ templates: true, objectTypes: postTypes }))).toEqual([]);
+  });
+
+  it("needs the shared suffix to be the site's name", () => {
+    const other = [snap(`${ORIGIN}/`, { jsonLd: [{ raw: "", parsed: { "@type": "WebSite", name: "Another Name" }, error: null }] })];
+    expect(deterministicDrafts(titles, other, site({ templates: true, objectTypes: postTypes }))).toEqual([]);
+    expect(deterministicDrafts(titles, [], site({ templates: true, objectTypes: postTypes }))).toEqual([]);
+  });
+
+  it("works from snapshot titles when the finding has no evidence (daily runs)", () => {
+    const pages = posts.map((url, i) => snap(url, { title: `A very long post title number ${i} about fresh coffee beans | Shop Example` }));
+    const bare = posts.map((url) => f("TITLE_LENGTH", url));
+    expect(deterministicDrafts(bare, [...named, ...pages], site({ templates: true, objectTypes: postTypes }))).toHaveLength(1);
   });
 
   it("removes a leading site name too", () => {

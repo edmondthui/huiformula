@@ -7,7 +7,9 @@ import { changeItems, connections, dailyReadouts, findings, pageSnapshots, pageS
 import { rejectItem } from "@/lib/queue/items";
 import { NOT_FOUND_YET, proposeChanges, type AiProposer, type ProposeDeps } from "@/lib/queue/propose";
 import type { ChangeTarget, ChangeType } from "@/lib/queue/types";
+import { capabilitiesFor, wordpressConnector } from "@/lib/connectors/wordpress";
 import { createTestDb } from "../../helpers/db";
+import { fakeWordPress } from "../../helpers/fake-wp";
 
 const ORIGIN = "https://shop.example";
 let db: Db;
@@ -374,5 +376,35 @@ describe("connection", () => {
     expect(conn.status).toBe("error");
     expect(connector.read).toHaveBeenCalledTimes(1);
     expect(await items()).toEqual([]);
+  });
+
+  it("the WordPress connector throws on a rejected login during read; nothing after it is auto-approved", async () => {
+    const wp = fakeWordPress({ origin: ORIGIN });
+    wp.addPost({ id: 2, slug: "p2" });
+    const status = { pluginVersion: "1.1.0", seoPlugin: "yoast" as const, canManageOptions: true };
+    const real = wordpressConnector(
+      { wpUrl: ORIGIN, wpUser: wp.user, password: "wrong password", ...status, capabilities: capabilitiesFor(status) },
+      wp.fetch,
+    );
+    // The real read with a revoked password throws (it is not an ok:false result).
+    await expect(real.read("canonical", { url: `${ORIGIN}/p2/`, objectType: "post", objectId: 2 })).rejects.toMatchObject({ authFailed: true });
+
+    await db.insert(connections).values({ siteId, platform: "wordpress", status: "active", wpUrl: ORIGIN, wpUser: "u", secretEnc: "x", capabilities: [] });
+    await db.insert(siteSettings).values({ siteId, autoTypes: ["canonical"] });
+    const run = await auditRun([{ code: "MISSING_CANONICAL", url: `${ORIGIN}/p1/` }, { code: "MISSING_CANONICAL", url: `${ORIGIN}/p2/` }]);
+    let reads = 0;
+    const connector: Connector = {
+      platform: "wordpress",
+      supports: () => true,
+      resolve: async (url) => ({ url, objectType: "post", objectId: url.endsWith("/p1/") ? 1 : 2 }),
+      // p1 reads fine; p2 goes through the real connector with the revoked password.
+      read: async (type, target) => (++reads === 1 ? { ok: true, value: null } : real.read(type, target)),
+    };
+    await propose(run, { connector });
+    const rows = await items();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: "pending", auto: false });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect((await db.select().from(connections))[0].status).toBe("error");
   });
 });

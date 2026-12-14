@@ -50,10 +50,25 @@ export interface DraftSpec {
 const trimSlash = (u: string) => u.replace(/\/+$/, "");
 const collapse = (s: string) => s.replace(/\s+/g, " ").trim();
 const is2xx = (p: PageSnapshot) => p.status >= 200 && p.status <= 299;
-const noindex = (p: PageSnapshot) => /noindex/i.test(p.robotsMeta ?? "") || /noindex/i.test(p.xRobotsTag ?? "");
+/** `noindex`, or `none` (= noindex, nofollow), in the robots meta tag or header. */
+const noindex = (p: PageSnapshot) => [p.robotsMeta, p.xRobotsTag].some((v) => /\b(noindex|none)\b/i.test(v ?? ""));
+/** The page names another URL as its main version. */
+const canonicalElsewhere = (p: PageSnapshot) => p.canonical !== null && p.canonical.trim() !== "" && trimSlash(p.canonical.trim()) !== trimSlash(p.url);
 const isHtml = (p: PageSnapshot) => p.contentType === null || /html/i.test(p.contentType);
 
 const MAX_LLMS_PAGES = 50;
+/** `sanitizeLlmsTxt`'s limit. */
+const LLMS_MAX_CHARS = 20_000;
+/** Titles longer than this are what TITLE_LENGTH flags as too long (shorter ones are too short). */
+const TITLE_TOO_LONG = 60;
+
+function hasQuery(url: string): boolean {
+  try {
+    return new URL(url).search !== "";
+  } catch {
+    return true;
+  }
+}
 const TEMPLATE_MIN_TITLES = 5;
 /** Title separators SEO plugins use between the title and the site name. */
 const SEPARATORS = "-|–—·•:»~/";
@@ -76,7 +91,8 @@ export function deterministicDrafts(findings: SourceFinding[], snapshots: PageSn
         if (f.url) specs.push(...brokenLinkDrafts(f, byUrl));
         break;
       case "MISSING_CANONICAL":
-        if (f.url) specs.push(canonicalDraft(f.url));
+        // A query variant (?replytocom=…) must never call itself the main version.
+        if (f.url && !hasQuery(f.url)) specs.push(canonicalDraft(f.url));
         break;
       case "NOINDEX_HOME":
         if (f.url) specs.push(noindexHomeDraft(f.url));
@@ -96,7 +112,9 @@ export function deterministicDrafts(findings: SourceFinding[], snapshots: PageSn
       // NOINDEX_PAGE and ROBOTS_BLOCKS_ALL: whether they are deliberate is the owner's call.
     }
   }
-  if (site.templates && site.objectTypes) specs.push(...templateDrafts(findings, root, site.objectTypes));
+  if (site.templates && site.objectTypes) {
+    specs.push(...templateDrafts(findings, byUrl, siteName(root, findHome(root, snapshots)), root, site.objectTypes));
+  }
   return specs;
 }
 
@@ -277,6 +295,9 @@ function findHome(root: string, snapshots: PageSnapshot[]): PageSnapshot | null 
 /** One line of markdown text: no tags, brackets or line breaks. */
 const mdText = (s: string) => collapse(s.replace(/[<>]/g, "").replace(/\[/g, "(").replace(/\]/g, ")"));
 
+/** A URL safe inside a markdown link target: parentheses and whitespace percent-encoded. */
+const mdUrl = (url: string) => url.replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\s/g, (c) => encodeURIComponent(c));
+
 /** The site's name: WebSite/Organization JSON-LD on the home page, else the home page title, else the host. */
 function siteName(root: string, home: PageSnapshot | null): string {
   for (const block of home?.jsonLd ?? []) {
@@ -296,17 +317,22 @@ function siteName(root: string, home: PageSnapshot | null): string {
 function llmsDraft(root: string, snapshots: PageSnapshot[]): DraftSpec | null {
   const home = findHome(root, snapshots);
   const pages = snapshots
-    .filter((p) => is2xx(p) && isHtml(p) && !noindex(p))
+    .filter((p) => is2xx(p) && isHtml(p) && !noindex(p) && !canonicalElsewhere(p))
     .sort((a, b) => (a === home ? -1 : b === home ? 1 : a.url.localeCompare(b.url)))
     .slice(0, MAX_LLMS_PAGES);
   const lines = [`# ${siteName(root, home)}`, ""];
   const homeDesc = home?.metaDescription ? mdText(home.metaDescription) : "";
   if (homeDesc) lines.push(`> ${homeDesc}`, "");
   lines.push("## Pages", "");
+  let length = lines.join("\n").length;
   for (const p of pages) {
     const title = (p.title && mdText(p.title)) || p.url;
     const desc = p.metaDescription ? mdText(p.metaDescription) : "";
-    lines.push(`- [${title}](${p.url})${desc ? `: ${desc}` : ""}`);
+    const line = `- [${title}](${mdUrl(p.url)})${desc ? `: ${desc}` : ""}`;
+    // Stop before the file gets too long, rather than losing the whole file.
+    if (length + 1 + line.length > LLMS_MAX_CHARS) break;
+    lines.push(line);
+    length += 1 + line.length;
   }
   const text = sanitizeLlmsTxt(lines.join("\n"));
   if (text === null) return null;
@@ -339,14 +365,28 @@ export function templateWithoutSiteName(template: string): string | null {
   return out === "" ? null : out;
 }
 
-function templateDrafts(findings: SourceFinding[], root: string, objectTypes: DraftSite["objectTypes"] & object): DraftSpec[] {
+function templateDrafts(
+  findings: SourceFinding[],
+  byUrl: Map<string, PageSnapshot>,
+  name: string,
+  root: string,
+  objectTypes: NonNullable<DraftSite["objectTypes"]>,
+): DraftSpec[] {
+  const wantName = collapse(name).toLowerCase();
   const groups = new Map<string, { kind: "post" | "page"; suffix: string; count: number }>();
   for (const f of findings) {
-    if (f.code !== "TITLE_LENGTH" || !f.url || typeof f.evidence.title !== "string") continue;
+    if (f.code !== "TITLE_LENGTH" || !f.url) continue;
+    // Daily findings carry no evidence: the page's snapshot has the title.
+    const raw = typeof f.evidence.title === "string" ? f.evidence.title : byUrl.get(trimSlash(f.url))?.title;
+    if (typeof raw !== "string") continue;
+    const title = raw.trim();
+    // Only titles that are too long: removing the site name can't help a title that is too short.
+    if (title.length <= TITLE_TOO_LONG) continue;
     const kind = objectTypes.get(f.url);
     if (kind !== "post" && kind !== "page") continue;
-    const m = SUFFIX.exec(f.evidence.title.trim());
-    if (!m) continue;
+    const m = SUFFIX.exec(title);
+    // The shared ending must be the site's own name, the part the template adds.
+    if (!m || collapse(m[3]).toLowerCase() !== wantName) continue;
     const suffix = `${m[2]} ${m[3]}`;
     const key = `${kind}\n${suffix}`;
     const g = groups.get(key) ?? { kind, suffix, count: 0 };
