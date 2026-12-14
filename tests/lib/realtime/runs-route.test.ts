@@ -1,4 +1,6 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PAUSED_RUN_MESSAGE } from "@/lib/daily/run-display";
 import type { Db } from "@/lib/db/client";
 import { runs, sites } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
@@ -73,5 +75,15 @@ describe("GET /api/runs/[runId] realtime", () => {
   it("finished runs get no token", async () => {
     const id = await seed("run_1", "succeeded");
     expect((await (await call(id)).json()).realtime).toBeNull();
+  });
+});
+
+describe("GET /api/runs/[runId] skipped audit", () => {
+  it("a paid audit skipped because its site was paused reads as skipped with its reason, no report", async () => {
+    const id = await seed("run_1", "succeeded");
+    await state.db.update(runs).set({ error: PAUSED_RUN_MESSAGE }).where(eq(runs.id, id));
+    const body = await (await call(id)).json();
+    expect(body).toMatchObject({ status: "skipped", error: PAUSED_RUN_MESSAGE, realtime: null });
+    expect(body.report).toBeUndefined();
   });
 });

@@ -1,9 +1,10 @@
 import type { generateText, LanguageModel } from "ai";
-import { and, eq, inArray, ne, or } from "drizzle-orm";
+import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { TokenBudget } from "@/lib/ai/budget";
 import { sanitizeError } from "@/lib/ai/providers";
 import type { StepRecorder } from "@/lib/ai/run-ai-step";
 import type { crawlSite } from "@/lib/crawl/crawler";
+import { PAUSED_RUN_MESSAGE } from "@/lib/daily/run-display";
 import type { Db } from "@/lib/db/client";
 import { auditReports, findings as findingsTable, pageSnapshots, runs, sites } from "@/lib/db/schema";
 import { releaseFreeAuditClaim } from "@/lib/free-audit/claim";
@@ -128,11 +129,15 @@ export function isSupportedRunMode(mode: string): boolean {
   return mode === "free" || mode === "beta" || mode === "paid";
 }
 
-export async function executeAudit(runId: string, deps: AuditDeps): Promise<void> {
+/**
+ * Runs the audit. Returns "paused" when a paid audit was refused because its site is paused (over the
+ * plan's site limit): the run ended cleanly as skipped, nothing was crawled or spent. Else "done".
+ */
+export async function executeAudit(runId: string, deps: AuditDeps): Promise<"done" | "paused"> {
   const { db } = deps;
   const claimId = deps.claimId ?? "local";
   try {
-    await runAudit(runId, deps, claimId);
+    return await runAudit(runId, deps, claimId);
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
     const secrets = [...(deps.secrets ?? []), ...(deps.pagespeedKey ? [deps.pagespeedKey] : [])];
@@ -173,9 +178,13 @@ export async function recordRunFailure(
   }
 }
 
+const sitePaused = sql`exists (select 1 from ${sites} where ${sites.id} = ${runs.siteId} and ${sites.pausedAt} is not null)`;
+
 /**
  * Atomic claim: a fresh run, or a retry attempt by the same execution. Anything else
  * (succeeded, failed, owned by another execution) returns false and must do no work.
+ * A paid audit is claimed only while its site is not paused (over the plan's site limit), so a
+ * pause committed before the claim stops it (see `endPausedAudit`).
  */
 export async function claimRun(db: Db, runId: string, claimId: string, at: Date): Promise<boolean> {
   const claimed = await db
@@ -185,20 +194,46 @@ export async function claimRun(db: Db, runId: string, claimId: string, at: Date)
       and(
         eq(runs.id, runId),
         or(eq(runs.status, "queued"), and(eq(runs.status, "running"), eq(runs.claimedBy, claimId))),
+        or(ne(runs.mode, "paid"), sql`not ${sitePaused}`),
       ),
     )
     .returning({ id: runs.id });
   return claimed.length > 0;
 }
 
-async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promise<void> {
+/**
+ * Ends a paid audit whose site is paused, before it ran: stored as `succeeded` with
+ * PAUSED_RUN_MESSAGE (shown as "skipped", like a paused daily run), no retry. Leaving queued/running
+ * releases its budget from the owner's monthly cap (`monthlyTokensCommitted`); it spent nothing.
+ * Only a run still waiting to start (or running under this claim). True when it ended the run.
+ */
+export async function endPausedAudit(db: Db, runId: string, claimId: string, at: Date): Promise<boolean> {
+  const ended = await db
+    .update(runs)
+    .set({ status: "succeeded", error: PAUSED_RUN_MESSAGE, internalError: null, finishedAt: at })
+    .where(
+      and(
+        eq(runs.id, runId),
+        eq(runs.mode, "paid"),
+        or(eq(runs.status, "queued"), and(eq(runs.status, "running"), eq(runs.claimedBy, claimId))),
+        sitePaused,
+      ),
+    )
+    .returning({ id: runs.id });
+  return ended.length > 0;
+}
+
+async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promise<"done" | "paused"> {
   const { db } = deps;
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
   if (!run) throw new Error(`run ${runId} not found`);
   const [site] = await db.select().from(sites).where(eq(sites.id, run.siteId));
   if (!site) throw new Error(`site for run ${runId} not found`);
 
-  if (!(await claimRun(db, runId, claimId, deps.now()))) return;
+  if (!(await claimRun(db, runId, claimId, deps.now()))) {
+    // Refused because a paid audit's site is paused? End it cleanly as skipped.
+    return (await endPausedAudit(db, runId, claimId, deps.now())) ? "paused" : "done";
+  }
 
   const stage = async (name: AuditStage) => {
     try {
@@ -339,4 +374,5 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
     // Blocked / no pages: nothing was measured, so the free audit is given back (R17).
     if (noEvidence) await releaseFreeAuditClaim(tx, runId, at);
   });
+  return "done";
 }

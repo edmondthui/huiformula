@@ -125,6 +125,52 @@ describe("a paused site (over the plan's site limit)", () => {
   });
 });
 
+describe("switches on a paused site", () => {
+  const pause = () => db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+  const connectWithSwitches = async () => {
+    await expect(connectWp(siteId, {}, form())).rejects.toThrow(settings("wp=connected"));
+    await expect(saveAutoTypes(siteId, ["seo_title", "meta_description", "excerpt"])).rejects.toThrow(settings("auto=saved"));
+    expect(await autoTypes()).toEqual(["seo_title", "meta_description", "excerpt"]);
+  };
+
+  it("turning types off is allowed", async () => {
+    await connectWithSwitches();
+    await pause();
+    await expect(saveAutoTypes(siteId, ["meta_description"])).rejects.toThrow(settings("auto=saved"));
+    expect(await autoTypes()).toEqual(["meta_description"]);
+    await expect(saveAutoTypes(siteId, [])).rejects.toThrow(settings("auto=saved"));
+    expect(await autoTypes()).toEqual([]);
+  });
+
+  it("saving the same set changes nothing and is allowed", async () => {
+    await connectWithSwitches();
+    await pause();
+    await expect(saveAutoTypes(siteId, ["excerpt", "seo_title", "meta_description"])).rejects.toThrow(settings("auto=saved"));
+    expect(await autoTypes()).toEqual(["seo_title", "meta_description", "excerpt"]);
+  });
+
+  it("turning a type on is refused with the paused message", async () => {
+    await expect(connectWp(siteId, {}, form())).rejects.toThrow(settings("wp=connected"));
+    await expect(saveAutoTypes(siteId, ["seo_title"])).rejects.toThrow(settings("auto=saved"));
+    await pause();
+    await expect(saveAutoTypes(siteId, ["seo_title", "excerpt"])).rejects.toThrow(settings("auto=paused"));
+    expect(await autoTypes()).toEqual(["seo_title"]);
+  });
+
+  it("a mix that turns one type off and another on is refused, and changes nothing", async () => {
+    await expect(connectWp(siteId, {}, form())).rejects.toThrow(settings("wp=connected"));
+    await expect(saveAutoTypes(siteId, ["seo_title", "meta_description"])).rejects.toThrow(settings("auto=saved"));
+    await pause();
+    await expect(saveAutoTypes(siteId, ["seo_title", "excerpt"])).rejects.toThrow(settings("auto=paused"));
+    expect(await autoTypes()).toEqual(["seo_title", "meta_description"]);
+  });
+
+  it("bad input is still refused as invalid", async () => {
+    await pause();
+    await expect(saveAutoTypes(siteId, [42] as unknown as string[])).rejects.toThrow(settings("auto=invalid"));
+  });
+});
+
 describe("connectWp", () => {
   it("connects, stores the password encrypted, and goes back to settings", async () => {
     await expect(connectWp(siteId, {}, form())).rejects.toThrow(settings("wp=connected"));

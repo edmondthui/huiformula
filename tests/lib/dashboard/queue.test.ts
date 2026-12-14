@@ -17,6 +17,7 @@ import {
   STATUS_LABEL,
 } from "@/lib/dashboard/queue";
 import type { PageSnapshot } from "@/lib/crawl/types";
+import { PAUSED_RUN_MESSAGE } from "@/lib/daily/run-display";
 import { CHANGE_TYPE_LABEL, type ChangeTarget } from "@/lib/queue/types";
 import { createTestDb } from "../../helpers/db";
 
@@ -308,6 +309,16 @@ describe("propose state", () => {
     await run("daily", "failed", minutesAgo(10));
     await run("audit", "succeeded", minutesAgo(5), otherId);
     expect((await latestSourceRun(db, siteId))?.id).toBe(daily.id);
+  });
+
+  it("a run skipped because the site was paused is never a source and never counts as recent", async () => {
+    const daily = await run("daily", "succeeded", minutesAgo(300));
+    for (const type of ["daily", "audit"] as const) {
+      const skipped = await run(type, "succeeded", minutesAgo(10));
+      await db.update(runs).set({ error: PAUSED_RUN_MESSAGE }).where(eq(runs.id, skipped.id));
+    }
+    expect((await latestSourceRun(db, siteId))?.id).toBe(daily.id);
+    expect(await proposedRecently(db, siteId, NOW)).toBe(false);
   });
 
   it("a proposal run in the last hour counts as recent", async () => {

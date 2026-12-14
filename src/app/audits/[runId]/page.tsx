@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { AuditProgress } from "@/components/audit-progress";
 import { ReportView } from "@/components/report/report-view";
 import { getSessionUser } from "@/lib/auth/auth";
+import { isSkippedRun } from "@/lib/daily/run-display";
 import { db } from "@/lib/db/client";
 import { realtimeForRun } from "@/lib/realtime/token";
 import { buildReportView, getOwnedRun } from "@/lib/report/view";
@@ -17,7 +18,9 @@ async function AuditContent({ params }: { params: Promise<{ runId: string }> }) 
   const run = await getOwnedRun(db, runId, user.id);
   if (!run) notFound();
 
-  if (run.status === "succeeded") {
+  // A paid audit skipped because its site was paused has no report: say so, never "loading".
+  const skipped = isSkippedRun(run);
+  if (run.status === "succeeded" && !skipped) {
     const report = await buildReportView(db, runId);
     if (report) return <ReportView report={report} />;
   }
@@ -29,7 +32,7 @@ async function AuditContent({ params }: { params: Promise<{ runId: string }> }) 
       domain={run.domain}
       siteUrl={run.siteUrl}
       mode={run.mode}
-      initialStatus={run.status}
+      initialStatus={skipped ? "skipped" : run.status}
       initialError={run.error}
       realtime={realtime}
     />

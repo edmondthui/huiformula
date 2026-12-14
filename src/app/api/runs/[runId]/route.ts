@@ -1,4 +1,5 @@
 import { getSessionUser } from "@/lib/auth/auth";
+import { displayRunStatus, isSkippedRun } from "@/lib/daily/run-display";
 import { db } from "@/lib/db/client";
 import { realtimeForRun } from "@/lib/realtime/token";
 import { buildReportView, getOwnedRun } from "@/lib/report/view";
@@ -12,14 +13,16 @@ export async function GET(req: Request, ctx: RouteContext<"/api/runs/[runId]">):
   const run = await getOwnedRun(db, runId, user.id);
   if (!run) return Response.json({ error: "not_found" }, { status: 404 });
 
-  const report = run.status === "succeeded" ? await buildReportView(db, runId) : null;
+  // A paid audit skipped because its site was paused: status "skipped" with its reason, no report.
+  const skipped = isSkippedRun(run);
+  const report = run.status === "succeeded" && !skipped ? await buildReportView(db, runId) : null;
   // Only reached for the owner (getOwnedRun above); finished runs have nothing left to stream.
   const realtime = run.status === "queued" || run.status === "running" ? await realtimeForRun(run.triggerRunId) : null;
   return Response.json({
-    status: run.status,
+    status: displayRunStatus(run),
     tokensUsed: run.tokensUsed,
     realtime,
-    ...(run.status === "failed" && run.error ? { error: run.error } : {}),
+    ...((run.status === "failed" || skipped) && run.error ? { error: run.error } : {}),
     ...(report ? { report } : {}),
   });
 }

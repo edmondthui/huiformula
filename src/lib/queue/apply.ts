@@ -14,7 +14,7 @@
  * `ConnectorError` fails the item with its (scrubbed) message; when the connector knows what a
  * failed write left on the site (`liveValue`), the message says what is live now.
  */
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { markConnectionError } from "@/lib/connectors/connections";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
@@ -22,7 +22,7 @@ import { normalizeValue } from "@/lib/connectors/values";
 import { AUTH_MESSAGE } from "@/lib/connectors/wp-client";
 import { decryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { changeItems, connections } from "@/lib/db/schema";
+import { changeItems, connections, sites } from "@/lib/db/schema";
 
 export const UNDO_CHANGED_MESSAGE = "Changed since HUI applied it; not undone.";
 export const AUTH_FAILED_ITEM_MESSAGE =
@@ -32,11 +32,13 @@ export const DIFFERENT_MESSAGE = "WordPress saved something different from what 
 const UNDO_DIFFERENT_MESSAGE = "WordPress saved something different from the old value, so this wasn't undone.";
 const APPLY_ABANDONED_MESSAGE = "HUI couldn't finish making this change. Refresh to try again.";
 const UNDO_ABANDONED_MESSAGE = "HUI couldn't finish the undo. Try Undo again later.";
+/** Shown on an apply refused because its site is paused (over the plan's site limit); the item went back to pending. */
+export const PAUSED_ITEM_MESSAGE = "Paused: this site is over your plan's site limit. Approve it again once your plan allows it.";
 const GENERIC_MESSAGE = "HUI couldn't make this change on WordPress.";
 const MAX_ERROR = 500;
 const MAX_LIVE_SHOWN = 200;
 
-export type ApplyResult = "applied" | "stale" | "failed" | "skipped";
+export type ApplyResult = "applied" | "stale" | "failed" | "skipped" | "paused";
 export type UndoResult = "rolled_back" | "changed" | "failed" | "skipped";
 type Item = typeof changeItems.$inferSelect;
 
@@ -73,6 +75,13 @@ function canWrite(connector: Connector, item: Item): connector is Connector & { 
  * `approved`) makes a second concurrent call a no-op. `reclaim` lets a later attempt of the
  * same task take an item whose earlier attempt died mid-way (the task queue runs one item per
  * site at a time, so nothing else can hold the claim).
+ *
+ * A paused site (over the plan's site limit) gets no automatic writes: the claim requires the
+ * site not to be paused, so a pause committed before the claim stops the apply. The item goes back
+ * to `pending` with PAUSED_ITEM_MESSAGE (`"paused"`), nothing is read or written, and the owner can
+ * approve it again once unpaused. A retry whose earlier attempt already sent the write (the claim
+ * was kept) still finishes, since HUI's value may be live. Undo is not gated: it puts back the
+ * owner's earlier value.
  */
 export async function applyItem(
   db: Db,
@@ -82,6 +91,8 @@ export async function applyItem(
   opts: { reclaim?: boolean } = {},
 ): Promise<ApplyResult> {
   const claimedAt = now();
+  const sitePaused = sql`exists (select 1 from ${sites} where ${sites.id} = ${changeItems.siteId} and ${sites.pausedAt} is not null)`;
+  const siteNotPaused = sql`not ${sitePaused}`;
   const [item] = await db
     .update(changeItems)
     .set({ appliedAt: claimedAt, updatedAt: claimedAt })
@@ -90,11 +101,28 @@ export async function applyItem(
         eq(changeItems.id, itemId),
         eq(changeItems.status, "approved"),
         eq(changeItems.mode, "wordpress"),
-        opts.reclaim ? undefined : isNull(changeItems.appliedAt),
+        // Unclaimed: only while the site is not paused. A reclaim of a claim kept after the write
+        // was sent finishes regardless (the write may have landed).
+        opts.reclaim ? or(isNotNull(changeItems.appliedAt), siteNotPaused) : and(isNull(changeItems.appliedAt), siteNotPaused),
       ),
     )
     .returning();
-  if (!item) return "skipped";
+  if (!item) {
+    const refused = await db
+      .update(changeItems)
+      .set({ status: "pending", approvedBy: null, approvedAt: null, error: PAUSED_ITEM_MESSAGE, updatedAt: now() })
+      .where(
+        and(
+          eq(changeItems.id, itemId),
+          eq(changeItems.status, "approved"),
+          eq(changeItems.mode, "wordpress"),
+          isNull(changeItems.appliedAt),
+          sitePaused,
+        ),
+      )
+      .returning({ id: changeItems.id });
+    return refused.length > 0 ? "paused" : "skipped";
+  }
 
   /**
    * Only while the item is still ours: approved and claimed by this call (`applied_at` is this

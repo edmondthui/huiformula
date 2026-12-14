@@ -44,7 +44,7 @@ export function settingsFlash(query: Query, wpError?: string): { text: string; e
     case "saved":
       return { text: "Automatic fixes saved." };
     case "paused":
-      return { text: PAUSED_SITE_LABEL, error: true };
+      return { text: `${PAUSED_SITE_LABEL}. You can turn automatic fixes off, but not on, until your plan allows this site again.`, error: true };
     case "invalid":
       return { text: "Those settings were not valid, so nothing was saved.", error: true };
   }
@@ -111,7 +111,7 @@ export async function SettingsContent({
       </section>
       {paid && paused ? (
         <p role="status" className="rounded-xl border bg-card px-5 py-3 text-sm">
-          {PAUSED_SITE_LABEL}. Automatic fixes and proposals don&apos;t run, and connection or switch changes are off, until your plan allows this site again.
+          {PAUSED_SITE_LABEL}. Automatic fixes and proposals don&apos;t run, and you can&apos;t connect WordPress or turn automatic fixes on, until your plan allows this site again. You can still turn automatic fixes off or disconnect.
         </p>
       ) : null}
       {paid ? (
