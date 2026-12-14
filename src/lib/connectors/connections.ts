@@ -11,7 +11,7 @@ import { connections, siteSettings, sites } from "@/lib/db/schema";
 import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 import { ConnectorError } from "./types";
 import { capabilitiesFor, versionAtLeast, type ConnectionStatus, type SeoPlugin } from "./wordpress";
-import { AUTH_MESSAGE, wpClient, WpError, type WpClient } from "./wp-client";
+import { AUTH_MESSAGE, CONNECTOR_USER_AGENT, wpClient, WpError, type WpClient } from "./wp-client";
 
 export const CAPABILITY_MESSAGE =
   "That WordPress user can't edit posts and pages. Use an Administrator or Editor account.";
@@ -94,6 +94,32 @@ function normalizeWpUrl(input: string, site: { url: string; domain: string }): s
   if (!allowed.has(bare(host))) return null;
   const path = url.pathname.replace(/^\/(wp-admin(\/.*)?|wp-login\.php)$/i, "/").replace(/\/+$/, "");
   return path === "" ? `https://${host}` : "subfolder";
+}
+
+/**
+ * Many sites redirect `example.com` to `www.example.com` (or the reverse). HUI never follows
+ * a redirect with credentials, so before connecting it asks the REST index once, without any,
+ * and switches to the `www.` twin when that is exactly where WordPress points. Any other
+ * answer (no redirect, another host, a path change, an error) keeps the address as given.
+ */
+export async function settleWpUrl(wpUrl: string, fetch: FetchLike = safeFetch): Promise<string> {
+  try {
+    const from = new URL(wpUrl);
+    const res = await fetch(`${from.origin}/wp-json/`, {
+      headers: { Accept: "application/json", "User-Agent": CONNECTOR_USER_AGENT },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status < 300 || res.status >= 400) return wpUrl;
+    const location = res.headers.get("location");
+    if (!location) return wpUrl;
+    const to = new URL(location, `${from.origin}/wp-json/`);
+    const host = to.hostname.toLowerCase().replace(/\.$/, "");
+    const twin = host !== from.hostname && bare(host) === bare(from.hostname);
+    if (to.protocol !== "https:" || to.port !== "" || !twin || !/^\/wp-json\/?$/.test(to.pathname)) return wpUrl;
+    return `https://${host}`;
+  } catch {
+    return wpUrl;
+  }
 }
 
 /**
@@ -217,14 +243,16 @@ export async function connectWordPress(
 ): Promise<ConnectResult> {
   const [site] = await db.select().from(sites).where(eq(sites.id, siteId));
   if (!site) return { ok: false, error: "Site not found." };
-  const wpUrl = normalizeWpUrl(input.wpUrl, site);
-  if (!wpUrl) return { ok: false, error: wrongHostMessage(site.domain) };
-  if (wpUrl === "subfolder") return { ok: false, error: SUBFOLDER_MESSAGE };
+  const typed = normalizeWpUrl(input.wpUrl, site);
+  if (!typed) return { ok: false, error: wrongHostMessage(site.domain) };
+  if (typed === "subfolder") return { ok: false, error: SUBFOLDER_MESSAGE };
   const wpUser = input.wpUser.trim();
   const password = input.appPassword.trim();
   if (wpUser === "" || password === "") {
     return { ok: false, error: "Enter your WordPress username and application password." };
   }
+  // Before any password is sent: follow a www / non-www redirect to the site's real address.
+  const wpUrl = await settleWpUrl(typed, fetch);
 
   let status: ConnectionStatus;
   try {

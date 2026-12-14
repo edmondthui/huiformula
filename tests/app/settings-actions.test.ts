@@ -36,6 +36,7 @@ vi.mock("@/lib/connectors/connections", async (importOriginal) => {
     ...orig,
     connectWordPress: (db: Db, siteId: string, input: Parameters<typeof orig.connectWordPress>[2]) =>
       orig.connectWordPress(db, siteId, input, state.fetch as FetchLike),
+    settleWpUrl: (wpUrl: string) => orig.settleWpUrl(wpUrl, state.fetch as FetchLike),
   };
 });
 

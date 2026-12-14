@@ -7,6 +7,7 @@ import {
   markConnectionError,
   PLUGIN_UPDATE_MESSAGE,
   refreshConnection,
+  settleWpUrl,
 } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
 import { createSafeFetch } from "@/lib/crawl/safe-fetch";
@@ -45,6 +46,7 @@ describe("connectWordPress", () => {
     const res = await connectWordPress(db, siteId, input(wp), wp.fetch);
     expect(res).toEqual({ ok: true, pluginInstalled: true, message: null });
     expect(wp.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET https://shop.example/wp-json/",
       "GET https://shop.example/wp-json/wp/v2/users/me?context=edit",
       "GET https://shop.example/wp-json/hui/v1/status",
       expect.stringContaining("GET https://shop.example/wp-json/wp/v2/posts?context=edit&per_page=1"),
@@ -80,6 +82,25 @@ describe("connectWordPress", () => {
     expect((await connectWordPress(db, siteId, input(www), www.fetch)).ok).toBe(true);
     expect((await row()).wpUrl).toBe("https://www.shop.example");
     expect(await db.select().from(connections)).toHaveLength(1);
+  });
+
+  it("switches to the www twin when the typed address redirects there, before sending the password", async () => {
+    const www = fakeWordPress({ origin: "https://www.shop.example" });
+    www.addPost({ id: 1, slug: "hello", content: "<p>Hi</p>" });
+    const apexCalls: { url: string; auth: boolean }[] = [];
+    const fetch: typeof www.fetch = async (url, init) => {
+      const u = new URL(String(url));
+      if (u.hostname === "shop.example") {
+        const auth = new Headers(init?.headers).has("authorization");
+        apexCalls.push({ url: u.toString(), auth });
+        return new Response(null, { status: 301, headers: { location: `https://www.shop.example${u.pathname}` } });
+      }
+      return www.fetch(url, init);
+    };
+    const res = await connectWordPress(db, siteId, input(www, { wpUrl: "https://shop.example" }), fetch);
+    expect(res.ok).toBe(true);
+    expect((await row()).wpUrl).toBe("https://www.shop.example");
+    expect(apexCalls).toEqual([{ url: "https://shop.example/wp-json/", auth: false }]);
   });
 
   it("refuses another host with the exact copy and sends nothing", async () => {
@@ -188,7 +209,11 @@ describe("connectWordPress", () => {
       ok: false,
       error: "WordPress redirected; check the site address.",
     });
-    expect(moved.calls).toHaveLength(1);
+    // The password-free address check, then the first signed request: nothing follows the redirect.
+    expect(moved.calls.map((c) => c.url)).toEqual([
+      "https://shop.example/wp-json/",
+      "https://shop.example/wp-json/wp/v2/users/me?context=edit",
+    ]);
 
     const hidden = fakeWordPress();
     hidden.setIntercept((call) =>
@@ -428,5 +453,28 @@ describe("site-level capabilities and refreshConnection", () => {
     wp.calls.length = 0;
     expect(await refreshConnection(db, siteId, wp.fetch)).toMatchObject({ status: "disconnected" });
     expect(wp.calls).toHaveLength(0);
+  });
+});
+
+describe("settleWpUrl", () => {
+  const answer = (status: number, location?: string) => async () =>
+    new Response(null, { status, headers: location ? { location } : {} });
+
+  it("switches between example.com and www.example.com only when WordPress redirects there", async () => {
+    expect(await settleWpUrl("https://shop.example", answer(301, "https://www.shop.example/wp-json/"))).toBe("https://www.shop.example");
+    expect(await settleWpUrl("https://www.shop.example", answer(308, "https://shop.example/wp-json"))).toBe("https://shop.example");
+  });
+
+  it("keeps the address for no redirect, another host, http, a moved path, a port or an error", async () => {
+    const keep = "https://shop.example";
+    expect(await settleWpUrl(keep, answer(200))).toBe(keep);
+    expect(await settleWpUrl(keep, answer(301))).toBe(keep);
+    expect(await settleWpUrl(keep, answer(301, "https://evil.example/wp-json/"))).toBe(keep);
+    expect(await settleWpUrl(keep, answer(301, "https://www.shop.example.evil/wp-json/"))).toBe(keep);
+    expect(await settleWpUrl(keep, answer(301, "http://www.shop.example/wp-json/"))).toBe(keep);
+    expect(await settleWpUrl(keep, answer(301, "https://www.shop.example/"))).toBe(keep);
+    expect(await settleWpUrl(keep, answer(301, "https://www.shop.example:8443/wp-json/"))).toBe(keep);
+    expect(await settleWpUrl(keep, answer(302, "/wp-json/?x=1"))).toBe(keep);
+    expect(await settleWpUrl(keep, async () => { throw new Error("offline"); })).toBe(keep);
   });
 });
