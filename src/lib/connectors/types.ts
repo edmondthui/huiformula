@@ -38,6 +38,11 @@ export interface Connector {
    * robots.txt proposal must carry the site's Sitemap lines over; this is where to get them.
    */
   robotsTxt?(): Promise<RobotsInfo>;
+  /**
+   * The site's category names, and which one is WordPress's default ("Uncategorized" unless
+   * renamed); `defaultName` is null when WordPress didn't say. AI term proposals use only these.
+   */
+  categories?(): Promise<{ names: string[]; defaultName: string | null }>;
 }
 
 export class ConnectorError extends Error {

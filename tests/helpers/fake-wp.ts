@@ -188,6 +188,7 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
         description: state.tagline,
         show_on_front: state.pageOnFront ? "page" : "posts",
         page_on_front: state.pageOnFront,
+        default_category: 1,
       });
     }
 

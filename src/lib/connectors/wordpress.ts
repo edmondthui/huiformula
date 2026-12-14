@@ -670,6 +670,24 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     refuse("WordPress saved different terms from what HUI sent, and HUI could not put the old ones back.");
   }
 
+  async function categories(): Promise<{ names: string[]; defaultName: string | null }> {
+    const found = await client.get("/wp/v2/categories", { per_page: 100, context: "edit", _fields: "id,name" });
+    if (!Array.isArray(found)) throw new ConnectorError(UNEXPECTED);
+    const byId = new Map<number, string>();
+    for (const term of found) {
+      if (isRecord(term) && typeof term.id === "number" && typeof term.name === "string") byId.set(term.id, decodeEntities(term.name));
+    }
+    let defaultName: string | null = null;
+    try {
+      const settings = await client.get("/wp/v2/settings");
+      if (isRecord(settings) && typeof settings.default_category === "number") defaultName = byId.get(settings.default_category) ?? null;
+    } catch (err) {
+      // Settings need manage_options; without them the default category is unknown.
+      if (err instanceof ConnectorError && err.authFailed) throw err;
+    }
+    return { names: [...byId.values()], defaultName };
+  }
+
   // -------------------------------------------------------------- slug
 
   /** The post's URL with its last path segment (the slug) swapped; null when the URL doesn't end in the slug. */
@@ -1196,5 +1214,5 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     return writeSlug(target, value);
   }
 
-  return { platform: "wordpress", supports, resolve, read, write, robotsTxt };
+  return { platform: "wordpress", supports, resolve, read, write, robotsTxt, categories };
 }

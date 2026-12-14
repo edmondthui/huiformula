@@ -351,6 +351,34 @@ describe("AI hook", () => {
     expect(res.ai).toBe("ran");
   });
 
+  it("never stores a section rewrite for an empty section, nor an internal link that isn't the fixed linked form to this site", async () => {
+    const run = await auditRun([]);
+    const target = { url: `${ORIGIN}/p4/`, objectType: "post" as const, objectId: 4 };
+    const connector = fake({ read: (type) => ({ ok: true, value: type === "internal_link" ? "espresso guide" : null }) });
+    const ai: AiProposer = {
+      propose: async () => ({
+        outcome: "ran" as const,
+        drafts: [
+          { type: "content_edit" as const, target: { ...target, sectionHeading: "About" }, proposedValue: "<p>New text.</p>", reason: "r" },
+          { type: "internal_link" as const, target: { ...target, anchorText: "espresso guide", linkTo: "https://evil.example/x" }, proposedValue: '<a href="https://evil.example/x">espresso guide</a>', reason: "r" },
+          { type: "internal_link" as const, target: { ...target, anchorText: "espresso guide", linkTo: `${ORIGIN}/guide/` }, proposedValue: `<a href="${ORIGIN}/guide/" onclick="x">espresso guide</a>`, reason: "r" },
+          { type: "internal_link" as const, target: { ...target, anchorText: "espresso guide", linkTo: `${ORIGIN}/ok/` }, proposedValue: `<a href="${ORIGIN}/ok/">espresso guide</a>`, reason: "r" },
+        ],
+      }),
+    };
+    await propose(run, { connector, ai });
+    const rows = await items();
+    expect(rows.map((r) => [r.type, r.proposedValue])).toEqual([["internal_link", `<a href="${ORIGIN}/ok/">espresso guide</a>`]]);
+  });
+
+  it("a rejected WordPress login inside the AI step marks the connection", async () => {
+    const { ConnectorError } = await import("@/lib/connectors/types");
+    await db.insert(connections).values({ siteId, platform: "wordpress", status: "active", wpUrl: ORIGIN, wpUser: "u", secretEnc: "x", capabilities: [] });
+    const res = await propose(await auditRun([]), { ai: { propose: async () => { throw new ConnectorError("nope", { authFailed: true }); } } });
+    expect(res.ai).toBe("error");
+    expect((await db.select().from(connections))[0].status).toBe("error");
+  });
+
   it("an AI failure keeps the deterministic items", async () => {
     const run = await auditRun([{ code: "MISSING_CANONICAL", url: `${ORIGIN}/p1/` }]);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { runs, sites, user } from "@/lib/db/schema";
+import { aiCredentials, runs, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 const h = vi.hoisted(() => ({
@@ -71,6 +71,29 @@ describe("propose-changes task", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ status: "failed", error: PROPOSAL_FAILED_MESSAGE });
     expect(rows[0].internalError).not.toContain("secret detail");
+  });
+
+  it("hands proposeChanges an AI proposer on the owner's key: none stored → no_key, no calls", async () => {
+    h.propose.mockImplementation(async (_db: unknown, args: { proposalRunId: string }, deps: { ai?: { propose: (ctx: unknown) => Promise<unknown> } }) => {
+      expect(deps.ai).toBeDefined();
+      const out = await deps.ai!.propose({ siteId, accountId: "acct", siteUrl: "https://shop.example/", sourceRunId, proposalRunId: args.proposalRunId, findings: [{ code: "MISSING_TITLE", url: "https://shop.example/a", evidence: {} }], snapshots: [], connector: {} });
+      return { created: [], autoApproved: [], verified: { applied: 0, reopened: 0 }, ai: (out as { outcome: string }).outcome };
+    });
+    const out = await cfg.run({ siteId, sourceRunId }, { ctx: { run: { id: "run_ai" }, attempt: { number: 1 } } });
+    expect(out).toMatchObject({ ai: "no_key" });
+  });
+
+  it("a stored key that can't be decrypted logs its error name only and makes no calls", async () => {
+    await h.db.insert(aiCredentials).values({ accountId: "acct", provider: "anthropic", model: "m", keyEnc: "not-a-real-ciphertext-sk-secret", keyLast4: "cret", validatedAt: new Date() });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    h.propose.mockImplementation(async (_db: unknown, args: { proposalRunId: string }, deps: { ai?: { propose: (ctx: unknown) => Promise<unknown> } }) => {
+      const out = await deps.ai!.propose({ siteId, accountId: "acct", siteUrl: "https://shop.example/", sourceRunId, proposalRunId: args.proposalRunId, findings: [], snapshots: [], connector: {} });
+      return { created: [], autoApproved: [], verified: { applied: 0, reopened: 0 }, ai: (out as { outcome: string }).outcome };
+    });
+    const out = await cfg.run({ siteId, sourceRunId }, { ctx: { run: { id: "run_ai2" }, attempt: { number: 1 } } });
+    expect(out).toMatchObject({ ai: "no_key" });
+    expect(warn.mock.calls.flat().join(" ")).not.toContain("secret");
+    warn.mockRestore();
   });
 
   it("refuses a malformed payload", async () => {

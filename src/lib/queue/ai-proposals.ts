@@ -1,0 +1,694 @@
+/**
+ * AI proposals on the account owner's own key (Task 11). `createAiProposer` implements the
+ * `AiProposer` hook of `proposeChanges`: it drafts SEO changes from a run's findings and page
+ * snapshots, and `proposeChanges` re-reads each draft's live value, decides its mode and stores it.
+ *
+ * - Runs only when the owner has a key (`ai_credentials`) and, with a monthly cap set,
+ *   `monthlyTokensUsed + estimateProposalTokens(ctx) <= monthlyTokenCap`. HUI's own key is never used.
+ * - Every call goes through `runAiStep` against the run's token budget; the first call the
+ *   budget can't cover stops the run (`budget_hit`) and keeps the drafts made so far.
+ * - AI output is untrusted: every value passes its Task 4 sanitizer and its length limits; a
+ *   value the sanitizer would change is dropped, never stored cleaned-up. One bad value drops
+ *   only itself.
+ * - Logs carry error names only: never prompts, page text, keys or search queries.
+ */
+import type { generateText, LanguageModel } from "ai";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
+import type { z } from "zod";
+import type { TokenBudget } from "@/lib/ai/budget";
+import { monthlyTokensUsed } from "@/lib/ai/credentials";
+import { dbStepRecorder, runAiStep, type StepRecorder } from "@/lib/ai/run-ai-step";
+import { estimateTokens } from "@/lib/ai/tokens";
+import { escapeHtml } from "@/lib/connectors/content";
+import { linkedForm } from "@/lib/connectors/html-fields";
+import { sanitizePlainText } from "@/lib/connectors/sanitize";
+import { ConnectorError } from "@/lib/connectors/types";
+import { normalizeValue } from "@/lib/connectors/values";
+import type { PageSnapshot } from "@/lib/crawl/types";
+import type { Db } from "@/lib/db/client";
+import { aiCredentials, auditReports, gscWindows, runs } from "@/lib/db/schema";
+import * as P from "./ai-prompts";
+import { checkEditedValue } from "./items";
+import type { AiDraft, AiOutcome, AiProposer, ProposalContext } from "./propose";
+import { siteTarget, type ChangeTarget, type ChangeType } from "./types";
+
+/** Per-run caps. */
+export const PROPOSAL_CAPS = {
+  pageFixPages: 10,
+  imagesPerPage: 10,
+  sectionPages: 2,
+  /** THIN_CONTENT pages looked at, and sections read per page, to find a section to rewrite. */
+  sectionPagesExamined: 6,
+  sectionReads: 4,
+  faqPages: 2,
+  faqQueries: 10,
+  internalLinks: 5,
+  linkTargets: 5,
+  linkSources: 8,
+  schemaPages: 5,
+  redirects: 5,
+  redirectCandidates: 100,
+  slugs: 3,
+  termPosts: 5,
+  termLookups: 20,
+} as const;
+
+const SLUG_MAX = 75;
+const TAGLINE_MAX = 70;
+const SUMMARY_WORDS = 80;
+const WP_DEFAULT_TAGLINE = "Just another WordPress site";
+const LOSSY_SECTION = /<(img|table|figure)\b/i;
+const RATING_KEYS = new Set(["aggregateRating", "review", "reviews", "reviewRating", "ratingValue", "ratingCount", "reviewCount", "bestRating", "worstRating"]);
+const PRICE_KEYS = new Set(["price", "lowPrice", "highPrice"]);
+
+export interface AiProposerOptions {
+  accountId: string;
+  /** The proposal run: steps and token use are recorded on it. */
+  runId: string;
+  budget: TokenBudget;
+  /** The owner's default model; null when no key could be loaded (no AI calls, `no_key`). */
+  model: LanguageModel | null;
+  /** The owner's writer model (section rewrites, FAQ and summary); defaults to `model`. */
+  writerModel?: LanguageModel | null;
+  /** Injectable for tests. */
+  generate?: typeof generateText;
+  recorder?: StepRecorder;
+  now?: () => Date;
+}
+
+// ------------------------------------------------------------------ helpers
+
+const trimSlash = (u: string) => u.replace(/\/+$/, "");
+const collapse = (s: string) => s.replace(/\s+/g, " ").trim();
+const termKey = (s: string) => collapse(s).toLowerCase();
+const is2xx = (p: PageSnapshot) => p.status >= 200 && p.status <= 299;
+const isHtml = (p: PageSnapshot) => p.contentType === null || /html/i.test(p.contentType);
+const noindex = (p: PageSnapshot) => [p.robotsMeta, p.xRobotsTag].some((v) => /\b(noindex|none)\b/i.test(v ?? ""));
+const canonicalElsewhere = (p: PageSnapshot) => p.canonical !== null && p.canonical.trim() !== "" && trimSlash(p.canonical.trim()) !== trimSlash(p.url);
+const live = (p: PageSnapshot) => is2xx(p) && isHtml(p) && !noindex(p);
+const logName = (what: string, err: unknown) => console.warn(what, err instanceof Error ? err.name : "unknown");
+
+function pathOf(url: string): string | null {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return null;
+  }
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** The last path segment, decoded. */
+function slugOf(url: string): string | null {
+  const parts = (pathOf(url) ?? "").split("/").filter((s) => s !== "");
+  const last = parts.at(-1);
+  if (!last) return null;
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last;
+  }
+}
+
+/** A plain-text value its sanitizer leaves as it is, within [min, max] characters; else null. */
+function plainValue(type: ChangeType, value: unknown, min: number, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const check = checkEditedValue(type, value);
+  if (!check.ok || normalizeValue(type, check.value) !== normalizeValue(type, value)) return null;
+  return check.value.length >= min && check.value.length <= max ? check.value : null;
+}
+
+/** Plain text (a link phrase, an FAQ line, a summary) the sanitizer leaves as it is, within [min, max] characters. */
+function plainText(value: unknown, min: number, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const clean = sanitizePlainText(value, Number.MAX_SAFE_INTEGER);
+  if (clean === null || clean !== collapse(value)) return null;
+  return clean.length >= min && clean.length <= max ? clean : null;
+}
+
+/** Any other type's value, if its sanitizer leaves it as it is. */
+function cleanValue(type: ChangeType, value: string): string | null {
+  const check = checkEditedValue(type, value);
+  if (!check.ok || normalizeValue(type, check.value) !== normalizeValue(type, value)) return null;
+  return check.value;
+}
+
+/** How often `phrase` occurs as whole words in `text`. */
+function occurrences(text: string, phrase: string): number {
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return [...collapse(text).matchAll(new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "gu"))].length;
+}
+
+/** Every `@type` in a JSON-LD value (including `@graph` nodes). */
+function jsonLdTypes(v: unknown, out = new Set<string>()): Set<string> {
+  if (Array.isArray(v)) v.forEach((x) => jsonLdTypes(x, out));
+  else if (v && typeof v === "object") {
+    const obj = v as Record<string, unknown>;
+    const t = obj["@type"];
+    for (const x of Array.isArray(t) ? t : [t]) if (typeof x === "string") out.add(x);
+    if (Array.isArray(obj["@graph"])) jsonLdTypes(obj["@graph"], out);
+  }
+  return out;
+}
+
+function hasKey(v: unknown, keys: Set<string>): boolean {
+  if (Array.isArray(v)) return v.some((x) => hasKey(x, keys));
+  if (v && typeof v === "object") return Object.entries(v).some(([k, x]) => keys.has(k) || hasKey(x, keys));
+  return false;
+}
+
+/** Every price in the JSON-LD appears in the page text as written. */
+function pricesOnPage(v: unknown, text: string): boolean {
+  if (Array.isArray(v)) return v.every((x) => pricesOnPage(x, text));
+  if (v && typeof v === "object") {
+    return Object.entries(v).every(([k, x]) =>
+      PRICE_KEYS.has(k) ? (typeof x === "string" || typeof x === "number") && String(x).trim() !== "" && text.includes(String(x)) : pricesOnPage(x, text),
+    );
+  }
+  return true;
+}
+
+// ------------------------------------------------------------------ planning (pure)
+
+interface PageFixPlan {
+  page: PageSnapshot;
+  title?: { code: string; reason: string };
+  desc?: { code: string; reason: string };
+  alts: string[];
+}
+
+interface Plan {
+  pageFixes: PageFixPlan[];
+  sections: PageSnapshot[];
+  links: { targets: PageSnapshot[]; sources: PageSnapshot[]; inbound: Map<string, number> } | null;
+  schema: { page: PageSnapshot; code: string }[];
+  redirects: { broken: PageSnapshot[]; candidates: PageSnapshot[] } | null;
+  slugs: { page: PageSnapshot; slug: string }[];
+  terms: PageSnapshot[];
+  tagline: PageSnapshot | null;
+}
+
+type PlanContext = Pick<ProposalContext, "findings" | "snapshots"> & { siteUrl?: string; connector?: Pick<ProposalContext["connector"], "platform" | "supports" | "categories"> };
+
+const TITLE_REASON: Record<string, (e: Record<string, unknown>) => string> = {
+  MISSING_TITLE: () => "This page has no title.",
+  TITLE_LENGTH: (e) => `This title is ${typeof e.length === "number" ? `${e.length} characters` : "too short or too long"}; 30 to 60 characters shows in full in search results.`,
+  DUPLICATE_TITLE: () => "Other pages use the same title, so search engines can't tell them apart.",
+};
+const DESC_REASON: Record<string, (e: Record<string, unknown>) => string> = {
+  MISSING_META_DESC: () => "This page has no meta description, so search engines pick their own snippet.",
+  META_DESC_LENGTH: (e) => `This description is ${typeof e.length === "number" ? `${e.length} characters` : "too short or too long"}; 70 to 160 characters shows in full in search results.`,
+  DUPLICATE_META_DESC: () => "Other pages use the same meta description.",
+};
+
+function findHome(siteUrl: string | undefined, pages: PageSnapshot[]): PageSnapshot | null {
+  const root = siteUrl ? trimSlash(`${new URL(siteUrl).origin}/`) : null;
+  const isRoot = (u: string) => (root ? trimSlash(u) === root : (pathOf(u) ?? "") === "/");
+  return pages.find((p) => isRoot(p.url) || p.redirectChain.some(isRoot)) ?? null;
+}
+
+/** A WordPress connector that can change this type (always true when no connector is given: an upper bound). */
+const canDo = (ctx: PlanContext, type: ChangeType) => !ctx.connector || (ctx.connector.platform === "wordpress" && ctx.connector.supports(type));
+
+function plan(ctx: PlanContext): Plan {
+  const byUrl = new Map(ctx.snapshots.map((p) => [trimSlash(p.url), p]));
+  const ok = ctx.snapshots.filter(live);
+  const home = findHome(ctx.siteUrl, ok);
+  const page = (url: string | null) => (url ? byUrl.get(trimSlash(url)) : undefined);
+
+  // Page fixes: title, description and alt findings, grouped by page.
+  const fixes = new Map<string, PageFixPlan>();
+  for (const f of ctx.findings) {
+    const kind = TITLE_REASON[f.code] ? "title" : DESC_REASON[f.code] ? "desc" : f.code === "MISSING_ALT" ? "alt" : null;
+    if (!kind) continue;
+    const listed = Array.isArray(f.evidence.urls) ? f.evidence.urls.filter((u): u is string => typeof u === "string") : [];
+    const urls = f.code.startsWith("DUPLICATE_") && listed.length > 0 ? listed : f.url ? [f.url] : [];
+    for (const url of urls) {
+      const p = page(url);
+      if (!p || !live(p)) continue;
+      const key = trimSlash(p.url);
+      let fix = fixes.get(key);
+      if (!fix) {
+        if (fixes.size >= PROPOSAL_CAPS.pageFixPages) continue;
+        fix = { page: p, alts: [] };
+        fixes.set(key, fix);
+      }
+      if (kind === "title") fix.title ??= { code: f.code, reason: TITLE_REASON[f.code](f.evidence) };
+      else if (kind === "desc") fix.desc ??= { code: f.code, reason: DESC_REASON[f.code](f.evidence) };
+      else {
+        const srcs = Array.isArray(f.evidence.srcs) ? f.evidence.srcs.filter((s): s is string => typeof s === "string") : p.images.filter((i) => i.alt === null).map((i) => i.src);
+        fix.alts = [...new Set([...fix.alts, ...srcs])].slice(0, PROPOSAL_CAPS.imagesPerPage);
+      }
+    }
+  }
+
+  const sections = [
+    ...new Set(
+      ctx.findings
+        .filter((f) => f.code === "THIN_CONTENT")
+        .map((f) => page(f.url))
+        .filter((p): p is PageSnapshot => !!p && live(p) && p.h2.length + p.h3.length > 0),
+    ),
+  ].slice(0, PROPOSAL_CAPS.sectionPagesExamined);
+
+  // Internal links: pages with at most one inbound link from another crawled page.
+  const inbound = new Map<string, number>();
+  for (const p of ok) {
+    for (const l of new Set(p.internalLinks.map(trimSlash))) if (l !== trimSlash(p.url)) inbound.set(l, (inbound.get(l) ?? 0) + 1);
+  }
+  const targets = ok.filter((p) => p !== home && !canonicalElsewhere(p) && (inbound.get(trimSlash(p.url)) ?? 0) <= 1).slice(0, PROPOSAL_CAPS.linkTargets);
+  const sources = ok
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => b.p.wordCount - a.p.wordCount || a.i - b.i)
+    .map((x) => x.p)
+    .slice(0, PROPOSAL_CAPS.linkSources);
+  const links = targets.length > 0 && sources.some((s) => targets.some((t) => t !== s)) ? { targets, sources, inbound } : null;
+
+  // Schema: pages with unreadable JSON-LD, then (no structured data anywhere) the main pages.
+  const schemaPages: { page: PageSnapshot; code: string }[] = [];
+  const addSchema = (p: PageSnapshot | undefined, code: string) => {
+    if (p && live(p) && !schemaPages.some((s) => s.page === p) && schemaPages.length < PROPOSAL_CAPS.schemaPages) schemaPages.push({ page: p, code });
+  };
+  for (const f of ctx.findings) if (f.code === "INVALID_JSON_LD") addSchema(page(f.url), f.code);
+  if (ctx.findings.some((f) => f.code === "NO_STRUCTURED_DATA")) {
+    const ranked = ok
+      .map((p, i) => ({ p, i, c: inbound.get(trimSlash(p.url)) ?? 0 }))
+      .sort((a, b) => (a.p === home ? -1 : b.p === home ? 1 : b.c - a.c || a.i - b.i))
+      .map((x) => x.p);
+    for (const p of ranked) addSchema(p, "NO_STRUCTURED_DATA");
+  }
+
+  // Redirects: 404/410 addresses other pages still link to.
+  const linked = new Set(ok.flatMap((p) => p.internalLinks.map(trimSlash).filter((l) => l !== trimSlash(p.url))));
+  const broken: PageSnapshot[] = [];
+  for (const f of ctx.findings) {
+    if (f.code !== "BROKEN_PAGE" || broken.length >= PROPOSAL_CAPS.redirects) continue;
+    const p = page(f.url);
+    const status = typeof f.evidence.status === "number" ? f.evidence.status : p?.status;
+    if (!p || (status !== 404 && status !== 410) || !linked.has(trimSlash(p.url)) || broken.includes(p)) continue;
+    if (ctx.siteUrl && !sameOrigin(p.url, ctx.siteUrl)) continue;
+    const path = pathOf(p.url);
+    if (!path || path === "/" || new URL(p.url).search !== "") continue;
+    broken.push(p);
+  }
+  const candidates = ok.filter((p) => p.url.length <= 200 && !canonicalElsewhere(p) && new URL(p.url).search === "").slice(0, PROPOSAL_CAPS.redirectCandidates);
+  const redirects = broken.length > 0 && candidates.length > 0 ? { broken, candidates } : null;
+
+  const slugs = canDo(ctx, "slug_change")
+    ? ok
+        .filter((p) => p !== home)
+        .flatMap((p) => {
+          const slug = slugOf(p.url);
+          return slug && (slug.length > SLUG_MAX || /^\d+$/.test(slug)) ? [{ page: p, slug }] : [];
+        })
+    : [];
+
+  const terms = canDo(ctx, "post_terms") && (!ctx.connector || ctx.connector.categories) ? ok.filter((p) => p !== home).slice(0, PROPOSAL_CAPS.termLookups) : [];
+  const tagline = canDo(ctx, "site_tagline") ? (home ?? ok[0] ?? null) : null;
+
+  return { pageFixes: [...fixes.values()], sections, links, schema: schemaPages, redirects, slugs, terms, tagline };
+}
+
+// ------------------------------------------------------------------ estimate (Ruling P4)
+
+/** Upper bound on one call's step estimate (`estimateCallTokens` of the clipped prompt). */
+const callTokens = (s: P.Source) => estimateTokens(P.SYSTEMS[s]) + P.PROMPT_MAX[s] + P.OUTPUT_TOKENS[s];
+
+/**
+ * Expected token use of a proposal run (one attempt per call), from the findings and snapshots
+ * alone: no reads, no I/O. `faqPages` is how many pages have qualifying Search Console queries;
+ * unknown, it assumes the most. Without a connector, every WordPress-only source counts.
+ */
+export function estimateProposalTokens(ctx: PlanContext, opts: { faqPages?: number } = {}): number {
+  const p = plan(ctx);
+  const faq = Math.min(PROPOSAL_CAPS.faqPages, opts.faqPages ?? ctx.snapshots.filter(live).length);
+  return (
+    p.pageFixes.length * callTokens("pageFix") +
+    Math.min(PROPOSAL_CAPS.sectionPages, p.sections.length) * callTokens("section") +
+    faq * callTokens("faq") +
+    (p.links ? callTokens("links") : 0) +
+    p.schema.length * callTokens("schema") +
+    (p.redirects ? callTokens("redirects") : 0) +
+    Math.min(PROPOSAL_CAPS.slugs, p.slugs.length) * callTokens("slug") +
+    (p.terms.length > 0 ? callTokens("terms") : 0) +
+    (p.tagline ? callTokens("tagline") : 0)
+  );
+}
+
+// ------------------------------------------------------------------ Search Console
+
+/** Pages (crawled, live) with queries at average position 4–20 and ≥ 50 impressions in the current window. */
+async function faqTargets(db: Db, ctx: ProposalContext): Promise<{ page: PageSnapshot; queries: string[] }[]> {
+  const [window] = await db
+    .select({ rows: gscWindows.rows })
+    .from(gscWindows)
+    .where(and(eq(gscWindows.siteId, ctx.siteId), eq(gscWindows.window, "current")));
+  if (!window) return [];
+  const pages = new Map(ctx.snapshots.filter(live).map((p) => [trimSlash(p.url), p]));
+  const byPage = new Map<string, { page: PageSnapshot; impressions: number; queries: { q: string; n: number }[] }>();
+  for (const row of window.rows) {
+    if (typeof row.page !== "string" || typeof row.query !== "string") continue;
+    if (!(row.position >= 4 && row.position <= 20 && row.impressions >= 50)) continue;
+    const page = pages.get(trimSlash(row.page));
+    if (!page) continue;
+    const entry = byPage.get(trimSlash(page.url)) ?? { page, impressions: 0, queries: [] };
+    entry.impressions += row.impressions;
+    entry.queries.push({ q: row.query, n: row.impressions });
+    byPage.set(trimSlash(page.url), entry);
+  }
+  return [...byPage.values()]
+    .sort((a, b) => b.impressions - a.impressions)
+    .slice(0, PROPOSAL_CAPS.faqPages)
+    .map((e) => ({ page: e.page, queries: e.queries.sort((a, b) => b.n - a.n).slice(0, PROPOSAL_CAPS.faqQueries).map((x) => x.q) }));
+}
+
+async function lastBusinessType(db: Db, siteId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ type: auditReports.businessType })
+    .from(auditReports)
+    .innerJoin(runs, eq(runs.id, auditReports.runId))
+    .where(and(eq(runs.siteId, siteId), isNotNull(auditReports.businessType)))
+    .orderBy(desc(auditReports.createdAt))
+    .limit(1);
+  return row?.type ?? null;
+}
+
+// ------------------------------------------------------------------ the proposer
+
+class BudgetHit extends Error {}
+
+export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
+  const now = opts.now ?? (() => new Date());
+  const recorder = opts.recorder ?? dbStepRecorder(db);
+
+  return {
+    async propose(ctx: ProposalContext): Promise<{ drafts: AiDraft[]; outcome: AiOutcome }> {
+      const none = (outcome: AiOutcome) => ({ drafts: [] as AiDraft[], outcome });
+      const model = opts.model;
+      if (!model || ctx.accountId !== opts.accountId) return none("no_key");
+      const [cred] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, opts.accountId));
+      if (!cred) return none("no_key");
+
+      const faq = await faqTargets(db, ctx);
+      const estimate = estimateProposalTokens(ctx, { faqPages: faq.length });
+      if (estimate === 0) return none("nothing_to_do");
+      if (cred.cap !== null && (await monthlyTokensUsed(db, opts.accountId, now())) + estimate > cred.cap) return none("over_cap");
+
+      const p = plan(ctx);
+      const pc: P.PromptContext = { businessType: await lastBusinessType(db, ctx.siteId) };
+      const { connector } = ctx;
+      const drafts: AiDraft[] = [];
+      let calls = 0;
+
+      async function ask<T>(source: P.Source, prompt: string, schema: z.ZodType<T>, writer = false): Promise<T | null> {
+        calls++;
+        const res = await runAiStep({
+          name: `proposal_${source}`,
+          runId: opts.runId,
+          budget: opts.budget,
+          model: writer ? (opts.writerModel ?? model!) : model!,
+          schema,
+          system: P.SYSTEMS[source],
+          prompt,
+          maxOutputTokens: P.OUTPUT_TOKENS[source],
+          recorder,
+          ...(opts.generate ? { generate: opts.generate } : {}),
+        });
+        if (res.status === "skipped_budget") throw new BudgetHit();
+        if (res.status !== "ok") return null;
+        // The SDK validates against the schema; checked again here so nothing unexpected gets through.
+        const parsed = schema.safeParse(res.value);
+        return parsed.success ? parsed.data : null;
+      }
+
+      const resolved = new Map<string, Promise<ChangeTarget>>();
+      const resolve = (url: string) => {
+        if (!resolved.has(url)) {
+          resolved.set(
+            url,
+            connector.resolve(url).catch((err: unknown) => {
+              if (err instanceof ConnectorError && err.authFailed) throw err;
+              return { url, objectType: null, objectId: null };
+            }),
+          );
+        }
+        return resolved.get(url)!;
+      };
+      const read = async (type: ChangeType, target: ChangeTarget): Promise<string | null | undefined> => {
+        const r = await connector.read(type, target);
+        return r.ok ? r.value : undefined;
+      };
+      const wp = (type: ChangeType, target?: ChangeTarget) => connector.platform === "wordpress" && connector.supports(type, target);
+      const add = (type: ChangeType, target: ChangeTarget, proposedValue: string, reason: string, findingCode: string | null = null) =>
+        drafts.push({ type, target, proposedValue, reason, findingCode });
+
+      // ---------------------------------------------------------- sources
+
+      async function pageFixes() {
+        for (const fix of p.pageFixes) {
+          const target = await resolve(fix.page.url);
+          let excerpt = false;
+          if (target.objectType === "post" && wp("excerpt", target)) {
+            const current = await read("excerpt", target);
+            excerpt = current === null || (typeof current === "string" && current.trim() === "");
+          }
+          const out = await ask("pageFix", P.pageFixPrompt(pc, fix.page, { seoTitle: fix.title, metaDescription: fix.desc, alts: fix.alts, excerpt }), P.PageFixSchema);
+          if (!out) continue;
+          const title = fix.title && plainValue("seo_title", out.seoTitle, 30, 60);
+          if (fix.title && title) add("seo_title", target, title, fix.title.reason, fix.title.code);
+          const description = fix.desc && plainValue("meta_description", out.metaDescription, 70, 160);
+          if (fix.desc && description) add("meta_description", target, description, fix.desc.reason, fix.desc.code);
+          const done = new Set<string>();
+          for (const a of out.alts ?? []) {
+            if (!fix.alts.includes(a.src) || done.has(a.src)) continue;
+            const alt = plainValue("image_alt", a.alt, 1, 125);
+            if (!alt) continue;
+            done.add(a.src);
+            add("image_alt", { ...target, imageSrc: a.src }, alt, "This image has no alt text.", "MISSING_ALT");
+          }
+          const ex = excerpt ? plainValue("excerpt", out.excerpt, 1, 300) : null;
+          if (ex) add("excerpt", target, ex, "This post has no excerpt.");
+        }
+      }
+
+      async function schema() {
+        for (const { page, code } of p.schema) {
+          const target = await resolve(page.url);
+          const current = await read("schema_jsonld", target);
+          if (current === undefined) continue;
+          let hui = new Set<string>();
+          try {
+            hui = current ? jsonLdTypes(JSON.parse(current)) : hui;
+          } catch {
+            // HUI's own block unreadable: nothing of it to discount.
+          }
+          const onPage = new Set<string>();
+          for (const block of page.jsonLd) jsonLdTypes(block.parsed, onPage);
+          const existing = [...onPage].filter((t) => !hui.has(t));
+          const out = await ask("schema", P.schemaPrompt(pc, page, existing), P.SchemaJsonSchema);
+          if (!out?.jsonLd) continue;
+          const value = cleanValue("schema_jsonld", out.jsonLd);
+          if (!value) continue;
+          const obj: unknown = JSON.parse(value);
+          if ([...jsonLdTypes(obj)].some((t) => existing.includes(t))) continue;
+          if (hasKey(obj, RATING_KEYS) || !pricesOnPage(obj, page.textSample)) continue;
+          add(
+            "schema_jsonld",
+            target,
+            value,
+            code === "INVALID_JSON_LD" ? "This page's structured data can't be read. This adds a valid block HUI maintains." : "Structured data helps search engines understand this page.",
+            code,
+          );
+        }
+      }
+
+      async function redirects() {
+        if (!p.redirects) return;
+        const { broken, candidates } = p.redirects;
+        const out = await ask("redirects", P.redirectPrompt(pc, broken.map((b) => b.url), candidates), P.RedirectSchema);
+        const seen = new Set<string>();
+        for (const r of out?.redirects ?? []) {
+          const from = broken.find((b) => trimSlash(b.url) === trimSlash(r.fromUrl));
+          if (!from || r.toUrl.trim().toLowerCase() === "none") continue;
+          const to = candidates.find((c) => trimSlash(c.url) === trimSlash(r.toUrl.trim()));
+          if (!to || trimSlash(to.url) === trimSlash(from.url)) continue;
+          const value = cleanValue("redirect", to.url);
+          const fromPath = trimSlash(pathOf(from.url) ?? "");
+          if (!value || fromPath === "" || seen.has(fromPath)) continue;
+          seen.add(fromPath);
+          add("redirect", { ...siteTarget(ctx.siteUrl), fromPath }, value, `${fromPath} returns ${from.status}, but other pages still link to it.`, "BROKEN_PAGE");
+        }
+      }
+
+      async function links() {
+        if (!p.links) return;
+        const { targets, sources, inbound } = p.links;
+        const out = await ask("links", P.linksPrompt(pc, targets, sources), P.LinksSchema);
+        const seen = new Set<string>();
+        let count = 0;
+        for (const l of out?.links ?? []) {
+          if (count >= PROPOSAL_CAPS.internalLinks) break;
+          const src = sources.find((s) => trimSlash(s.url) === trimSlash(l.sourceUrl));
+          const tgt = targets.find((t) => trimSlash(t.url) === trimSlash(l.targetUrl));
+          if (!src || !tgt || src === tgt) continue;
+          if (src.internalLinks.some((x) => trimSlash(x) === trimSlash(tgt.url))) continue;
+          const phrase = plainText(l.phrase, 2, 80);
+          if (!phrase || phrase.split(" ").length > 8 || occurrences(src.textSample, phrase) !== 1) continue;
+          const key = `${trimSlash(src.url)}|${phrase.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          count++;
+          const n = inbound.get(trimSlash(tgt.url)) ?? 0;
+          add(
+            "internal_link",
+            { ...(await resolve(src.url)), anchorText: phrase, linkTo: tgt.url },
+            linkedForm(phrase, tgt.url),
+            `${n === 0 ? "No other page links" : "Only one other page links"} to ${pathOf(tgt.url) ?? tgt.url}.`,
+          );
+        }
+      }
+
+      async function sections() {
+        let done = 0;
+        for (const page of p.sections) {
+          if (done >= PROPOSAL_CAPS.sectionPages) break;
+          const target = await resolve(page.url);
+          let chosen: { heading: string; current: string } | null = null;
+          for (const heading of [...page.h2, ...page.h3].slice(0, PROPOSAL_CAPS.sectionReads)) {
+            const current = await read("content_edit", { ...target, sectionHeading: heading });
+            // Never an empty section, nor one with images, tables or figures (the write would be lossy).
+            if (typeof current !== "string" || current.trim() === "" || LOSSY_SECTION.test(current)) continue;
+            chosen = { heading, current };
+            break;
+          }
+          if (!chosen) continue;
+          done++;
+          const out = await ask("section", P.sectionPrompt(pc, page, chosen.heading, chosen.current), P.SectionSchema, true);
+          if (!out || collapse(out.heading) !== collapse(chosen.heading)) continue;
+          const value = cleanValue("content_edit", out.html);
+          if (!value || LOSSY_SECTION.test(value)) continue;
+          add(
+            "content_edit",
+            { ...target, sectionHeading: chosen.heading },
+            value,
+            "This page has little text. This rewrite of one section uses only what the page already says.",
+            "THIN_CONTENT",
+          );
+        }
+      }
+
+      async function faqAndSummary() {
+        for (const { page, queries } of faq) {
+          const target = await resolve(page.url);
+          const [faqNow, summaryNow] = [await read("faq_section", target), await read("summary_block", target)];
+          // Only where HUI's block isn't there yet (and the page could be read).
+          const wantFaq = faqNow === null;
+          const wantSummary = summaryNow === null;
+          if (!wantFaq && !wantSummary) continue;
+          const out = await ask("faq", P.faqPrompt(pc, page, queries), P.FaqSchema, true);
+          if (!out) continue;
+          const pairs = out.faq.map((x) => ({ q: plainText(x.question, 5, 200), a: plainText(x.answer, 2, 600) }));
+          if (wantFaq && pairs.length >= 3 && pairs.length <= 6 && pairs.every((x) => x.q && x.a)) {
+            const value = cleanValue("faq_section", pairs.map((x) => `<h3>${escapeHtml(x.q!)}</h3><p>${escapeHtml(x.a!)}</p>`).join(""));
+            if (value) add("faq_section", target, value, "This page shows up in searches below the top results. A short FAQ from the page's own facts answers what people search for.");
+          }
+          const summary = wantSummary ? plainText(out.summary, 20, 800) : null;
+          if (summary && summary.split(" ").length <= SUMMARY_WORDS) {
+            const value = cleanValue("summary_block", `<p>${escapeHtml(summary)}</p>`);
+            if (value) add("summary_block", target, value, "A short summary helps readers, and AI assistants, see what this page covers.");
+          }
+        }
+      }
+
+      async function slugs() {
+        let n = 0;
+        for (const { page, slug } of p.slugs) {
+          if (n >= PROPOSAL_CAPS.slugs) break;
+          const target = await resolve(page.url);
+          if ((target.objectType !== "post" && target.objectType !== "page") || !wp("slug_change", target)) continue;
+          n++;
+          const out = await ask("slug", P.slugPrompt(pc, page, slug), P.SlugSchema);
+          if (!out) continue;
+          const value = cleanValue("slug_change", out.slug.trim());
+          if (!value || value !== out.slug || value === slug) continue;
+          add("slug_change", target, value, slug.length > SLUG_MAX ? "This page address is very long." : "This page address is only numbers; a few words say what the page is.");
+        }
+      }
+
+      async function terms() {
+        if (p.terms.length === 0 || !connector.categories) return;
+        const cats = await connector.categories();
+        const fallback = cats.defaultName;
+        if (!fallback) return;
+        const options = cats.names.filter((n) => termKey(n) !== termKey(fallback));
+        if (options.length === 0) return;
+        const posts: { page: PageSnapshot; target: ChangeTarget; tags: string[] }[] = [];
+        for (const page of p.terms) {
+          if (posts.length >= PROPOSAL_CAPS.termPosts) break;
+          const target = await resolve(page.url);
+          if (target.objectType !== "post" || !wp("post_terms", target)) continue;
+          const current = await read("post_terms", target);
+          if (typeof current !== "string") continue;
+          let parsed: { categories?: unknown; tags?: unknown };
+          try {
+            parsed = JSON.parse(current) as typeof parsed;
+          } catch {
+            continue;
+          }
+          const categories = Array.isArray(parsed.categories) ? parsed.categories : [];
+          const tags = Array.isArray(parsed.tags) ? parsed.tags.filter((t): t is string => typeof t === "string") : [];
+          if (categories.length === 1 && typeof categories[0] === "string" && termKey(categories[0]) === termKey(fallback)) posts.push({ page, target, tags });
+        }
+        if (posts.length === 0) return;
+        const out = await ask("terms", P.termsPrompt(pc, options, fallback, posts.map((x) => x.page)), P.TermsSchema);
+        const done = new Set<PageSnapshot>();
+        for (const s of out?.posts ?? []) {
+          const post = posts.find((x) => trimSlash(x.page.url) === trimSlash(s.url));
+          if (!post || done.has(post.page)) continue;
+          const names = s.categories.map((c) => options.find((o) => termKey(o) === termKey(c)));
+          if (names.length === 0 || names.length > 3 || names.some((n) => n === undefined)) continue;
+          const value = cleanValue("post_terms", JSON.stringify({ categories: [...new Set(names as string[])], tags: post.tags }));
+          if (!value) continue;
+          done.add(post.page);
+          add("post_terms", post.target, value, `This post is filed only under "${fallback}".`);
+        }
+      }
+
+      async function tagline() {
+        if (!p.tagline) return;
+        const target = siteTarget(ctx.siteUrl);
+        if (!wp("site_tagline", target)) return;
+        const current = await read("site_tagline", target);
+        if (current === undefined) return;
+        const now = (current ?? "").trim();
+        if (now !== "" && now !== WP_DEFAULT_TAGLINE) return;
+        const out = await ask("tagline", P.taglinePrompt(pc, p.tagline), P.TaglineSchema);
+        const value = plainValue("site_tagline", out?.tagline, 1, TAGLINE_MAX);
+        if (value) add("site_tagline", target, value, now === "" ? "Your site has no tagline." : `Your tagline is WordPress's default, "${WP_DEFAULT_TAGLINE}".`);
+      }
+
+      // Most useful first: when the budget runs out, the rest waits for the next run.
+      const sources = [pageFixes, schema, redirects, links, sections, faqAndSummary, slugs, terms, tagline];
+      try {
+        for (const source of sources) {
+          try {
+            await source();
+          } catch (err) {
+            if (err instanceof BudgetHit || (err instanceof ConnectorError && err.authFailed)) throw err;
+            logName("proposals: AI source failed", err);
+          }
+        }
+      } catch (err) {
+        if (err instanceof BudgetHit) return { drafts, outcome: "budget_hit" };
+        throw err;
+      }
+      return { drafts, outcome: calls === 0 ? "nothing_to_do" : "ran" };
+    },
+  };
+}

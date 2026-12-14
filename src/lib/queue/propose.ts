@@ -15,7 +15,7 @@
  */
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { markConnectionError, refreshConnection } from "@/lib/connectors/connections";
-import { NOT_READABLE_FROM_HTML } from "@/lib/connectors/html-fields";
+import { linkedForm, NOT_READABLE_FROM_HTML } from "@/lib/connectors/html-fields";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import { normalizeValue } from "@/lib/connectors/values";
 import { sitemapLines } from "@/lib/connectors/wordpress";
@@ -192,7 +192,12 @@ export async function proposeChanges(
       }
     } catch (err) {
       result.ai = "error";
-      logName("proposals: AI proposer failed", err);
+      if (err instanceof ConnectorError && err.authFailed) {
+        stopped = true;
+        await markConnectionError(db, siteId, AUTH_MESSAGE);
+      } else {
+        logName("proposals: AI proposer failed", err);
+      }
     }
   }
 
@@ -225,11 +230,27 @@ export async function proposeChanges(
  * cleaned-up. A section with images, tables or figures is never rewritten (the write would be lossy).
  */
 function aiValue(draft: AiDraft, current: string | null): { value: string } | null {
-  if (draft.type === "content_edit" && current !== null && /<(img|table|figure)\b/i.test(current)) return null;
-  if (draft.type === "internal_link" || draft.type === "broken_link_fix") return { value: draft.proposedValue };
+  // An empty section can't be written back (no apply, no undo).
+  if (draft.type === "content_edit" && (current === null || current.trim() === "" || /<(img|table|figure)\b/i.test(current))) return null;
+  if (draft.type === "broken_link_fix") return { value: draft.proposedValue };
+  if (draft.type === "internal_link") {
+    // The fixed linked form of a phrase to a page on this site, nothing else.
+    const { anchorText, linkTo } = draft.target;
+    if (!anchorText || !linkTo || !sameSiteUrl(linkTo, draft.target.url)) return null;
+    return draft.proposedValue === linkedForm(anchorText, linkTo) ? { value: draft.proposedValue } : null;
+  }
   const check = checkEditedValue(draft.type, draft.proposedValue);
   if (!check.ok || normalizeValue(draft.type, check.value) !== normalizeValue(draft.type, draft.proposedValue)) return null;
   return { value: check.value };
+}
+
+function sameSiteUrl(url: string, pageUrl: string): boolean {
+  try {
+    const a = new URL(url);
+    return (a.protocol === "https:" || a.protocol === "http:") && a.host === new URL(pageUrl).host && a.username === "" && a.password === "";
+  } catch {
+    return false;
+  }
 }
 
 // ------------------------------------------------------------------ source data

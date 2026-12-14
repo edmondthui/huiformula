@@ -1,11 +1,15 @@
 import { AbortTaskRunError, task } from "@trigger.dev/sdk";
 import { and, eq, inArray } from "drizzle-orm";
+import { TokenBudget } from "@/lib/ai/budget";
+import { loadProviderConfig } from "@/lib/ai/credentials";
+import { getModel } from "@/lib/ai/providers";
 import { isRetryableError } from "@/lib/audit/pipeline";
 import { manualConnector } from "@/lib/connectors/manual";
 import { connectorForSite, livePageFetcher } from "@/lib/connectors/registry";
 import { db } from "@/lib/db/client";
-import { runs } from "@/lib/db/schema";
-import { proposeChanges } from "@/lib/queue/propose";
+import { runs, sites } from "@/lib/db/schema";
+import { createAiProposer } from "@/lib/queue/ai-proposals";
+import { proposeChanges, type AiProposer } from "@/lib/queue/propose";
 
 const MAX_ATTEMPTS = 2;
 export const PROPOSAL_TOKEN_BUDGET = 120_000;
@@ -54,8 +58,38 @@ async function proposalRun(siteId: string, triggerRunId: string): Promise<string
 }
 
 /**
- * Turns a succeeded daily run's or audit's findings into change items (Task 10; AI items in
- * Task 11). Enqueued with the idempotency key `propose:{sourceRunId}`, so one run per source run.
+ * The AI hook on the site owner's own key (never HUI's): the proposal run's token budget (what
+ * an earlier attempt spent counts), the owner's default and writer models. No key, or a key that
+ * can't be loaded, gives a proposer that makes no calls and reports `no_key`.
+ */
+async function ownerProposer(siteId: string, proposalRunId: string): Promise<AiProposer | undefined> {
+  const [site] = await db.select({ accountId: sites.accountId }).from(sites).where(eq(sites.id, siteId));
+  const [run] = await db.select({ tokenBudget: runs.tokenBudget, tokensUsed: runs.tokensUsed }).from(runs).where(eq(runs.id, proposalRunId));
+  if (!site || !run) return undefined;
+  let model: ReturnType<typeof getModel> | null = null;
+  let writerModel: ReturnType<typeof getModel> | null = null;
+  try {
+    const cfg = await loadProviderConfig(db, site.accountId, "default");
+    const writer = await loadProviderConfig(db, site.accountId, "writer");
+    if (cfg) model = getModel(cfg);
+    if (writer) writerModel = getModel(writer);
+  } catch (err) {
+    // Never the message: it could carry key material.
+    console.warn("proposals: AI key unavailable", err instanceof Error ? err.name : "unknown");
+    model = null;
+  }
+  return createAiProposer(db, {
+    accountId: site.accountId,
+    runId: proposalRunId,
+    budget: new TokenBudget(run.tokenBudget, run.tokensUsed),
+    model,
+    writerModel,
+  });
+}
+
+/**
+ * Turns a succeeded daily run's or audit's findings into change items (Task 10) and AI items on
+ * the owner's key (Task 11). Enqueued with the idempotency key `propose:{sourceRunId}`, so one run per source run.
  */
 export const proposeChangesTask = task({
   id: "propose-changes",
@@ -80,6 +114,7 @@ export const proposeChangesTask = task({
         {
           connector: () => connectorForSite(db, payload.siteId),
           pageReader: manualConnector(livePageFetcher()),
+          ai: await ownerProposer(payload.siteId, proposalRunId),
         },
       );
       await db.update(runs).set({ status: "succeeded", finishedAt: new Date() }).where(eq(runs.id, proposalRunId));
