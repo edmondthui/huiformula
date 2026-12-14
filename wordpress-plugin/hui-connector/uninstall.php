@@ -25,8 +25,13 @@ foreach ( $hui_meta_keys as $hui_meta_key ) {
 	delete_post_meta_by_key( $hui_meta_key );
 }
 
-// Options this plugin creates. Version 1.0.0 creates none.
-$hui_option_names = array();
+// Options this plugin creates. Title templates are written into the SEO
+// plugin's own options and are left alone.
+$hui_option_names = array(
+	'hui_redirects',
+	'hui_robots_txt',
+	'hui_llms_txt',
+);
 
 foreach ( $hui_option_names as $hui_option_name ) {
 	delete_option( $hui_option_name );

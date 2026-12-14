@@ -144,11 +144,25 @@ class HUI_Meta {
 	 * @param string $name Fixed file name.
 	 * @return bool
 	 */
-	private static function physical_file_exists( $name ) {
+	public static function physical_file_exists( $name ) {
 		if ( ! function_exists( 'get_home_path' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/file.php';
 		}
 		return file_exists( trailingslashit( get_home_path() ) . $name );
+	}
+
+	/**
+	 * The request's fields: the JSON body, else form fields, else nothing.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return array
+	 */
+	public static function request_params( $request ) {
+		$params = $request->get_json_params();
+		if ( ! is_array( $params ) ) {
+			$params = $request->get_body_params();
+		}
+		return is_array( $params ) ? $params : array();
 	}
 
 	/**
@@ -203,13 +217,7 @@ class HUI_Meta {
 			return $post;
 		}
 
-		$params = $request->get_json_params();
-		if ( ! is_array( $params ) ) {
-			$params = $request->get_body_params();
-		}
-		if ( ! is_array( $params ) ) {
-			$params = array();
-		}
+		$params = self::request_params( $request );
 
 		// Canonical and noindex can take a page out of search results, so they
 		// need an Editor-level user, as the SEO plugins' own advanced settings do.
