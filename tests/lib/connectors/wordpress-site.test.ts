@@ -421,3 +421,153 @@ describe("plugin 1.0.0 and Editors", () => {
     expect(wp.calls).toHaveLength(0);
   });
 });
+
+describe("writes WordPress didn't confirm (review round 1)", () => {
+  const RULES = "User-agent: *\nDisallow: /cart/";
+  const OLD = "User-agent: *\nAllow: /";
+  const fail500 = (wp: ReturnType<typeof fakeWordPress>) =>
+    wp.wpError(500, "hui_write_failed", "The text could not be saved.");
+
+  /** Applies the first matching write to the fake's state, then answers it with `answer`. */
+  function afterWrite(
+    wp: ReturnType<typeof fakeWordPress>,
+    match: (call: { method: string; path: string }) => boolean,
+    apply: (body: Record<string, unknown>, url: URL) => void,
+    answer: () => Response,
+    times = 1,
+  ) {
+    let left = times;
+    wp.setIntercept((call) => {
+      if (left === 0 || !match(call)) return undefined;
+      left--;
+      apply(call.body ?? {}, new URL(call.url));
+      return answer();
+    });
+  }
+
+  it("robots: 500 after the option was written -> old text back, transient", async () => {
+    const { c, wp } = setup();
+    wp.state.robots.text = OLD;
+    afterWrite(wp, (x) => x.method === "POST" && x.path.endsWith("/hui/v1/robots"), (b) => (wp.state.robots.text = String(b.text)), () => fail500(wp));
+    const err = await failure(c.write!("robots_txt", site(), RULES));
+    expect(wp.state.robots.text).toBe(OLD);
+    expect(err.transient).toBe(true);
+    expect(err.liveValue).toBe(OLD);
+    expect(err.message).toContain("didn't confirm");
+  });
+
+  it("robots: 500 and the restore fails too -> non-transient, liveValue is what is live", async () => {
+    const { c, wp } = setup();
+    wp.state.robots.text = OLD;
+    afterWrite(wp, (x) => x.method === "POST" && x.path.endsWith("/hui/v1/robots"), (b) => {
+      if (b.text === RULES) wp.state.robots.text = RULES;
+    }, () => fail500(wp), 2);
+    const err = await failure(c.write!("robots_txt", site(), RULES));
+    expect(wp.state.robots.text).toBe(RULES);
+    expect(err.transient).toBe(false);
+    expect(err.liveValue).toBe(RULES);
+    expect(err.message).toContain("could not put the old value back");
+  });
+
+  it("robots: timeout after the write -> old text back, transient", async () => {
+    const { c, wp } = setup();
+    wp.state.robots.text = OLD;
+    let done = false;
+    wp.setIntercept((call) => {
+      if (done || call.method !== "POST" || !call.path.endsWith("/hui/v1/robots")) return undefined;
+      done = true;
+      wp.state.robots.text = String(call.body!.text);
+      throw new DOMException("timed out", "TimeoutError");
+    });
+    const err = await failure(c.write!("robots_txt", site(), RULES));
+    expect(wp.state.robots.text).toBe(OLD);
+    expect(err.transient).toBe(true);
+    expect(err.liveValue).toBe(OLD);
+  });
+
+  it("llms: 500 after the write -> removed again", async () => {
+    const { c, wp } = setup();
+    afterWrite(wp, (x) => x.method === "POST" && x.path.endsWith("/hui/v1/llms"), (b) => (wp.state.llms.text = String(b.text)), () => fail500(wp));
+    const err = await failure(c.write!("llms_txt", site(), "# Shop"));
+    expect(wp.state.llms.text).toBeNull();
+    expect(err.transient).toBe(true);
+    expect(err.liveValue).toBeNull();
+  });
+
+  it("redirect create: 500 after saving -> deleted again", async () => {
+    const { c, wp } = setup();
+    afterWrite(wp, (x) => x.method === "POST" && x.path.endsWith("/hui/v1/redirects"), (b) => wp.state.redirects.set(String(b.from), String(b.to)), () => fail500(wp));
+    const err = await failure(c.write!("redirect", redirectTarget("/old"), "https://shop.example/new/"));
+    expect(wp.state.redirects.has("/old")).toBe(false);
+    expect(err.transient).toBe(true);
+    expect(err.liveValue).toBeNull();
+  });
+
+  it("redirect delete: 500 after deleting -> put back", async () => {
+    const { c, wp } = setup();
+    wp.state.redirects.set("/old", "https://shop.example/a/");
+    afterWrite(wp, (x) => x.method === "DELETE", (_b, url) => wp.state.redirects.delete(String(url.searchParams.get("from"))), () => fail500(wp));
+    const err = await failure(c.write!("redirect", redirectTarget("/old"), null));
+    expect(wp.state.redirects.get("/old")).toBe("https://shop.example/a/");
+    expect(err.transient).toBe(true);
+    expect(err.liveValue).toBe("https://shop.example/a/");
+  });
+
+  it("tagline: 500 after saving -> old tagline back", async () => {
+    const { c, wp } = setup();
+    afterWrite(wp, (x) => x.method === "POST" && x.path.endsWith("/wp/v2/settings"), (b) => (wp.state.tagline = String(b.description)), () => wp.wpError(500, "internal_error", "boom"));
+    const err = await failure(c.write!("site_tagline", site(), "Coffee gear"));
+    expect(wp.state.tagline).toBe("Just another WordPress site");
+    expect(err.transient).toBe(true);
+    expect(err.liveValue).toBe("Just another WordPress site");
+  });
+
+  it("a mismatch whose restore fails carries the live value", async () => {
+    const { c, wp } = setup();
+    wp.state.robots.text = OLD;
+    wp.setMangle((field, v) => (field === "robots" ? `${v}\nDisallow: /x` : v));
+    const err = await failure(c.write!("robots_txt", site(), RULES));
+    expect(err.message).toContain("could not put the old value back");
+    expect(err.liveValue).toBe(wp.state.robots.text);
+    expect(err.transient).toBe(false);
+  });
+});
+
+describe("llms.txt check failures (review round 1)", () => {
+  const TEXT = "# Shop";
+  const answerCheck = (wp: ReturnType<typeof fakeWordPress>, res: () => Response) =>
+    wp.setIntercept((call) => (call.path === "/llms.txt" ? res() : undefined));
+
+  for (const status of [503, 429]) {
+    it(`${status} from /llms.txt is a transient "couldn't check", with the old text back`, async () => {
+      const { c, wp } = setup();
+      answerCheck(wp, () => new Response("busy", { status }));
+      const err = await failure(c.write!("llms_txt", site(), TEXT));
+      expect(err.transient).toBe(true);
+      expect(err.message).toBe("HUI couldn't check /llms.txt on your site just now, so it put the old llms.txt back. Try again later.");
+      expect(wp.state.llms.text).toBeNull();
+    });
+  }
+
+  it("403 from /llms.txt mentions a firewall and is not transient", async () => {
+    const { c, wp } = setup();
+    answerCheck(wp, () => new Response("<html>Blocked</html>", { status: 403 }));
+    const err = await failure(c.write!("llms_txt", site(), TEXT));
+    expect(err.transient).toBe(false);
+    expect(err.message).toContain("firewall or security plugin");
+    expect(wp.state.llms.text).toBeNull();
+  });
+});
+
+describe("robotsTxt sitemaps (review round 1)", () => {
+  it("unions Sitemap lines from what is served and what is stored", async () => {
+    const { c, wp } = setup();
+    wp.state.robots.text = "User-agent: *\nAllow: /\nSitemap: https://shop.example/a.xml";
+    wp.setIntercept((call) =>
+      call.path === "/robots.txt" ? new Response("User-agent: *\nSitemap: https://shop.example/b.xml\n", { status: 200 }) : undefined,
+    );
+    expect((await c.robotsTxt!()).sitemaps).toEqual(["Sitemap: https://shop.example/b.xml", "Sitemap: https://shop.example/a.xml"]);
+    wp.setIntercept((call) => (call.path === "/robots.txt" ? new Response("User-agent: *\nAllow: /\n", { status: 200 }) : undefined));
+    expect((await c.robotsTxt!()).sitemaps).toEqual(["Sitemap: https://shop.example/a.xml"]);
+  });
+});

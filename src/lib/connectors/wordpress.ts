@@ -752,6 +752,85 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     }
   }
 
+  // -------------------------------------------------------------- site: recovery
+
+  /**
+   * One site-wide value being changed: how to read it, how to put `before` back, and when
+   * two values are the same. Used whenever a write's outcome isn't what was sent.
+   */
+  interface Guard {
+    /** e.g. "robots.txt", "redirect", "tagline". */
+    noun: string;
+    before: string | null;
+    read: () => Promise<string | null>;
+    restore: () => Promise<unknown>;
+    same: (a: string | null, b: string | null) => boolean;
+  }
+
+  /** The live value, or undefined when it can't be read. */
+  async function tryRead(g: Guard): Promise<string | null | undefined> {
+    try {
+      return await g.read();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Puts `before` back unless it is already there; reports what the site holds afterwards. */
+  async function restoreBefore(g: Guard): Promise<{ back: boolean; live: string | null | undefined }> {
+    let live = await tryRead(g);
+    if (live !== undefined && g.same(live, g.before)) return { back: true, live };
+    try {
+      await g.restore();
+    } catch {
+      // judged by the read below
+    }
+    live = await tryRead(g);
+    return { back: live !== undefined && g.same(live, g.before), live };
+  }
+
+  function shownValue(live: string | null | undefined): string {
+    if (live === undefined) return "HUI couldn't read what is there now. Check it in WordPress.";
+    if (live === null) return "It is now empty (the WordPress default).";
+    if (live.length <= 120 && !live.includes("\n")) return `It is now "${live}".`;
+    return "Check it in WordPress.";
+  }
+
+  /**
+   * Called when a write did not end as sent: WordPress stored something else (`mismatch`), or
+   * the write's reply never confirmed it (`unconfirmed`: 5xx, timeout, network; the change may
+   * have been made). Always fails. Transient only when the site is confirmed back at `before`
+   * after an unconfirmed write, so a retry starts from a known state.
+   */
+  async function recover(g: Guard, reason: "mismatch" | "unconfirmed"): Promise<never> {
+    const { back, live } = await restoreBefore(g);
+    const what =
+      reason === "mismatch"
+        ? `WordPress saved a different ${g.noun} from the one HUI sent`
+        : `WordPress didn't confirm the change to the ${g.noun}`;
+    if (back) {
+      throw new ConnectorError(
+        reason === "mismatch"
+          ? `${what}, so HUI put the old value back.`
+          : `${what}, so HUI made sure the old value is in place. Try again later.`,
+        { transient: reason === "unconfirmed", liveValue: live },
+      );
+    }
+    throw new ConnectorError(`${what}, and HUI could not put the old value back. ${shownValue(live)}`, {
+      liveValue: live,
+    });
+  }
+
+  /** Runs a write; a reply that doesn't confirm it (5xx, timeout, network) goes to `recover`. */
+  async function guarded<T>(g: Guard, send: () => Promise<T>): Promise<T> {
+    try {
+      return await send();
+    } catch (err) {
+      if (err instanceof ConnectorError && err.transient && !err.authFailed) return recover(g, "unconfirmed");
+      throw err;
+    }
+  }
+
   // -------------------------------------------------------------- site: redirects
 
   /** The target's `fromPath` as the plugin stores it; null unless it is a plain path that isn't the root. */
@@ -811,22 +890,15 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     const to = empty(value) ? null : redirectDestination(value);
     const before = await readRedirect(from);
     if (before === to) return;
-    const stored = await putRedirect(from, to);
-    if (stored === to) return;
-    await putBack(
-      () => putRedirect(from, before).then(() => undefined),
-      "WordPress saved a different redirect from the one HUI sent",
-    );
-  }
-
-  /** Puts the old value back after WordPress stored something else, then fails either way. */
-  async function putBack(restoreOld: () => Promise<void>, what: string, liveValue?: string | null): Promise<never> {
-    try {
-      await restoreOld();
-    } catch {
-      throw new ConnectorError(`${what}, and HUI could not put the old value back.`, { liveValue });
-    }
-    throw new ConnectorError(`${what}, so HUI put the old value back.`);
+    const g: Guard = {
+      noun: "redirect",
+      before,
+      read: () => readRedirect(from),
+      restore: () => putRedirect(from, before),
+      same: (a, b) => a === b,
+    };
+    const stored = await guarded(g, () => putRedirect(from, to));
+    if (stored !== to) await recover(g, "mismatch");
   }
 
   // -------------------------------------------------------------- site: robots.txt, llms.txt
@@ -889,14 +961,18 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     const text = fileText(type, value);
     // Removing HUI's text (an undo) is always allowed, even once a real file has appeared.
     const before = await readFile(type, text === "");
-    const saved = await postFile(type, text);
-    const undo = () => postFile(type, before.text ?? "").then(() => undefined);
-    if (normalizeValue(type, saved.text) !== normalizeValue(type, text)) {
-      return putBack(undo, `WordPress saved a different ${fileName(type)} from the one HUI sent`);
-    }
+    const g: Guard = {
+      noun: fileName(type),
+      before: before.text,
+      read: async () => (await readFile(type, true)).text,
+      restore: () => postFile(type, before.text ?? ""),
+      same: (a, b) => normalizeValue(type, a) === normalizeValue(type, b),
+    };
+    const saved = await guarded(g, () => postFile(type, text));
+    if (normalizeValue(type, saved.text) !== normalizeValue(type, text)) await recover(g, "mismatch");
     if (text === "") return { note: null };
     if (type === "llms_txt") {
-      await verifyLlms(text, undo);
+      await verifyLlms(text, g);
       return { note: null };
     }
     if (!saved.serving) {
@@ -914,32 +990,39 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
    * passes the request on. Check it as a visitor would (a query string gets past most
    * caches); if it isn't served as saved, put the old text back.
    */
-  async function verifyLlms(text: string, undo: () => Promise<void>): Promise<void> {
-    let res: { status: number; text: string };
+  async function verifyLlms(text: string, g: Guard): Promise<void> {
+    let res: { status: number; text: string } | null = null;
+    let checkTransient = false;
     try {
       res = await client.getPublic("/llms.txt", { hui_check: Date.now() });
     } catch (err) {
-      const back = await undo().then(() => true, () => false);
-      throw new ConnectorError(
-        back
-          ? "HUI couldn't check /llms.txt on your site, so it put the old llms.txt back. Try again later."
-          : "HUI couldn't check /llms.txt on your site, and couldn't put the old llms.txt back.",
-        { transient: err instanceof ConnectorError && err.transient },
-      );
+      checkTransient = err instanceof ConnectorError && err.transient;
     }
-    if (res.status === 200 && normalizeValue("llms_txt", res.text) === normalizeValue("llms_txt", text)) return;
-    const back = await undo().then(() => true, () => false);
-    if (res.status === 200) {
-      refuse(
-        back
-          ? "/llms.txt on your site shows something other than what HUI saved (a cache or another plugin may answer it), so HUI put the old llms.txt back."
-          : "/llms.txt on your site shows something other than what HUI saved, and HUI couldn't put the old llms.txt back.",
-      );
+    if (res && res.status === 200 && normalizeValue("llms_txt", res.text) === normalizeValue("llms_txt", text)) return;
+
+    const { back, live } = await restoreBefore(g);
+    const couldNotCheck = res === null || res.status === 429 || res.status >= 500;
+    let message: string;
+    if (couldNotCheck) {
+      message = "HUI couldn't check /llms.txt on your site just now, so it put the old llms.txt back. Try again later.";
+    } else if (res!.status === 403) {
+      message =
+        "Your site refused HUI's check of /llms.txt (a firewall or security plugin may block it), so HUI put the old llms.txt back.";
+    } else if (res!.status === 200) {
+      message =
+        "/llms.txt on your site shows something other than what HUI saved (a cache or another plugin may answer it), so HUI put the old llms.txt back.";
+    } else {
+      message = LLMS_UNREACHABLE;
     }
-    refuse(
-      back
-        ? LLMS_UNREACHABLE
-        : "Your web server doesn't pass /llms.txt to WordPress, so nobody can see it, and HUI couldn't remove what it saved.",
+    if (back) {
+      throw new ConnectorError(message, {
+        transient: couldNotCheck && (res !== null || checkTransient),
+        liveValue: live,
+      });
+    }
+    throw new ConnectorError(
+      `HUI's llms.txt isn't served as saved on your site, and HUI couldn't put the old llms.txt back. ${shownValue(live)}`,
+      { liveValue: live },
     );
   }
 
@@ -948,13 +1031,9 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     const state = toFileState(await client.get("/hui/v1/robots"));
     const live = await client.getPublic("/robots.txt");
     const served = live.status === 200 ? live.text : null;
-    return {
-      stored: state.text,
-      served,
-      physical: state.physical,
-      discouraged: state.discouraged,
-      sitemaps: sitemapLines(served ?? state.text ?? ""),
-    };
+    // Both: the served text may be WordPress's default (with the SEO plugin's sitemap) or HUI's.
+    const sitemaps = [...new Set([...sitemapLines(served ?? ""), ...sitemapLines(state.text ?? "")])];
+    return { stored: state.text, served, physical: state.physical, discouraged: state.discouraged, sitemaps };
   }
 
   // -------------------------------------------------------------- site: tagline
@@ -975,14 +1054,17 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
       description = clean;
     }
     const before = await readTagline();
-    const saved = await client.post("/wp/v2/settings", { description });
+    const g: Guard = {
+      noun: "tagline",
+      before,
+      read: readTagline,
+      restore: () => client.post("/wp/v2/settings", { description: before ?? "" }),
+      same: (a, b) => normalizeValue("site_tagline", a) === normalizeValue("site_tagline", b),
+    };
+    const saved = await guarded(g, () => client.post("/wp/v2/settings", { description }));
     if (!isRecord(saved) || typeof saved.description !== "string") throw new ConnectorError(UNEXPECTED);
     const stored = decodeEntities(saved.description);
-    if (normalizeValue("site_tagline", stored) === normalizeValue("site_tagline", description)) return;
-    await putBack(
-      () => client.post("/wp/v2/settings", { description: before ?? "" }).then(() => undefined),
-      "WordPress saved a different tagline from the one HUI sent",
-    );
+    if (!g.same(stored, description)) await recover(g, "mismatch");
   }
 
   // -------------------------------------------------------------- site: title templates
@@ -998,7 +1080,10 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     return v === "" ? null : v;
   }
 
-  /** Sends one template; returns what is stored, or throws. A 500 `hui_write_failed` is returned as `failed`. */
+  /**
+   * Sends one template; returns what is stored. A 500 `hui_write_failed` means the SEO
+   * plugin's option was written but isn't what was sent: `failed`, read back by the caller.
+   */
   async function postTemplate(key: TemplateKey, value: string | null): Promise<{ stored: string | null; failed: boolean }> {
     try {
       const res = await client.post("/hui/v1/templates", { [key]: value });
@@ -1006,7 +1091,6 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
       const stored = res[key] as string | null;
       return { stored: stored === "" ? null : stored, failed: false };
     } catch (err) {
-      // The SEO plugin's option has already been written; what it holds now is read below.
       if (err instanceof WpError && err.code === "hui_write_failed") return { stored: null, failed: true };
       if (err instanceof WpError && err.code === "hui_templates_unsupported") {
         refuse("Title templates can only be changed with Yoast SEO or Rank Math.");
@@ -1016,7 +1100,7 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
   }
 
   async function writeTemplate(t: ChangeTarget, value: string | null): Promise<void> {
-    const key = t.templateKey === "page" ? "page" : "post";
+    const key: TemplateKey = t.templateKey === "page" ? "page" : "post";
     let template: string | null = null;
     if (!empty(value)) {
       const clean = sanitizePlainText(value, 300);
@@ -1024,30 +1108,15 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
       template = clean;
     }
     const before = await readTemplate(key);
-    const sent = await postTemplate(key, template);
-    if (!sent.failed && sent.stored === template) return;
-
-    const what = `WordPress saved a different ${key} title template from the one HUI sent`;
-    let restored = false;
-    try {
-      const back = await postTemplate(key, before);
-      restored = !back.failed && back.stored === before;
-    } catch {
-      // reported below with what the site holds now
-    }
-    let live: string | null | undefined;
-    try {
-      live = await readTemplate(key);
-    } catch {
-      live = undefined;
-    }
-    if (restored && live === before) {
-      throw new ConnectorError(`${what}, so HUI put the old value back.`, { liveValue: live });
-    }
-    const shown = live === undefined ? "unknown" : live === null ? "empty (the SEO plugin's default)" : `"${live}"`;
-    throw new ConnectorError(`${what}, and HUI could not put the old value back. It is now ${shown}.`, {
-      liveValue: live,
-    });
+    const g: Guard = {
+      noun: `${key} title template`,
+      before,
+      read: () => readTemplate(key),
+      restore: () => postTemplate(key, before),
+      same: (a, b) => a === b,
+    };
+    const sent = await guarded(g, () => postTemplate(key, template));
+    if (sent.failed || sent.stored !== template) await recover(g, "mismatch");
   }
 
   // -------------------------------------------------------------- read / write
