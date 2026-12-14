@@ -1,0 +1,184 @@
+import { and, desc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { estimateCostUsd } from "@/lib/ai/prices";
+import { validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
+import { isTestedModel } from "@/lib/ai/tested-models";
+import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto/secrets";
+import type { Db } from "@/lib/db/client";
+import { aiCredentials, runSteps, runs, sites, type RunType } from "@/lib/db/schema";
+
+export interface CredentialInput {
+  provider: ProviderId;
+  model: string;
+  writerModel?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  monthlyTokenCap?: number | null;
+}
+
+export interface CredentialSummary {
+  provider: ProviderId;
+  model: string;
+  writerModel: string | null;
+  baseUrl: string | null;
+  keyMask: string;
+  monthlyTokenCap: number | null;
+  tested: boolean;
+  writerTested: boolean;
+}
+
+type Validate = typeof validateCredential;
+
+async function findRow(db: Db, accountId: string) {
+  const [row] = await db.select().from(aiCredentials).where(eq(aiCredentials.accountId, accountId));
+  return row ?? null;
+}
+
+export async function saveCredential(
+  db: Db,
+  accountId: string,
+  input: CredentialInput,
+  validate: Validate = validateCredential,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const model = input.model.trim();
+  if (!model) return { ok: false, error: "Choose a model." };
+  const baseUrl = input.baseUrl?.trim() || undefined;
+  if (input.provider === "openai_compatible") {
+    if (!baseUrl) return { ok: false, error: "A base URL is required for OpenAI-compatible providers." };
+    if (!baseUrl.startsWith("https://")) return { ok: false, error: "The base URL must start with https://." };
+  }
+  const writerModel = input.writerModel?.trim() || null;
+
+  const existing = await findRow(db, accountId);
+  let apiKey = input.apiKey?.trim();
+  if (!apiKey) {
+    if (!existing) return { ok: false, error: "Enter your API key." };
+    apiKey = decryptSecret(existing.keyEnc);
+  }
+
+  const cfg: ProviderConfig = {
+    provider: input.provider,
+    apiKey,
+    model,
+    ...(baseUrl ? { baseUrl } : {}),
+  };
+  const result = await validate(cfg);
+  if (!result.ok) return { ok: false, error: result.error };
+
+  const now = new Date();
+  const values = {
+    provider: input.provider,
+    model,
+    writerModel,
+    baseUrl: baseUrl ?? null,
+    keyEnc: encryptSecret(apiKey),
+    keyLast4: apiKey.slice(-4),
+    monthlyTokenCap: input.monthlyTokenCap ?? null,
+    validatedAt: now,
+    updatedAt: now,
+  };
+  await db
+    .insert(aiCredentials)
+    .values({ accountId, ...values })
+    .onConflictDoUpdate({ target: aiCredentials.accountId, set: values });
+  return { ok: true };
+}
+
+export async function deleteCredential(db: Db, accountId: string): Promise<void> {
+  await db.delete(aiCredentials).where(eq(aiCredentials.accountId, accountId));
+}
+
+export async function getCredentialSummary(db: Db, accountId: string): Promise<CredentialSummary | null> {
+  const row = await findRow(db, accountId);
+  if (!row) return null;
+  return {
+    provider: row.provider,
+    model: row.model,
+    writerModel: row.writerModel,
+    baseUrl: row.baseUrl,
+    keyMask: maskSecret(row.keyLast4.padStart(8, "x")),
+    monthlyTokenCap: row.monthlyTokenCap,
+    tested: isTestedModel(row.provider, row.model),
+    writerTested: row.writerModel ? isTestedModel(row.provider, row.writerModel) : false,
+  };
+}
+
+export async function loadProviderConfig(
+  db: Db,
+  accountId: string,
+  purpose: "default" | "writer",
+): Promise<ProviderConfig | null> {
+  const row = await findRow(db, accountId);
+  if (!row) return null;
+  return {
+    provider: row.provider,
+    apiKey: decryptSecret(row.keyEnc),
+    model: purpose === "writer" ? (row.writerModel ?? row.model) : row.model,
+    ...(row.baseUrl ? { baseUrl: row.baseUrl } : {}),
+  };
+}
+
+/**
+ * Tokens used on the owner's key (mode 'paid') in the current UTC month. `runs` has no created_at,
+ * so the month is taken from started_at (tokens are only spent once a run has started).
+ */
+export async function monthlyTokensUsed(db: Db, accountId: string, now: Date): Promise<number> {
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  const [row] = await db
+    .select({ total: sql<number>`coalesce(sum(${runs.tokensUsed}), 0)::int` })
+    .from(runs)
+    .innerJoin(sites, eq(sites.id, runs.siteId))
+    .where(
+      and(eq(sites.accountId, accountId), eq(runs.mode, "paid"), gte(runs.startedAt, start), lt(runs.startedAt, end)),
+    );
+  return row?.total ?? 0;
+}
+
+export interface KeyRun {
+  runId: string;
+  /** When the run started (`runs` has no created_at). */
+  createdAt: Date;
+  siteDomain: string;
+  type: RunType;
+  tokensUsed: number;
+  /** Estimated against the credential's model; null when the price or step data is unknown. */
+  estimatedCostUsd: number | null;
+}
+
+export async function recentKeyRuns(db: Db, accountId: string, limit: number): Promise<KeyRun[]> {
+  const rows = await db
+    .select({
+      runId: runs.id,
+      startedAt: runs.startedAt,
+      siteDomain: sites.domain,
+      type: runs.type,
+      tokensUsed: runs.tokensUsed,
+    })
+    .from(runs)
+    .innerJoin(sites, eq(sites.id, runs.siteId))
+    .where(and(eq(sites.accountId, accountId), eq(runs.mode, "paid"), isNotNull(runs.startedAt)))
+    .orderBy(desc(runs.startedAt))
+    .limit(limit);
+  if (rows.length === 0) return [];
+
+  const cred = await findRow(db, accountId);
+  const sums = await db
+    .select({
+      runId: runSteps.runId,
+      input: sql<number>`coalesce(sum(${runSteps.inputTokens}), 0)::int`,
+      output: sql<number>`coalesce(sum(${runSteps.outputTokens}), 0)::int`,
+    })
+    .from(runSteps)
+    .where(inArray(runSteps.runId, rows.map((r) => r.runId)))
+    .groupBy(runSteps.runId);
+  const byRun = new Map(sums.map((s) => [s.runId, s]));
+
+  return rows.map(({ startedAt, ...r }) => {
+    const s = byRun.get(r.runId);
+    return {
+      ...r,
+      createdAt: startedAt as Date,
+      estimatedCostUsd: cred && s ? estimateCostUsd(cred.model, s.input, s.output) : null,
+    };
+  });
+}
