@@ -32,6 +32,12 @@ export async function currentAccessSubscription(db: Db, accountId: string): Prom
   return row ?? null;
 }
 
+/** The account's most recently updated subscription in any status (the webhook mirror), or null if it never had one. */
+export async function latestSubscription(db: Db, accountId: string): Promise<SubscriptionRow | null> {
+  const [row] = await db.select().from(subscriptions).where(eq(subscriptions.accountId, accountId)).orderBy(desc(subscriptions.updatedAt)).limit(1);
+  return row ?? null;
+}
+
 export function hasPaidAccess(e: Entitlement): boolean {
   return e.source !== "none";
 }
@@ -52,4 +58,11 @@ export async function getAccountEntitlement(db: Db, u: { id: string; email: stri
 export async function getAccountEntitlementById(db: Db, accountId: string): Promise<Entitlement> {
   const [row] = await db.select({ id: user.id, email: user.email, emailVerified: user.emailVerified }).from(user).where(eq(user.id, accountId));
   return row ? getAccountEntitlement(db, row) : NONE;
+}
+
+/** What the UI needs to gate paid features: `paid` = may use them; `inactive` = not paid, but had a plan that ended (show "Reactivate"). */
+export async function getPaidState(db: Db, u: { id: string; email: string; emailVerified: boolean }): Promise<{ paid: boolean; inactive: boolean }> {
+  const paid = hasPaidAccess(await getAccountEntitlement(db, u));
+  if (paid) return { paid, inactive: false };
+  return { paid, inactive: (await latestSubscription(db, u.id)) !== null };
 }

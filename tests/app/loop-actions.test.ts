@@ -1,10 +1,10 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { runs, sites } from "@/lib/db/schema";
+import { runs, sites, subscriptions } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
-const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string } | null, triggerFails: false }));
+const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null, triggerFails: false }));
 const trigger = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
@@ -31,7 +31,7 @@ beforeEach(async () => {
   trigger.mockResolvedValue({ id: "run_1" });
   db = await createTestDb();
   state.db = db;
-  state.user = { id: "acct", email: "beta@example.com" };
+  state.user = { id: "acct", email: "beta@example.com", emailVerified: true };
   const [s] = await db.insert(sites).values({ accountId: "acct", url: "https://example.com", domain: "example.com" }).returning();
   siteId = s.id;
 });
@@ -54,12 +54,24 @@ describe("saveLoopSettings", () => {
     expect(await site()).toMatchObject({ dailyEnabled: false, timezone: "UTC", dailyHour: 5 });
   });
   it("non-owner gets notFound, nothing changes", async () => {
-    state.user = { id: "intruder", email: "beta@example.com" };
+    state.user = { id: "intruder", email: "beta@example.com", emailVerified: true };
     await expect(saveLoopSettings(siteId, good)).rejects.toThrow("NOT_FOUND");
     expect(await site()).toMatchObject({ dailyEnabled: false });
   });
   it("non-beta owner is sent back to the locked tab, nothing changes", async () => {
-    state.user = { id: "acct", email: "other@example.com" };
+    state.user = { id: "acct", email: "other@example.com", emailVerified: true };
+    await expect(saveLoopSettings(siteId, good)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop`);
+    expect(await site()).toMatchObject({ dailyEnabled: false });
+  });
+  it("an owner with an active subscription (not beta) can save", async () => {
+    state.user = { id: "acct", email: "paying@example.com", emailVerified: true };
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    await expect(saveLoopSettings(siteId, good)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop?loop=saved`);
+    expect(await site()).toMatchObject({ dailyEnabled: true });
+  });
+  it("an owner whose subscription is canceled is sent back to the locked tab", async () => {
+    state.user = { id: "acct", email: "other@example.com", emailVerified: true };
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "canceled", plan: "starter", interval: "month" });
     await expect(saveLoopSettings(siteId, good)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop`);
     expect(await site()).toMatchObject({ dailyEnabled: false });
   });
@@ -98,9 +110,9 @@ describe("runDailyNow", () => {
     spy.mockRestore();
   });
   it("non-owner and non-beta create nothing", async () => {
-    state.user = { id: "intruder", email: "beta@example.com" };
+    state.user = { id: "intruder", email: "beta@example.com", emailVerified: true };
     await expect(runDailyNow(siteId)).rejects.toThrow("NOT_FOUND");
-    state.user = { id: "acct", email: "other@example.com" };
+    state.user = { id: "acct", email: "other@example.com", emailVerified: true };
     await expect(runDailyNow(siteId)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop`);
     expect(await db.select().from(runs)).toHaveLength(0);
     expect(trigger).not.toHaveBeenCalled();

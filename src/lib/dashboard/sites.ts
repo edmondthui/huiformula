@@ -33,8 +33,8 @@ function nullScoreReason(readout: DailyReadout): string | null {
   return own ?? REACHABILITY_REASON[readout.reachability];
 }
 
-/** One card per site (daily status reflects entitlement: `beta` is the owner's beta status) the account owns (duplicates by domain are listed separately), ordered by domain then created. */
-export async function listSiteCards(db: Db, accountId: string, now: Date, beta: boolean): Promise<SiteCard[]> {
+/** One card per site (daily status reflects entitlement: `paid` is whether the owner has paid access) the account owns (duplicates by domain are listed separately), ordered by domain then created. */
+export async function listSiteCards(db: Db, accountId: string, now: Date, paid: boolean): Promise<SiteCard[]> {
   const owned = await db
     .select()
     .from(sites)
@@ -90,7 +90,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, beta: 
     }
 
     const paused = site.pausedAt !== null;
-    const effectiveEnabled = site.dailyEnabled && beta && !paused;
+    const effectiveEnabled = site.dailyEnabled && paid && !paused;
     const lastAt = last ? (last.finishedAt ?? last.startedAt) : null;
     return {
       siteId: site.id,

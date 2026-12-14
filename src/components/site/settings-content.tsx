@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { GscCard, parseGscFlash } from "@/components/site/gsc-card";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView } from "@/lib/daily/view";
-import { isBetaUser } from "@/lib/beta";
+import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { db } from "@/lib/db/client";
 import { listVerifiedProperties } from "@/lib/gsc/properties";
 import { selectGscProperty } from "@/app/sites/[siteId]/actions";
@@ -16,7 +16,7 @@ export async function SettingsContent({
 }) {
   const [{ siteId }, query] = await Promise.all([params, searchParams]);
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/settings`);
-  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, isBetaUser(user.email));
+  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, hasPaidAccess(await getAccountEntitlement(db, user)));
   if (!view) notFound();
 
   let properties: string[] | null = null;
