@@ -1,7 +1,7 @@
-import { isIP } from "node:net";
 import { and, desc, eq, gte, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import { estimateCostUsd } from "@/lib/ai/prices";
-import { validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
+import { isAllowedBaseUrl } from "@/lib/ai/base-url";
+import { BASE_URL_BLOCKED, BASE_URL_PROVIDERS, validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
 import { isTestedModel } from "@/lib/ai/tested-models";
 import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
@@ -27,17 +27,8 @@ export interface CredentialSummary {
   writerTested: boolean;
 }
 
-function isAllowedHost(raw: string): boolean {
-  let host: string;
-  try {
-    host = new URL(raw).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false;
-  if (host.startsWith("[") || isIP(host) !== 0) return false; // refuse all IP literals
-  return true;
-}
+export const NO_BASE_URL = "This provider doesn't take a base URL. Leave it empty.";
+const KEY_UNREADABLE = "HUI couldn't read the saved key. Enter your API key again.";
 
 type Validate = typeof validateCredential;
 
@@ -55,12 +46,15 @@ export async function saveCredential(
   const model = input.model.trim();
   if (!model) return { ok: false, error: "Choose a model." };
   const baseUrl = input.baseUrl?.trim() || undefined;
-  if (input.provider === "openai_compatible") {
-    if (!baseUrl) return { ok: false, error: "A base URL is required for OpenAI-compatible providers." };
-    if (!baseUrl.startsWith("https://")) return { ok: false, error: "The base URL must start with https://." };
+  // An address is only taken for providers that need one; for the rest HUI uses the provider's own.
+  if (baseUrl && !BASE_URL_PROVIDERS.includes(input.provider)) return { ok: false, error: NO_BASE_URL };
+  if (input.provider === "openai_compatible" && !baseUrl) {
+    return { ok: false, error: "A base URL is required for OpenAI-compatible providers." };
   }
-  if (input.provider === "openai_compatible" && baseUrl && !isAllowedHost(baseUrl)) {
-    return { ok: false, error: "The base URL must be a public https:// host name." };
+  // Whatever the provider: an address HUI will send requests to must be a public https host.
+  if (baseUrl) {
+    if (!/^https:\/\//i.test(baseUrl)) return { ok: false, error: "The base URL must start with https://." };
+    if (!isAllowedBaseUrl(baseUrl)) return { ok: false, error: BASE_URL_BLOCKED };
   }
   const cap = input.monthlyTokenCap ?? null;
   if (cap !== null && (!Number.isInteger(cap) || cap <= 0)) {
@@ -76,7 +70,11 @@ export async function saveCredential(
     if (existing.provider !== input.provider || (existing.baseUrl ?? null) !== (baseUrl ?? null)) {
       return { ok: false, error: "Enter your API key again when you change the provider or address." };
     }
-    apiKey = decryptSecret(existing.keyEnc);
+    try {
+      apiKey = decryptSecret(existing.keyEnc);
+    } catch {
+      return { ok: false, error: KEY_UNREADABLE };
+    }
   }
 
   const cfg: ProviderConfig = {
@@ -84,7 +82,10 @@ export async function saveCredential(
     apiKey,
     model,
     ...(baseUrl ? { baseUrl } : {}),
+    guardBaseUrl: true,
   };
+  // The real check sends one request through `guardedAiFetch`: a host that resolves to a
+  // private address is refused here, at save, and again before every later call.
   const result = await validate(cfg);
   if (!result.ok) return { ok: false, error: result.error };
 
@@ -137,7 +138,9 @@ export async function loadProviderConfig(
     provider: row.provider,
     apiKey: decryptSecret(row.keyEnc),
     model: purpose === "writer" ? (row.writerModel ?? row.model) : row.model,
-    ...(row.baseUrl ? { baseUrl: row.baseUrl } : {}),
+    // A stored address is used only for a provider that takes one (older rows may hold others).
+    ...(row.baseUrl && BASE_URL_PROVIDERS.includes(row.provider) ? { baseUrl: row.baseUrl } : {}),
+    guardBaseUrl: true,
   };
 }
 
@@ -195,6 +198,10 @@ export interface KeyRun {
   estimatedCostUsd: number | null;
 }
 
+/** Run types that use the owner's key. */
+const KEY_RUN_TYPES: RunType[] = ["audit", "proposal"];
+
+/** The last runs that used the owner's key (paid audits and proposal runs), newest first. */
 export async function recentKeyRuns(db: Db, accountId: string, limit: number): Promise<KeyRun[]> {
   const rows = await db
     .select({
@@ -206,7 +213,8 @@ export async function recentKeyRuns(db: Db, accountId: string, limit: number): P
     })
     .from(runs)
     .innerJoin(sites, eq(sites.id, runs.siteId))
-    .where(and(eq(sites.accountId, accountId), eq(runs.mode, "paid"), isNotNull(runs.startedAt)))
+    // Daily checks are stored with mode 'paid' too but use no AI: only audits and proposal runs spend on the key.
+    .where(and(eq(sites.accountId, accountId), eq(runs.mode, "paid"), inArray(runs.type, KEY_RUN_TYPES), isNotNull(runs.startedAt)))
     .orderBy(desc(runs.startedAt))
     .limit(limit);
   if (rows.length === 0) return [];

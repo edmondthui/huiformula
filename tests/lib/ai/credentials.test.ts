@@ -7,6 +7,7 @@ import {
   monthlyTokensUsed,
   recentKeyRuns,
   saveCredential,
+  NO_BASE_URL,
 } from "@/lib/ai/credentials";
 import type { ProviderConfig } from "@/lib/ai/providers";
 import { TESTED_MODELS } from "@/lib/ai/tested-models";
@@ -102,7 +103,27 @@ describe("saveCredential safety", () => {
     expect((await loadProviderConfig(db, "acc1", "default"))?.apiKey).toBe(KEY);
   });
 
-  it.each(["https://localhost/v1", "https://127.0.0.1/v1", "https://10.0.0.5/v1", "https://[::1]/v1", "https://box.local/v1", "https://db.internal/v1"])(
+  it.each([
+    "https://localhost/v1",
+    "https://localhost./v1",
+    "https://LOCALHOST../v1",
+    "https://app.localhost/v1",
+    "https://127.0.0.1/v1",
+    "https://10.0.0.5/v1",
+    "https://169.254.169.254/latest/meta-data/",
+    "https://8.8.8.8/v1",
+    "https://2130706433/v1",
+    "https://[::1]/v1",
+    "https://[fd00::1]/v1",
+    "https://box.local/v1",
+    "https://box.local./v1",
+    "https://db.internal/v1",
+    "https://db.internal./v1",
+    "https://metadata/v1",
+    "https://router.lan/v1",
+    "https://openrouter.ai:8443/v1",
+    "https://user:pw@openrouter.ai/v1",
+  ])(
     "refuses private base URL %s",
     async (baseUrl) => {
       const validate = vi.fn(ok);
@@ -110,6 +131,40 @@ describe("saveCredential safety", () => {
       expect(validate).not.toHaveBeenCalled();
     },
   );
+
+  it.each(["anthropic", "google", "openai"] as const)("refuses any base URL for %s (only OpenAI-compatible takes one), public or private (I3)", async (provider) => {
+    const validate = vi.fn(ok);
+    for (const baseUrl of ["http://169.254.169.254/latest/", "https://10.0.0.5/v1", "https://localhost./v1", "https://proxy.example.com/v1"]) {
+      expect(await saveCredential(db, "acc1", { ...input, provider, baseUrl }, validate)).toEqual({ ok: false, error: NO_BASE_URL });
+    }
+    expect(validate).not.toHaveBeenCalled();
+    expect(await db.select().from(aiCredentials)).toHaveLength(0);
+    // Without one it saves, and no address is passed on.
+    expect(await saveCredential(db, "acc1", { ...input, provider, baseUrl: "  " }, validate)).toEqual({ ok: true });
+    expect(validate.mock.calls[0][0]).toEqual({ provider, apiKey: KEY, model: input.model, guardBaseUrl: true });
+  });
+
+  it("every check and later call on an owner's key is marked for the guarded fetch", async () => {
+    const validate = vi.fn(ok);
+    await saveCredential(db, "acc1", input, validate);
+    expect(validate.mock.calls[0][0]).toMatchObject({ baseUrl: input.baseUrl, guardBaseUrl: true });
+    expect(await loadProviderConfig(db, "acc1", "default")).toMatchObject({ baseUrl: input.baseUrl, guardBaseUrl: true });
+  });
+
+  it("an address stored for a provider that takes none (an older row) is never used", async () => {
+    await saveCredential(db, "acc1", { ...input, provider: "anthropic", baseUrl: undefined }, ok);
+    await db.update(aiCredentials).set({ baseUrl: "http://169.254.169.254/" });
+    const cfg = await loadProviderConfig(db, "acc1", "default");
+    expect(cfg).toMatchObject({ provider: "anthropic", guardBaseUrl: true });
+    expect(cfg).not.toHaveProperty("baseUrl");
+  });
+
+  it("a saved key that can't be read asks for the key again instead of failing", async () => {
+    await saveCredential(db, "acc1", input, ok);
+    await db.update(aiCredentials).set({ keyEnc: "not-a-ciphertext" });
+    const res = await saveCredential(db, "acc1", { ...input, apiKey: undefined }, ok);
+    expect(res).toEqual({ ok: false, error: "HUI couldn't read the saved key. Enter your API key again." });
+  });
 
   it.each([0, -5, 1.5, Number.NaN])("refuses monthlyTokenCap %s", async (cap) => {
     const res = await saveCredential(db, "acc1", { ...input, monthlyTokenCap: cap }, ok);
@@ -205,6 +260,19 @@ describe("recentKeyRuns", () => {
     expect(out[1].estimatedCostUsd).toBeCloseTo(0.5, 6);
     expect(out[0].estimatedCostUsd).toBeNull(); // no step rows: cannot estimate
     expect((await recentKeyRuns(db, "acc1", 1))).toHaveLength(1);
+  });
+
+  it("lists only runs that used the key: paid audits and proposal runs, never daily checks (I5)", async () => {
+    await saveCredential(db, "acc1", input, ok);
+    const s = await mkSite("acc1", "a.com");
+    const proposal = await mkRun(s.id, "paid", 500, new Date("2026-12-01T00:00:00Z"));
+    const [audit] = await db.insert(runs).values({ siteId: s.id, type: "audit", mode: "paid", tokenBudget: 100000, tokensUsed: 900, startedAt: new Date("2026-12-02T00:00:00Z") }).returning();
+    // Daily checks are stored with mode 'paid' and a 0 budget; they use no AI.
+    for (let d = 3; d < 15; d++) {
+      await db.insert(runs).values({ siteId: s.id, type: "daily", mode: "paid", tokenBudget: 0, tokensUsed: 0, startedAt: new Date(Date.UTC(2026, 11, d)), localDate: `2026-12-${String(d).padStart(2, "0")}` });
+    }
+    const out = await recentKeyRuns(db, "acc1", 10);
+    expect(out.map((r) => [r.runId, r.type])).toEqual([[audit.id, "audit"], [proposal.id, "proposal"]]);
   });
 
   it("cost is null when the model price is unknown", async () => {
