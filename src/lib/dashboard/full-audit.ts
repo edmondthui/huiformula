@@ -93,7 +93,10 @@ export async function startPaidAudit(db: Db, args: { siteId: string; accountId: 
     if (await overCap(t, accountId, cred.cap, now)) return { kind: "over_cap" };
     const [run] = await tx
       .insert(runs)
-      .values({ siteId, type: "audit", mode: "paid", status: "queued", tokenBudget: PAID_AUDIT_TOKEN_BUDGET })
+      // enqueued_at from the start: if the server dies before the hand-off, the reaper still finds
+      // the row (it skips a NULL enqueued_at without a trigger run), retries it once, then fails it,
+      // so it can't block the site's audits or hold its budget against the monthly cap for good.
+      .values({ siteId, type: "audit", mode: "paid", status: "queued", tokenBudget: PAID_AUDIT_TOKEN_BUDGET, enqueuedAt: now })
       .returning({ id: runs.id });
     return { kind: "started", runId: run.id };
   });

@@ -20,7 +20,8 @@ vi.mock("@/lib/free-audit/enqueue", () => ({ enqueueAuditRunFromWeb: enqueue }))
 import { runFullAudit } from "@/app/sites/[siteId]/loop/audit-actions";
 import { BETA_SAMPLE_SIZE, estimateAuditTokens, estimateAuditTokenSplit } from "@/lib/audit/estimate";
 import { estimateCostUsd } from "@/lib/ai/prices";
-import { buildFullAuditState } from "@/lib/dashboard/full-audit";
+import { buildFullAuditState, startPaidAudit } from "@/lib/dashboard/full-audit";
+import { REAPED_NON_FREE_MESSAGE, reapStuckRuns } from "@/lib/free-audit/reaper";
 
 let db: Db;
 let siteId: string;
@@ -60,6 +61,29 @@ describe("runFullAudit", () => {
     // Never the platform's spend or the free-audit claims.
     expect(await db.select().from(platformSpendDaily)).toHaveLength(0);
     expect(await db.select().from(freeAuditClaims)).toHaveLength(0);
+  });
+
+  it("a crash between creating the run and handing it off is found by the reaper: retried once, then failed, and the site is free again", async () => {
+    await addKey(estimateAuditTokens(BETA_SAMPLE_SIZE));
+    const started = new Date("2026-12-14T10:00:00Z");
+    // The server died right after the insert: no hand-off, no failUnstartedAudit.
+    const decision = await startPaidAudit(db, { siteId, accountId: "acct", now: started });
+    expect(decision.kind).toBe("started");
+    const [row] = await allRuns();
+    expect(row).toMatchObject({ status: "queued", triggerRunId: null, enqueuedAt: started });
+    await expect(runFullAudit(siteId)).rejects.toThrow(loop("in_progress"));
+
+    const requeue = vi.fn(async () => {});
+    const reap = (minutes: number) =>
+      reapStuckRuns({ db, now: new Date(started.getTime() + minutes * 60_000), retrieveTriggerRun: async () => null, enqueue: requeue, notify: async () => {} });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await reap(5)).toEqual({ requeued: [], failed: [] }); // a hand-off may still be under way
+    expect(await reap(11)).toEqual({ requeued: [row.id], failed: [] });
+    expect(requeue).toHaveBeenCalledWith(row.id);
+    expect(await reap(12)).toEqual({ requeued: [], failed: [row.id] });
+    expect((await allRuns())[0]).toMatchObject({ status: "failed", error: REAPED_NON_FREE_MESSAGE });
+    // Neither the site nor the monthly cap is held any more.
+    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
   });
 
   it("no key: refused before any run exists", async () => {
