@@ -61,6 +61,20 @@ describe("saveAiKey", () => {
     await expect(saveAiKey(idle, form({ ...good, monthlyTokenCap: "abc" }))).rejects.toThrow("?ai=invalid");
     expect(await rows()).toHaveLength(0);
   });
+  it.each([
+    ["model", { model: "m".repeat(201) }],
+    ["writerModel", { writerModel: "m".repeat(201) }],
+    ["baseUrl", { baseUrl: "https://example.com/" + "a".repeat(290) }],
+    ["apiKey", { apiKey: "k".repeat(501) }],
+    ["token cap above 1e9", { monthlyTokenCap: "1000000001" }],
+    ["token cap beyond int4", { monthlyTokenCap: "99999999999" }],
+  ])("rejects an oversized %s with ?ai=invalid and saves nothing", async (_n, over) => {
+    await expect(saveAiKey(idle, form({ ...good, ...over }))).rejects.toThrow("REDIRECT:/account/ai?ai=invalid");
+    expect(await rows()).toHaveLength(0);
+  });
+  it("accepts values exactly at the limits", async () => {
+    await expect(saveAiKey(idle, form({ ...good, model: "m".repeat(200), apiKey: "k".repeat(500), monthlyTokenCap: "1000000000" }))).rejects.toThrow("?ai=saved");
+  });
   it("returns the sanitized validator error as state, not in the URL, and saves nothing", async () => {
     state.validate = async () => ({ ok: false, error: "401 bad key [redacted]" });
     await expect(saveAiKey(idle, form(good))).resolves.toEqual({ error: "401 bad key [redacted]" });

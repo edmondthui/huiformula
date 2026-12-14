@@ -9,6 +9,7 @@ import { isBetaUser } from "@/lib/beta";
 import { db } from "@/lib/db/client";
 
 const PAGE = "/account/ai";
+const MAX_TOKEN_CAP = 1_000_000_000;
 const PROVIDERS: readonly ProviderId[] = ["anthropic", "google", "openai", "openai_compatible"];
 
 export interface SaveAiKeyState {
@@ -35,15 +36,24 @@ export async function saveAiKey(_prev: SaveAiKeyState, formData: FormData): Prom
   const provider = text(formData, "provider");
   if (!PROVIDERS.includes(provider as ProviderId)) redirect(`${PAGE}?ai=invalid`);
 
+  const model = text(formData, "model").trim();
+  const writerModel = text(formData, "writerModel").trim();
+  const baseUrl = text(formData, "baseUrl").trim();
+  const apiKey = text(formData, "apiKey").trim();
+  if (model.length > 200 || writerModel.length > 200 || baseUrl.length > 300 || apiKey.length > 500) {
+    redirect(`${PAGE}?ai=invalid`);
+  }
+
+  // The column is a Postgres integer; keep well under its 2,147,483,647 ceiling.
   const capRaw = text(formData, "monthlyTokenCap").trim();
-  if (capRaw !== "" && !/^\d{1,12}$/.test(capRaw)) redirect(`${PAGE}?ai=invalid`);
+  if (capRaw !== "" && (!/^\d{1,12}$/.test(capRaw) || Number(capRaw) > MAX_TOKEN_CAP)) redirect(`${PAGE}?ai=invalid`);
 
   const result = await saveCredential(db, accountId, {
     provider: provider as ProviderId,
-    model: text(formData, "model"),
-    writerModel: text(formData, "writerModel"),
-    baseUrl: text(formData, "baseUrl"),
-    apiKey: text(formData, "apiKey"),
+    model,
+    writerModel,
+    baseUrl,
+    apiKey,
     monthlyTokenCap: capRaw === "" ? null : Number(capRaw),
   });
   if (!result.ok) return { error: result.error };
