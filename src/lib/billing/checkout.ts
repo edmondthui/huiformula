@@ -8,6 +8,15 @@ import { extraSitesFor, lookupKey, type Interval, type PlanId } from "@/lib/bill
 
 export const FOUNDING_COUPON_ID = "founding-agency";
 
+/**
+ * Per-request options for every Stripe call made while a Postgres advisory lock or transaction is
+ * held. The global client allows 15 s and 2 retries (up to ~45 s); under a lock that would block
+ * every other writer of the same key for that long. One 5 s attempt bounds it: a slow Stripe call
+ * fails fast, the transaction rolls back, and the caller's own retry path (Stripe's webhook retry,
+ * the user's next click) runs it again.
+ */
+export const IN_LOCK_STRIPE_OPTIONS = { timeout: 5_000, maxNetworkRetries: 0 } as const satisfies Stripe.RequestOptions;
+
 /** Absolute app origin for Stripe redirect URLs. Throws when unset so Checkout never sends buyers to the wrong host. */
 export function billingBaseUrl(): string {
   const base = (process.env.BETTER_AUTH_URL ?? "").trim().replace(/\/$/, "");
@@ -38,11 +47,11 @@ export async function getOrCreateCustomer(db: Db, stripe: Stripe, user: { id: st
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`billing-customer:${user.id}`}))`);
     const [row] = await tx.select({ id: billingCustomers.stripeCustomerId }).from(billingCustomers).where(eq(billingCustomers.accountId, user.id));
     if (row) return row.id;
-    const existing = await stripe.customers.list({ email: user.email, limit: 100 });
+    const existing = await stripe.customers.list({ email: user.email, limit: 100 }, IN_LOCK_STRIPE_OPTIONS);
     const orphan = existing.data.find((c) => c.metadata?.accountId === user.id);
     const customerId =
       orphan?.id ??
-      (await stripe.customers.create({ email: user.email, metadata: { accountId: user.id } }, { idempotencyKey: `billing-customer:${user.id}:${randomUUID()}` })).id;
+      (await stripe.customers.create({ email: user.email, metadata: { accountId: user.id } }, { idempotencyKey: `billing-customer:${user.id}:${randomUUID()}`, ...IN_LOCK_STRIPE_OPTIONS })).id;
     await tx.insert(billingCustomers).values({ accountId: user.id, stripeCustomerId: customerId });
     return customerId;
   });
@@ -157,19 +166,19 @@ export async function createExclusiveCheckoutSession(
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`billing-checkout:${accountId}`}))`);
     // A customer has at most a handful of open sessions: each new one expires the earlier ones.
-    const open = await stripe.checkout.sessions.list({ customer: params.customer, status: "open", limit: 10 });
+    const open = await stripe.checkout.sessions.list({ customer: params.customer, status: "open", limit: 10 }, IN_LOCK_STRIPE_OPTIONS);
     for (const s of open.data) {
       try {
-        await stripe.checkout.sessions.expire(s.id);
+        await stripe.checkout.sessions.expire(s.id, IN_LOCK_STRIPE_OPTIONS);
       } catch (err) {
-        const now = await stripe.checkout.sessions.retrieve(s.id);
+        const now = await stripe.checkout.sessions.retrieve(s.id, IN_LOCK_STRIPE_OPTIONS);
         if (now.status === "complete") return { kind: "already_subscribed" } as const;
         if (now.status === "open") throw err;
       }
     }
     // One page is enough: an account has one live subscription, plus a few ended ones at most.
-    const subs = await stripe.subscriptions.list({ customer: params.customer, status: "all", limit: 100 });
+    const subs = await stripe.subscriptions.list({ customer: params.customer, status: "all", limit: 100 }, IN_LOCK_STRIPE_OPTIONS);
     if (subs.data.some((sub) => ACCESS.has(sub.status))) return { kind: "already_subscribed" } as const;
-    return { kind: "created", session: await stripe.checkout.sessions.create(params) } as const;
+    return { kind: "created", session: await stripe.checkout.sessions.create(params, IN_LOCK_STRIPE_OPTIONS) } as const;
   });
 }

@@ -1,9 +1,10 @@
-import { asc, eq, isNotNull, isNull } from "drizzle-orm";
+import { asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { sites, subscriptions, user } from "@/lib/db/schema";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import { enforceSiteLimit, sweepAgencyExtraSites, syncAgencyExtraSites } from "@/lib/billing/site-limit";
+import { IN_LOCK_STRIPE_OPTIONS } from "@/lib/billing/checkout";
 import { fakeStripeSubscription } from "../../helpers/fake-stripe";
 import { createTestDb } from "../../helpers/db";
 
@@ -108,6 +109,19 @@ describe("enforceSiteLimit", () => {
     expect((await db.select().from(sites).where(eq(sites.accountId, "other"))).every((s) => s.pausedAt === null)).toBe(true);
   });
 
+  it("stamps paused_at from the database clock: every site paused in one transaction shares the transaction's now()", async () => {
+    await setSub("starter");
+    await addSites(4);
+    const { stamped, dbNow } = await db.transaction(async (tx) => {
+      const t = tx as unknown as Db;
+      await enforceSiteLimit(t, "acct");
+      const rows = await t.select({ at: sites.pausedAt }).from(sites).where(isNotNull(sites.pausedAt));
+      const [{ now }] = (await t.execute(sql`select now() as now`)).rows as { now: string | Date }[];
+      return { stamped: rows.map((r) => r.at!.getTime()), dbNow: new Date(now).getTime() };
+    });
+    expect(stamped).toEqual([dbNow, dbNow, dbNow]);
+  });
+
   it("works inside a caller's transaction (the webhook passes one)", async () => {
     await setSub("starter");
     await addSites(3);
@@ -124,6 +138,7 @@ describe("syncAgencyExtraSites", () => {
     await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
     expect(f.api.subscriptionItems.create).toHaveBeenCalledWith(
       { subscription: "sub_1", price: "price_hui_agency_extra_site_annual", quantity: 1, proration_behavior: "create_prorations" },
+      IN_LOCK_STRIPE_OPTIONS,
     );
     expect(f.extraSites()).toBe(1);
   });
@@ -134,7 +149,7 @@ describe("syncAgencyExtraSites", () => {
     await addSites(2, "acct", { domain: "paused.com", pausedAt: new Date() });
     const f = fakeStripeSubscription("sub_1", "hui_agency_monthly", 1);
     await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
-    expect(f.api.subscriptionItems.update).toHaveBeenCalledWith("si_extra0", { quantity: 3, proration_behavior: "create_prorations" });
+    expect(f.api.subscriptionItems.update).toHaveBeenCalledWith("si_extra0", { quantity: 3, proration_behavior: "create_prorations" }, IN_LOCK_STRIPE_OPTIONS);
     expect(f.extraSites()).toBe(3);
   });
 
@@ -143,7 +158,7 @@ describe("syncAgencyExtraSites", () => {
     await addSites(10);
     const f = fakeStripeSubscription("sub_1", "hui_agency_monthly", 2);
     await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
-    expect(f.api.subscriptionItems.del).toHaveBeenCalledWith("si_extra0", { proration_behavior: "create_prorations" });
+    expect(f.api.subscriptionItems.del).toHaveBeenCalledWith("si_extra0", { proration_behavior: "create_prorations" }, IN_LOCK_STRIPE_OPTIONS);
     expect(f.extraSites()).toBe(0);
   });
 
@@ -169,6 +184,61 @@ describe("syncAgencyExtraSites", () => {
     expect(f.api.subscriptions.retrieve).not.toHaveBeenCalled();
   });
 
+  it("passes the bounded in-lock options (5 s, no retries) on every Stripe call", async () => {
+    await setSub("agency");
+    await addSites(12);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly");
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    const calls = [f.api.subscriptions.retrieve, f.api.prices.list, f.api.subscriptionItems.create].flatMap((m) => m.mock.calls as unknown[][]);
+    expect(calls).toHaveLength(3);
+    for (const args of calls) expect(args.at(-1)).toEqual(IN_LOCK_STRIPE_OPTIONS);
+  });
+
+  const extraItem = (id: string, interval: "monthly" | "annual", quantity: number) => ({
+    id,
+    price: { id: `price_hui_agency_extra_site_${interval}`, lookup_key: `hui_agency_extra_site_${interval}` },
+    quantity,
+  });
+  const extraItems = (f: ReturnType<typeof fakeStripeSubscription>) => f.items.filter((i) => i.price.lookup_key.startsWith("hui_agency_extra_site_"));
+
+  it("two extra-site items (a duplicate): keeps one with the right quantity, deletes the other", async () => {
+    await setSub("agency");
+    await addSites(13);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly", 1);
+    f.items.push(extraItem("si_dup", "monthly", 4));
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(extraItems(f)).toEqual([expect.objectContaining({ id: "si_extra0", quantity: 3 })]);
+    expect(f.api.subscriptionItems.del).toHaveBeenCalledWith("si_dup", { proration_behavior: "create_prorations" }, IN_LOCK_STRIPE_OPTIONS);
+  });
+
+  it("extra-site items on both intervals: the one off the base interval is deleted", async () => {
+    await setSub("agency", "active", "year");
+    await addSites(12);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_annual");
+    f.items.push(extraItem("si_m", "monthly", 2), extraItem("si_y", "annual", 5));
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(extraItems(f)).toEqual([expect.objectContaining({ id: "si_y", quantity: 2, price: expect.objectContaining({ lookup_key: "hui_agency_extra_site_annual" }) })]);
+  });
+
+  it("only a wrong-interval extra-site item: deleted first, then the right one created", async () => {
+    await setSub("agency", "active", "year");
+    await addSites(11);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_annual");
+    f.items.push(extraItem("si_m", "monthly", 1));
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(extraItems(f)).toEqual([expect.objectContaining({ quantity: 1, price: expect.objectContaining({ lookup_key: "hui_agency_extra_site_annual" }) })]);
+    expect(f.api.subscriptionItems.del.mock.invocationCallOrder[0]).toBeLessThan(f.api.subscriptionItems.create.mock.invocationCallOrder[0]);
+  });
+
+  it("several extra-site items and a quantity of 0: all are deleted", async () => {
+    await setSub("agency");
+    await addSites(9);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly", 1);
+    f.items.push(extraItem("si_dup", "monthly", 1));
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(extraItems(f)).toEqual([]);
+  });
+
   it("concurrent syncs converge on the final count (per-account lock: no stale quantity wins)", async () => {
     await setSub("agency");
     await addSites(12);
@@ -192,7 +262,7 @@ describe("syncAgencyExtraSites after leaving Agency", () => {
     await addSites(5);
     const f = fakeStripeSubscription("sub_1", "hui_pro_monthly", 3);
     await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
-    expect(f.api.subscriptionItems.del).toHaveBeenCalledWith("si_extra0", { proration_behavior: "create_prorations" });
+    expect(f.api.subscriptionItems.del).toHaveBeenCalledWith("si_extra0", { proration_behavior: "create_prorations" }, IN_LOCK_STRIPE_OPTIONS);
     expect(f.extraSites()).toBe(0);
     expect(f.api.subscriptionItems.create).not.toHaveBeenCalled();
     expect(f.api.subscriptionItems.update).not.toHaveBeenCalled();
@@ -220,7 +290,7 @@ describe("sweepAgencyExtraSites", () => {
     await db.update(subscriptions).set({ extraSites: 2 }).where(eq(subscriptions.id, "sub_1"));
     await setSub("starter", "active", "month", "beta", "sub_9");
     const f = fakeStripeSubscription("sub_1", "hui_pro_annual", 2);
-    expect(await sweepAgencyExtraSites(db, { stripe: f.stripe })).toEqual({ synced: 1, failed: 0 });
+    expect(await sweepAgencyExtraSites(db, { stripe: f.stripe })).toEqual({ synced: 1, failed: 0, deferred: 0 });
     expect(f.extraSites()).toBe(0);
   });
 
@@ -234,9 +304,84 @@ describe("sweepAgencyExtraSites", () => {
     const f = fakeStripeSubscription("sub_2", "hui_agency_monthly");
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const r = await sweepAgencyExtraSites(db, { stripe: f.stripe });
-    expect(r).toEqual({ synced: 1, failed: 1 });
+    expect(r).toEqual({ synced: 1, failed: 1, deferred: 0 });
     expect(f.extraSites()).toBe(2);
     expect(err).toHaveBeenCalledWith(expect.any(String), "StripeInvalidRequestError");
     err.mockRestore();
+  });
+});
+
+describe("sweepAgencyExtraSites: time budget and order", () => {
+  const DAY = 86_400_000;
+  /** Multi-subscription Stripe fake: each `sub_<account>` has only an Agency monthly base item. `onRetrieve` runs before each read. */
+  function fakeStripeMany(onRetrieve: () => void = () => {}) {
+    const retrieved: string[] = [];
+    const api = {
+      subscriptions: {
+        retrieve: vi.fn(async (id: string) => {
+          onRetrieve();
+          retrieved.push(id);
+          return { id, items: { data: [{ id: `si_${id}`, price: { id: "price_hui_agency_monthly", lookup_key: "hui_agency_monthly" }, quantity: 1 }] } };
+        }),
+      },
+      prices: { list: vi.fn(async (p: { lookup_keys: string[] }) => ({ data: p.lookup_keys.map((k) => ({ id: `price_${k}`, lookup_key: k })) })) },
+      subscriptionItems: { create: vi.fn(async () => ({})), update: vi.fn(async () => ({})), del: vi.fn(async () => ({})) },
+    };
+    return { stripe: api as unknown as import("stripe").default, api, retrieved };
+  }
+  async function agencyAccounts(ids: string[]) {
+    await db.insert(user).values(ids.map((id) => ({ id, name: id, email: `${id}@x.com`, emailVerified: true })));
+    for (const id of ids) await setSub("agency", "active", "month", id, `sub_${id}`);
+  }
+
+  it("stops starting new accounts once the budget is spent, and logs done and deferred counts", async () => {
+    await agencyAccounts(["a1", "a2", "a3", "a4"]);
+    let t = 10 * DAY;
+    const f = fakeStripeMany(() => (t += 25_000));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const r = await sweepAgencyExtraSites(db, { stripe: f.stripe }, { budgetMs: 60_000, now: () => t });
+    expect(r).toEqual({ synced: 3, failed: 0, deferred: 1 });
+    expect(f.retrieved).toHaveLength(3);
+    expect(log.mock.calls.flat().join(" ")).toMatch(/3 synced, 0 failed, 1 deferred/);
+    log.mockRestore();
+  });
+
+  it("the default budget is 60 s", async () => {
+    await agencyAccounts(["a1", "a2"]);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    for (const [step, expected] of [[59_999, { synced: 2, failed: 0, deferred: 0 }], [60_000, { synced: 1, failed: 0, deferred: 1 }]] as const) {
+      let t = 10 * DAY;
+      const f = fakeStripeMany(() => (t += step));
+      expect(await sweepAgencyExtraSites(db, { stripe: f.stripe }, { now: () => t })).toEqual(expected);
+    }
+    log.mockRestore();
+  });
+
+  it("accounts whose mirror disagrees with their active sites go first", async () => {
+    await agencyAccounts(["a1", "a2", "a3"]);
+    await addSites(11, "a3"); // 1 extra site due, mirror says 0
+    const f = fakeStripeMany();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    for (const day of [0, 1, 2]) {
+      f.retrieved.length = 0;
+      await sweepAgencyExtraSites(db, { stripe: f.stripe }, { now: () => day * DAY });
+      expect(f.retrieved[0]).toBe("sub_a3");
+    }
+    log.mockRestore();
+  });
+
+  it("the rest rotate one place per night, so every account is reached even when the budget fits only one", async () => {
+    await agencyAccounts(["a1", "a2", "a3"]);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const reached = new Set<string>();
+    for (const day of [100, 101, 102]) {
+      let t = day * DAY;
+      const f = fakeStripeMany(() => (t += 60_000));
+      const r = await sweepAgencyExtraSites(db, { stripe: f.stripe }, { now: () => t });
+      expect(r).toEqual({ synced: 1, failed: 0, deferred: 2 });
+      reached.add(f.retrieved[0]!);
+    }
+    expect(reached).toEqual(new Set(["sub_a1", "sub_a2", "sub_a3"]));
+    log.mockRestore();
   });
 });

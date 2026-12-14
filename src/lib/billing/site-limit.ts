@@ -2,6 +2,7 @@ import { and, asc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
 import { sites, subscriptions } from "@/lib/db/schema";
+import { IN_LOCK_STRIPE_OPTIONS } from "@/lib/billing/checkout";
 import { ACCESS_STATUSES, currentAccessSubscription, getAccountEntitlementById } from "@/lib/billing/entitlement";
 import { extraSitesFor, lookupKey, planFromLookupKey, type Interval } from "@/lib/billing/plans";
 
@@ -21,7 +22,9 @@ const errName = (err: unknown): string => (err instanceof Error ? err.name : "un
  * `dailyEnabled` untouched). Unlimited (Agency) resumes everything. An account with no plan is
  * left alone: daily runs are already off, and pausing would scramble the order on re-subscribe.
  * Makes no Stripe calls. The webhook mirror calls it inside its transaction (passed as `db`);
- * it opens its own (nested) transaction to hold the per-account site lock.
+ * it opens its own (nested) transaction to hold the per-account site lock. `paused_at` is the
+ * database's `now()` (the transaction start), so every write in one transaction shares one time
+ * and app-server clock skew can't reorder pauses.
  */
 export async function enforceSiteLimit(db: Db, accountId: string): Promise<{ paused: string[]; resumed: string[] }> {
   return db.transaction(async (tx) => {
@@ -40,24 +43,29 @@ export async function enforceSiteLimit(db: Db, accountId: string): Promise<{ pau
     const paused = owned.slice(limit).filter((s) => s.pausedAt === null).map((s) => s.id);
 
     if (resumed.length > 0) await t.update(sites).set({ pausedAt: null }).where(inArray(sites.id, resumed));
-    if (paused.length > 0) await t.update(sites).set({ pausedAt: new Date() }).where(inArray(sites.id, paused));
+    if (paused.length > 0) await t.update(sites).set({ pausedAt: sql`now()` }).where(inArray(sites.id, paused));
     return { paused, resumed };
   });
 }
 
 export type ExtraSiteDeps = { stripe: Stripe };
 
+const isExtraSiteItem = (item: Stripe.SubscriptionItem) => item.price.lookup_key != null && planFromLookupKey(item.price.lookup_key)?.plan === "agency_extra_site";
+
 /**
- * Sets the Agency extra-site item's quantity to `active sites - 10` (prorated): creates the item
- * when missing, deletes it at 0, writes nothing when Stripe already matches. On any other plan a
- * leftover extra-site item (mirror `extraSites > 0`) is deleted. No-op without an access
- * subscription (beta has no Stripe subscription).
+ * Sets the Agency extra-site quantity to `active sites - 10` (prorated). Converges on exactly one
+ * extra-site item on the base item's interval: any other extra-site item (a duplicate, or one on the
+ * other interval) is deleted first; the kept one gets the right quantity, or is created when none
+ * fits; at 0 every extra-site item is deleted. Writes nothing when Stripe already matches. On any
+ * other plan a leftover extra-site item (mirror `extraSites > 0`) is deleted. No-op without an
+ * access subscription (beta has no Stripe subscription).
  *
  * Concurrency: a per-account advisory lock is held (in a transaction) from the site count through
- * the Stripe write, so two syncs cannot interleave and write a stale quantity; each sync counts
- * after its own add committed, so the last one to run writes the final count. No idempotency key:
- * a key derived from the quantity would replay an old response when the count returns to an
- * earlier value within Stripe's 24 h key window.
+ * the Stripe writes, so two syncs cannot interleave and write a stale quantity; each sync counts
+ * after its own add committed, so the last one to run writes the final count. Every Stripe call
+ * under the lock is bounded (`IN_LOCK_STRIPE_OPTIONS`). No idempotency key: a key derived from the
+ * quantity would replay an old response when the count returns to an earlier value within
+ * Stripe's 24 h key window.
  */
 export async function syncAgencyExtraSites(db: Db, accountId: string, deps: ExtraSiteDeps): Promise<void> {
   await db.transaction(async (tx) => {
@@ -65,16 +73,13 @@ export async function syncAgencyExtraSites(db: Db, accountId: string, deps: Extr
     const t = tx as unknown as Db;
     const sub = await currentAccessSubscription(t, accountId);
     if (!sub) return;
+    const del = (id: string) => deps.stripe.subscriptionItems.del(id, { proration_behavior: "create_prorations" }, IN_LOCK_STRIPE_OPTIONS);
     if (sub.plan !== "agency") {
       // Left Agency with the extra-site item still attached: remove it so it stops billing.
       // The mirror's extraSites says whether Stripe has one, so other plans cost no Stripe call.
       if (sub.extraSites === 0) return;
-      const live = await deps.stripe.subscriptions.retrieve(sub.id);
-      for (const item of live.items.data) {
-        if (item.price.lookup_key && planFromLookupKey(item.price.lookup_key)?.plan === "agency_extra_site") {
-          await deps.stripe.subscriptionItems.del(item.id, { proration_behavior: "create_prorations" });
-        }
-      }
+      const live = await deps.stripe.subscriptions.retrieve(sub.id, IN_LOCK_STRIPE_OPTIONS);
+      for (const item of live.items.data) if (isExtraSiteItem(item)) await del(item.id);
       return;
     }
 
@@ -84,52 +89,105 @@ export async function syncAgencyExtraSites(db: Db, accountId: string, deps: Extr
       .where(and(eq(sites.accountId, accountId), isNull(sites.pausedAt)));
     const quantity = extraSitesFor("agency", n);
 
-    const live = await deps.stripe.subscriptions.retrieve(sub.id);
+    const live = await deps.stripe.subscriptions.retrieve(sub.id, IN_LOCK_STRIPE_OPTIONS);
     let interval: Interval = sub.interval;
-    let extra: Stripe.SubscriptionItem | null = null;
+    const extras: { item: Stripe.SubscriptionItem; interval: Interval }[] = [];
     for (const item of live.items.data) {
       const mapped = item.price.lookup_key ? planFromLookupKey(item.price.lookup_key) : null;
       if (!mapped) continue;
-      if (mapped.plan === "agency_extra_site") extra ??= item;
+      if (mapped.plan === "agency_extra_site") extras.push({ item, interval: mapped.interval });
       else interval = mapped.interval;
     }
 
-    if (extra) {
-      if (quantity === 0) {
-        await deps.stripe.subscriptionItems.del(extra.id, { proration_behavior: "create_prorations" });
-      } else if (extra.quantity !== quantity) {
-        await deps.stripe.subscriptionItems.update(extra.id, { quantity, proration_behavior: "create_prorations" });
+    // Keep one item on the base interval (preferring one that already has the right quantity).
+    const onInterval = extras.filter((e) => e.interval === interval).map((e) => e.item);
+    const keep = quantity === 0 ? null : (onInterval.find((i) => i.quantity === quantity) ?? onInterval[0] ?? null);
+    // Deletes first: Stripe refuses a second item on the other interval, and a duplicate would bill twice.
+    for (const e of extras) if (e.item !== keep) await del(e.item.id);
+    if (keep) {
+      if (keep.quantity !== quantity) {
+        await deps.stripe.subscriptionItems.update(keep.id, { quantity, proration_behavior: "create_prorations" }, IN_LOCK_STRIPE_OPTIONS);
       }
       return;
     }
     if (quantity === 0) return;
     const key = lookupKey("agency_extra_site", interval);
-    const prices = await deps.stripe.prices.list({ lookup_keys: [key], active: true, limit: 1 });
+    const prices = await deps.stripe.prices.list({ lookup_keys: [key], active: true, limit: 1 }, IN_LOCK_STRIPE_OPTIONS);
     const price = prices.data.find((p) => p.lookup_key === key);
     if (!price) throw new Error(`No active Stripe price for ${key}`);
-    await deps.stripe.subscriptionItems.create({ subscription: sub.id, price: price.id, quantity, proration_behavior: "create_prorations" });
+    await deps.stripe.subscriptionItems.create(
+      { subscription: sub.id, price: price.id, quantity, proration_behavior: "create_prorations" },
+      IN_LOCK_STRIPE_OPTIONS,
+    );
   });
 }
+
+/** Stop starting new accounts after this long; well inside the dispatch task's maxDuration. */
+export const SWEEP_BUDGET_MS = 60_000;
+
+export type SweepOptions = {
+  /** Time budget in ms (default 60 s). An account already started always finishes. */
+  budgetMs?: number;
+  /** Clock in epoch ms (injected in tests). Also picks the night's rotation. */
+  now?: () => number;
+};
 
 /**
  * Nightly repair: re-syncs every account with an Agency subscription, or any other plan whose
  * mirror still shows extra sites (covers a failed sync after "Add a site", upgrades that resumed
- * paused sites, and an extra-site item left behind after leaving Agency). One account's
- * failure is logged (error name only) and never stops the rest.
+ * paused sites, and an extra-site item left behind after leaving Agency). One account's failure is
+ * logged (error name only) and never stops the rest.
+ *
+ * Bounded: no new account is started once `budgetMs` has passed; the rest are deferred to the next
+ * night. Order:
+ * 1. accounts whose mirror disagrees with their active sites (Agency with the wrong `extraSites`,
+ *    or another plan with `extraSites > 0`): these are known to need a write;
+ * 2. the rest, by account id, rotated one place per night (day number mod count), so each one is
+ *    first in line at least once every N nights even if the budget fits a single account.
+ * Without a "last swept" column this is the fairest order that needs no stored state.
  */
-export async function sweepAgencyExtraSites(db: Db, deps: ExtraSiteDeps): Promise<{ synced: number; failed: number }> {
+export async function sweepAgencyExtraSites(
+  db: Db,
+  deps: ExtraSiteDeps,
+  opts: SweepOptions = {},
+): Promise<{ synced: number; failed: number; deferred: number }> {
+  const now = opts.now ?? Date.now;
+  const budgetMs = opts.budgetMs ?? SWEEP_BUDGET_MS;
+  const started = now();
+  const active = db
+    .select({ accountId: sites.accountId, n: sql<number>`count(*)::int`.as("n") })
+    .from(sites)
+    .where(isNull(sites.pausedAt))
+    .groupBy(sites.accountId)
+    .as("active");
   const rows = await db
-    .selectDistinct({ accountId: subscriptions.accountId })
+    .select({ accountId: subscriptions.accountId, plan: subscriptions.plan, extraSites: subscriptions.extraSites, active: sql<number>`coalesce(${active.n}, 0)::int` })
     .from(subscriptions)
+    .leftJoin(active, eq(active.accountId, subscriptions.accountId))
     .where(
       and(
         inArray(subscriptions.status, [...ACCESS_STATUSES]),
         or(eq(subscriptions.plan, "agency"), gt(subscriptions.extraSites, 0)),
       ),
-    );
+    )
+    .orderBy(asc(subscriptions.accountId));
+
+  const drifted = new Set<string>();
+  const ids: string[] = [];
+  for (const r of rows) {
+    if (ids.includes(r.accountId)) continue;
+    ids.push(r.accountId);
+    const due = r.plan === "agency" ? extraSitesFor("agency", r.active) : 0;
+    if (r.extraSites !== due) drifted.add(r.accountId);
+  }
+  const rest = ids.filter((id) => !drifted.has(id));
+  const offset = rest.length > 0 ? Math.floor(started / 86_400_000) % rest.length : 0;
+  const order = [...ids.filter((id) => drifted.has(id)), ...rest.slice(offset), ...rest.slice(0, offset)];
+
   let synced = 0;
   let failed = 0;
-  for (const { accountId } of rows) {
+  for (const accountId of order) {
+    if (now() - started >= budgetMs) break;
     try {
       await syncAgencyExtraSites(db, accountId, deps);
       synced += 1;
@@ -138,5 +196,7 @@ export async function sweepAgencyExtraSites(db: Db, deps: ExtraSiteDeps): Promis
       console.error("agency extra-site sync failed:", errName(err));
     }
   }
-  return { synced, failed };
+  const deferred = order.length - synced - failed;
+  console.log(`agency extra-site sweep: ${synced} synced, ${failed} failed, ${deferred} deferred to the next night`);
+  return { synced, failed, deferred };
 }

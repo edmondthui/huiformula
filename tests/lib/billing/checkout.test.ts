@@ -11,6 +11,7 @@ import {
   foundingCouponValid,
   getOrCreateCustomer,
   hasAccessSubscription,
+  IN_LOCK_STRIPE_OPTIONS,
 } from "@/lib/billing/checkout";
 import { lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
 import { createTestDb } from "../../helpers/db";
@@ -141,7 +142,7 @@ describe("db helpers", () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ email: "me@example.com", metadata: { accountId: "acct_1" } }),
-      { idempotencyKey: expect.stringMatching(/^billing-customer:acct_1:[0-9a-f-]{36}$/) },
+      { idempotencyKey: expect.stringMatching(/^billing-customer:acct_1:[0-9a-f-]{36}$/), ...IN_LOCK_STRIPE_OPTIONS },
     );
     expect(await db.select().from(billingCustomers)).toEqual([expect.objectContaining({ accountId: "acct_1", stripeCustomerId: "cus_new" })]);
   });
@@ -165,7 +166,7 @@ describe("db helpers", () => {
     const list = vi.fn(async () => ({ data: [{ id: "cus_someone", metadata: {} }, { id: "cus_orphan", metadata: { accountId: "acct_1" } }] }));
     const stripe = { customers: { create, list } } as unknown as Stripe;
     expect(await getOrCreateCustomer(db, stripe, { id: "acct_1", email: "me@example.com" })).toBe("cus_orphan");
-    expect(list).toHaveBeenCalledWith({ email: "me@example.com", limit: 100 });
+    expect(list).toHaveBeenCalledWith({ email: "me@example.com", limit: 100 }, IN_LOCK_STRIPE_OPTIONS);
     expect(create).not.toHaveBeenCalled();
     expect(await db.select().from(billingCustomers)).toEqual([expect.objectContaining({ accountId: "acct_1", stripeCustomerId: "cus_orphan" })]);
   });
@@ -259,7 +260,29 @@ describe("createExclusiveCheckoutSession", () => {
     const second = await created(createExclusiveCheckoutSession(db, f.stripe, "acct_1", params));
     expect(f.log).toEqual([`create:${first.id}`, `expire:${first.id}`, `create:${second.id}`]);
     expect(f.sessions.filter((s) => s.status === "open").map((s) => s.id)).toEqual([second.id]);
-    expect(f.api.checkout.sessions.list).toHaveBeenCalledWith({ customer: "cus_1", status: "open", limit: 10 });
+    expect(f.api.checkout.sessions.list).toHaveBeenCalledWith({ customer: "cus_1", status: "open", limit: 10 }, IN_LOCK_STRIPE_OPTIONS);
+  });
+
+  it("every Stripe call made under the lock is bounded: 5 s timeout, no network retries", async () => {
+    expect(IN_LOCK_STRIPE_OPTIONS).toEqual({ timeout: 5_000, maxNetworkRetries: 0 });
+    const f = fakeStripe();
+    f.sessions.push({ id: "cs_old", status: "open", customer: "cus_1", url: "u" }, { id: "cs_gone", status: "open", customer: "cus_1", url: "u" });
+    f.api.checkout.sessions.expire.mockImplementationOnce(async (id: string) => f.sessions.find((x) => x.id === id)!);
+    f.api.checkout.sessions.expire.mockImplementationOnce(async () => {
+      f.sessions[1]!.status = "expired";
+      throw Object.assign(new Error("already expired"), { type: "StripeInvalidRequestError" });
+    });
+    await created(createExclusiveCheckoutSession(db, f.stripe, "acct_1", params));
+    const calls = [f.api.checkout.sessions.list, f.api.checkout.sessions.expire, f.api.checkout.sessions.retrieve, f.api.checkout.sessions.create, f.api.subscriptions.list].flatMap((m) => m.mock.calls as unknown[][]);
+    expect(calls.length).toBeGreaterThanOrEqual(6);
+    for (const args of calls) expect(args.at(-1)).toEqual(IN_LOCK_STRIPE_OPTIONS);
+  });
+
+  it("a Stripe timeout under the lock surfaces as an error (the action shows its error path)", async () => {
+    const f = fakeStripe();
+    f.api.subscriptions.list.mockRejectedValueOnce(Object.assign(new Error("Request aborted due to timeout"), { type: "StripeConnectionError" }));
+    await expect(createExclusiveCheckoutSession(db, f.stripe, "acct_1", params)).rejects.toThrow("timeout");
+    expect(f.api.checkout.sessions.create).not.toHaveBeenCalled();
   });
 
   it("concurrent checkouts still leave exactly one open session", async () => {
@@ -288,7 +311,7 @@ describe("createExclusiveCheckoutSession", () => {
     f.subs.push({ id: "sub_1", status: "active", customer: "cus_1" });
     expect(await hasAccessSubscription(db, "acct_1")).toBe(false); // mirror lags the webhook
     expect(await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params)).toEqual({ kind: "already_subscribed" });
-    expect(f.api.subscriptions.list).toHaveBeenCalledWith({ customer: "cus_1", status: "all", limit: 100 });
+    expect(f.api.subscriptions.list).toHaveBeenCalledWith({ customer: "cus_1", status: "all", limit: 100 }, IN_LOCK_STRIPE_OPTIONS);
     expect(f.api.checkout.sessions.create).not.toHaveBeenCalled();
   });
 
