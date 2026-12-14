@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { and, desc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { estimateCostUsd } from "@/lib/ai/prices";
 import { validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
@@ -26,6 +27,18 @@ export interface CredentialSummary {
   writerTested: boolean;
 }
 
+function isAllowedHost(raw: string): boolean {
+  let host: string;
+  try {
+    host = new URL(raw).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false;
+  if (host.startsWith("[") || isIP(host) !== 0) return false; // refuse all IP literals
+  return true;
+}
+
 type Validate = typeof validateCredential;
 
 async function findRow(db: Db, accountId: string) {
@@ -46,12 +59,23 @@ export async function saveCredential(
     if (!baseUrl) return { ok: false, error: "A base URL is required for OpenAI-compatible providers." };
     if (!baseUrl.startsWith("https://")) return { ok: false, error: "The base URL must start with https://." };
   }
+  if (input.provider === "openai_compatible" && baseUrl && !isAllowedHost(baseUrl)) {
+    return { ok: false, error: "The base URL must be a public https:// host name." };
+  }
+  const cap = input.monthlyTokenCap ?? null;
+  if (cap !== null && (!Number.isInteger(cap) || cap <= 0)) {
+    return { ok: false, error: "Monthly token limit must be a whole number above 0." };
+  }
   const writerModel = input.writerModel?.trim() || null;
 
   const existing = await findRow(db, accountId);
   let apiKey = input.apiKey?.trim();
   if (!apiKey) {
     if (!existing) return { ok: false, error: "Enter your API key." };
+    // Never send the stored key to a different provider or address.
+    if (existing.provider !== input.provider || (existing.baseUrl ?? null) !== (baseUrl ?? null)) {
+      return { ok: false, error: "Enter your API key again when you change the provider or address." };
+    }
     apiKey = decryptSecret(existing.keyEnc);
   }
 
@@ -72,7 +96,7 @@ export async function saveCredential(
     baseUrl: baseUrl ?? null,
     keyEnc: encryptSecret(apiKey),
     keyLast4: apiKey.slice(-4),
-    monthlyTokenCap: input.monthlyTokenCap ?? null,
+    monthlyTokenCap: cap,
     validatedAt: now,
     updatedAt: now,
   };

@@ -14,6 +14,7 @@ import type { Db } from "@/lib/db/client";
 import { aiCredentials, runSteps, runs, sites } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 const ok = async (_cfg?: ProviderConfig) => ({ ok: true as const });
 const KEY = "sk-or-secret-abcd1234";
 const input = {
@@ -71,6 +72,48 @@ describe("saveCredential", () => {
 
   it("refuses a missing base URL for openai_compatible", async () => {
     expect((await saveCredential(db, "acc1", { ...input, baseUrl: undefined }, ok)).ok).toBe(false);
+  });
+});
+
+describe("saveCredential safety", () => {
+  it("refuses a changed baseUrl without a key and never validates with the stored key", async () => {
+    await saveCredential(db, "acc1", input, ok);
+    const validate = vi.fn(ok);
+    const res = await saveCredential(db, "acc1", { ...input, apiKey: undefined, baseUrl: "https://evil.example.com/v1" }, validate);
+    expect(res).toEqual({ ok: false, error: "Enter your API key again when you change the provider or address." });
+    expect(validate).not.toHaveBeenCalled();
+  });
+
+  it("refuses a changed provider without a key", async () => {
+    await saveCredential(db, "acc1", input, ok);
+    const validate = vi.fn(ok);
+    const res = await saveCredential(db, "acc1", { provider: "openai", model: "m", apiKey: undefined }, validate);
+    expect(res.ok).toBe(false);
+    expect(validate).not.toHaveBeenCalled();
+  });
+
+  it("allows a model-only change without a key and keeps the key", async () => {
+    await saveCredential(db, "acc1", input, ok);
+    const [before] = await db.select().from(aiCredentials);
+    expect(await saveCredential(db, "acc1", { ...input, apiKey: undefined, model: "other/model" }, ok)).toEqual({ ok: true });
+    const [after] = await db.select().from(aiCredentials);
+    expect(after.keyLast4).toBe(before.keyLast4);
+    expect(after.model).toBe("other/model");
+    expect((await loadProviderConfig(db, "acc1", "default"))?.apiKey).toBe(KEY);
+  });
+
+  it.each(["https://localhost/v1", "https://127.0.0.1/v1", "https://10.0.0.5/v1", "https://[::1]/v1", "https://box.local/v1", "https://db.internal/v1"])(
+    "refuses private base URL %s",
+    async (baseUrl) => {
+      const validate = vi.fn(ok);
+      expect((await saveCredential(db, "acc1", { ...input, baseUrl }, validate)).ok).toBe(false);
+      expect(validate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, -5, 1.5, Number.NaN])("refuses monthlyTokenCap %s", async (cap) => {
+    const res = await saveCredential(db, "acc1", { ...input, monthlyTokenCap: cap }, ok);
+    expect(res).toEqual({ ok: false, error: "Monthly token limit must be a whole number above 0." });
   });
 });
 
