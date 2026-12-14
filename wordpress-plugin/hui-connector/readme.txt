@@ -1,5 +1,5 @@
 === HUI Connector ===
-Contributors: hui
+Contributors: huiformula
 Tags: seo, meta description, redirects, robots.txt, rest api
 Requires at least: 6.0
 Tested up to: 7.2
