@@ -48,6 +48,13 @@ describe("buildSiteView", () => {
     expect(v?.missedRun).toBeNull();
   });
 
+  it("paused site (over the plan's site limit): not enabled, no missed-run warning", async () => {
+    const s = await addSite({ lastDailySuccessAt: hoursAgo(72), pausedAt: hoursAgo(60) });
+    const v = await view(s.id);
+    expect(v?.dailyEnabled).toBe(false);
+    expect(v?.missedRun).toBeNull();
+  });
+
   it("no success yet: warns only while daily is enabled", async () => {
     const on = await addSite();
     const off = await addSite({ dailyEnabled: false });

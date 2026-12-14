@@ -34,7 +34,7 @@ export interface SiteView {
 /**
  * Everything the site page shows, or null when the site does not exist or is not owned by
  * `accountId` (the page answers 404). `email` is the signed-in user's email (Search Console beta gate); `paid` is whether the owner has paid access (subscription or beta)
- * (daily checks only run for them, so an owner without paid access's site is never "enabled" or "missed").
+ * (daily checks only run for them, so an owner without paid access's site, or a paused site, is never "enabled" or "missed").
  */
 export async function buildSiteView(db: Db, siteId: string, accountId: string, now: Date, email: string, paid: boolean): Promise<SiteView | null> {
   if (!UUID.test(siteId)) return null;
@@ -51,7 +51,8 @@ export async function buildSiteView(db: Db, siteId: string, accountId: string, n
   const readouts = rows.map((r) => ({ localDate: r.localDate ?? (r.data as DailyReadout).localDate, data: r.data as DailyReadout }));
 
   const last = site.lastDailySuccessAt;
-  const effectiveEnabled = site.dailyEnabled && paid;
+  // Paused sites (over the plan's site limit) get no daily runs, so they have nothing to miss.
+  const effectiveEnabled = site.dailyEnabled && paid && site.pausedAt == null;
   const stale = isMissedRun({ ...site, dailyEnabled: effectiveEnabled }, now);
   let missedRun: SiteView["missedRun"] = null;
   if (stale) {
