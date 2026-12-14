@@ -13,6 +13,7 @@
  * - Logs carry error names only: never prompts, page text, keys or search queries.
  */
 import type { generateText, LanguageModel } from "ai";
+import * as cheerio from "cheerio";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import type { TokenBudget } from "@/lib/ai/budget";
@@ -47,7 +48,7 @@ export const PROPOSAL_CAPS = {
   linkSources: 8,
   schemaPages: 5,
   redirects: 5,
-  redirectCandidates: 100,
+  redirectCandidates: 50,
   slugs: 3,
   termPosts: 5,
   termLookups: 20,
@@ -85,7 +86,8 @@ const is2xx = (p: PageSnapshot) => p.status >= 200 && p.status <= 299;
 const isHtml = (p: PageSnapshot) => p.contentType === null || /html/i.test(p.contentType);
 const noindex = (p: PageSnapshot) => [p.robotsMeta, p.xRobotsTag].some((v) => /\b(noindex|none)\b/i.test(v ?? ""));
 const canonicalElsewhere = (p: PageSnapshot) => p.canonical !== null && p.canonical.trim() !== "" && trimSlash(p.canonical.trim()) !== trimSlash(p.url);
-const live = (p: PageSnapshot) => is2xx(p) && isHtml(p) && !noindex(p);
+/** Live HTML pages whose URL fits a prompt unclipped (the model echoes URLs back). */
+const live = (p: PageSnapshot) => is2xx(p) && isHtml(p) && !noindex(p) && estimateTokens(p.url) <= P.URL_MAX_TOKENS;
 const logName = (what: string, err: unknown) => console.warn(what, err instanceof Error ? err.name : "unknown");
 
 function pathOf(url: string): string | null {
@@ -163,15 +165,75 @@ function hasKey(v: unknown, keys: Set<string>): boolean {
   return false;
 }
 
-/** Every price in the JSON-LD appears in the page text as written. */
-function pricesOnPage(v: unknown, text: string): boolean {
-  if (Array.isArray(v)) return v.every((x) => pricesOnPage(x, text));
+const CURRENCY = /[$€£¥₹₩₽¢]|\b(?:USD|EUR|GBP|CAD|AUD|NZD|JPY|CHF|CNY|INR|SEK|NOK|DKK|PLN|MXN|BRL|ZAR|SGD|HKD)\b/;
+
+/** A number as written on a page or in JSON-LD: `10`, `10.00`, `10,00`, `1,299.99`, `1.299,99`. */
+function parseAmount(token: string): number | null {
+  const t = token.trim();
+  if (!/^\d+(?:[.,]\d+)*$/.test(t)) return null;
+  const sep = Math.max(t.lastIndexOf("."), t.lastIndexOf(","));
+  const n =
+    sep !== -1 && t.length - sep - 1 <= 2
+      ? Number(`${t.slice(0, sep).replace(/[.,]/g, "")}.${t.slice(sep + 1)}`)
+      : Number(t.replace(/[.,]/g, ""));
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Amounts in the text that have a currency symbol or ISO code right next to them. */
+function pricedAmounts(text: string): number[] {
+  const out: number[] = [];
+  for (const m of text.matchAll(/(?<![\d.,])\d+(?:[.,]\d+)*(?!\d)/g)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const near = `${text.slice(Math.max(0, start - 4), start)} ${text.slice(end, end + 5)}`;
+    const n = parseAmount(m[0]);
+    if (n !== null && CURRENCY.test(near)) out.push(n);
+  }
+  return out;
+}
+
+/** Every price in the JSON-LD is a non-zero amount shown with a currency on the page (number boundaries, not substrings). */
+function pricesOnPage(v: unknown, text: string, amounts = pricedAmounts(text)): boolean {
+  if (Array.isArray(v)) return v.every((x) => pricesOnPage(x, text, amounts));
   if (v && typeof v === "object") {
-    return Object.entries(v).every(([k, x]) =>
-      PRICE_KEYS.has(k) ? (typeof x === "string" || typeof x === "number") && String(x).trim() !== "" && text.includes(String(x)) : pricesOnPage(x, text),
-    );
+    return Object.entries(v).every(([k, x]) => {
+      if (!PRICE_KEYS.has(k)) return pricesOnPage(x, text, amounts);
+      if (typeof x !== "string" && typeof x !== "number") return false;
+      const n = parseAmount(String(x));
+      return n !== null && n > 0 && amounts.some((a) => Math.abs(a - n) < 0.005);
+    });
   }
   return true;
+}
+
+const bareHost = (host: string) => host.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+
+/** The `href`s of the links in some HTML. */
+function hrefsIn(html: string): string[] {
+  const $ = cheerio.load(html, null, false);
+  return $("a[href]")
+    .toArray()
+    .map((el) => ($(el).attr("href") ?? "").trim());
+}
+
+/**
+ * Every link in AI-written HTML points to this site (a `/` path, or the site's host with or
+ * without `www.`) or to an address the page already links to. Anything else (an injected
+ * off-site link) drops the draft.
+ */
+function offSiteLinksKnown(html: string, siteUrl: string, known: string[]): boolean {
+  const host = bareHost(new URL(siteUrl).hostname);
+  const knownSet = new Set(known.map((k) => trimSlash(k.trim())));
+  return hrefsIn(html).every((href) => {
+    if (/^\/(?![/\\])/.test(href)) return true;
+    try {
+      const u = new URL(href);
+      if ((u.protocol === "https:" || u.protocol === "http:") && u.username === "" && u.password === "" && bareHost(u.hostname) === host) return true;
+    } catch {
+      return false;
+    }
+    return knownSet.has(trimSlash(href));
+  });
 }
 
 // ------------------------------------------------------------------ planning (pure)
@@ -243,7 +305,9 @@ function plan(ctx: PlanContext): Plan {
       else if (kind === "desc") fix.desc ??= { code: f.code, reason: DESC_REASON[f.code](f.evidence) };
       else {
         const srcs = Array.isArray(f.evidence.srcs) ? f.evidence.srcs.filter((s): s is string => typeof s === "string") : p.images.filter((i) => i.alt === null).map((i) => i.src);
-        fix.alts = [...new Set([...fix.alts, ...srcs])].slice(0, PROPOSAL_CAPS.imagesPerPage);
+        // data: URIs and very long addresses are never sent (the model must echo the src exactly).
+        const usable = srcs.filter((s) => !/^\s*data:/i.test(s) && estimateTokens(s) <= P.SRC_MAX_TOKENS);
+        fix.alts = [...new Set([...fix.alts, ...usable])].slice(0, PROPOSAL_CAPS.imagesPerPage);
       }
     }
   }
@@ -262,8 +326,10 @@ function plan(ctx: PlanContext): Plan {
   for (const p of ok) {
     for (const l of new Set(p.internalLinks.map(trimSlash))) if (l !== trimSlash(p.url)) inbound.set(l, (inbound.get(l) ?? 0) + 1);
   }
-  const targets = ok.filter((p) => p !== home && !canonicalElsewhere(p) && (inbound.get(trimSlash(p.url)) ?? 0) <= 1).slice(0, PROPOSAL_CAPS.linkTargets);
+  const onSite = (p: PageSnapshot) => !ctx.siteUrl || sameOrigin(p.url, ctx.siteUrl);
+  const targets = ok.filter((p) => p !== home && onSite(p) && !canonicalElsewhere(p) && (inbound.get(trimSlash(p.url)) ?? 0) <= 1).slice(0, PROPOSAL_CAPS.linkTargets);
   const sources = ok
+    .filter(onSite)
     .map((p, i) => ({ p, i }))
     .sort((a, b) => b.p.wordCount - a.p.wordCount || a.i - b.i)
     .map((x) => x.p)
@@ -291,13 +357,13 @@ function plan(ctx: PlanContext): Plan {
     if (f.code !== "BROKEN_PAGE" || broken.length >= PROPOSAL_CAPS.redirects) continue;
     const p = page(f.url);
     const status = typeof f.evidence.status === "number" ? f.evidence.status : p?.status;
-    if (!p || (status !== 404 && status !== 410) || !linked.has(trimSlash(p.url)) || broken.includes(p)) continue;
+    if (!p || (status !== 404 && status !== 410) || !linked.has(trimSlash(p.url)) || broken.includes(p) || estimateTokens(p.url) > P.URL_MAX_TOKENS) continue;
     if (ctx.siteUrl && !sameOrigin(p.url, ctx.siteUrl)) continue;
     const path = pathOf(p.url);
     if (!path || path === "/" || new URL(p.url).search !== "") continue;
     broken.push(p);
   }
-  const candidates = ok.filter((p) => p.url.length <= 200 && !canonicalElsewhere(p) && new URL(p.url).search === "").slice(0, PROPOSAL_CAPS.redirectCandidates);
+  const candidates = ok.filter((p) => onSite(p) && p.url.length <= 200 && !canonicalElsewhere(p) && new URL(p.url).search === "").slice(0, PROPOSAL_CAPS.redirectCandidates);
   const redirects = broken.length > 0 && candidates.length > 0 ? { broken, candidates } : null;
 
   const slugs = canDo(ctx, "slug_change")
@@ -383,9 +449,19 @@ async function lastBusinessType(db: Db, siteId: string): Promise<string | null> 
 
 class BudgetHit extends Error {}
 
+function stepError(message: string): string {
+  if (message.startsWith("schema validation failed")) return "schema validation failed";
+  if (message.startsWith("budget exhausted")) return "budget exhausted on retry";
+  return "AI call failed";
+}
+
 export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
   const now = opts.now ?? (() => new Date());
-  const recorder = opts.recorder ?? dbStepRecorder(db);
+  const base = opts.recorder ?? dbStepRecorder(db);
+  // Provider error text can echo the prompt (page text) or key material: steps store a fixed label only.
+  const recorder: StepRecorder = {
+    record: (step) => base.record(step.error === undefined ? step : { ...step, error: stepError(step.error) }),
+  };
 
   return {
     async propose(ctx: ProposalContext): Promise<{ drafts: AiDraft[]; outcome: AiOutcome }> {
@@ -450,61 +526,79 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
 
       // ---------------------------------------------------------- sources
 
+      /** One item: an error other than the budget or a rejected login skips only this item. */
+      async function item(fn: () => Promise<void>): Promise<void> {
+        try {
+          await fn();
+        } catch (err) {
+          if (err instanceof BudgetHit || (err instanceof ConnectorError && err.authFailed)) throw err;
+          logName("proposals: AI item failed", err);
+        }
+      }
+
+      /** Links in AI HTML: on this site, or already on the page (in its crawl or the current section). */
+      const linksOk = (html: string, page: PageSnapshot, current: string | null = null) =>
+        offSiteLinksKnown(html, ctx.siteUrl, [...page.internalLinks, ...page.externalLinks, ...(current ? hrefsIn(current) : [])]);
+
       async function pageFixes() {
         for (const fix of p.pageFixes) {
-          const target = await resolve(fix.page.url);
-          let excerpt = false;
-          if (target.objectType === "post" && wp("excerpt", target)) {
-            const current = await read("excerpt", target);
-            excerpt = current === null || (typeof current === "string" && current.trim() === "");
-          }
-          const out = await ask("pageFix", P.pageFixPrompt(pc, fix.page, { seoTitle: fix.title, metaDescription: fix.desc, alts: fix.alts, excerpt }), P.PageFixSchema);
-          if (!out) continue;
-          const title = fix.title && plainValue("seo_title", out.seoTitle, 30, 60);
-          if (fix.title && title) add("seo_title", target, title, fix.title.reason, fix.title.code);
-          const description = fix.desc && plainValue("meta_description", out.metaDescription, 70, 160);
-          if (fix.desc && description) add("meta_description", target, description, fix.desc.reason, fix.desc.code);
-          const done = new Set<string>();
-          for (const a of out.alts ?? []) {
-            if (!fix.alts.includes(a.src) || done.has(a.src)) continue;
-            const alt = plainValue("image_alt", a.alt, 1, 125);
-            if (!alt) continue;
-            done.add(a.src);
-            add("image_alt", { ...target, imageSrc: a.src }, alt, "This image has no alt text.", "MISSING_ALT");
-          }
-          const ex = excerpt ? plainValue("excerpt", out.excerpt, 1, 300) : null;
-          if (ex) add("excerpt", target, ex, "This post has no excerpt.");
+          await item(async () => {
+            const target = await resolve(fix.page.url);
+            let excerpt = false;
+            if (target.objectType === "post" && wp("excerpt", target)) {
+              const current = await read("excerpt", target);
+              excerpt = current === null || (typeof current === "string" && current.trim() === "");
+            }
+            const out = await ask("pageFix", P.pageFixPrompt(pc, fix.page, { seoTitle: fix.title, metaDescription: fix.desc, alts: fix.alts, excerpt }), P.PageFixSchema);
+            if (!out) return;
+            const title = fix.title && plainValue("seo_title", out.seoTitle, 30, 60);
+            if (fix.title && title) add("seo_title", target, title, fix.title.reason, fix.title.code);
+            const description = fix.desc && plainValue("meta_description", out.metaDescription, 70, 160);
+            if (fix.desc && description) add("meta_description", target, description, fix.desc.reason, fix.desc.code);
+            const done = new Set<string>();
+            for (const a of out.alts ?? []) {
+              if (!fix.alts.includes(a.src) || done.has(a.src)) continue;
+              const alt = plainValue("image_alt", a.alt, 1, 125);
+              if (!alt) continue;
+              done.add(a.src);
+              add("image_alt", { ...target, imageSrc: a.src }, alt, "This image has no alt text.", "MISSING_ALT");
+            }
+            const ex = excerpt ? plainValue("excerpt", out.excerpt, 1, 300) : null;
+            if (ex) add("excerpt", target, ex, "This post has no excerpt.");
+          });
         }
       }
 
       async function schema() {
         for (const { page, code } of p.schema) {
-          const target = await resolve(page.url);
-          const current = await read("schema_jsonld", target);
-          if (current === undefined) continue;
-          let hui = new Set<string>();
-          try {
-            hui = current ? jsonLdTypes(JSON.parse(current)) : hui;
-          } catch {
-            // HUI's own block unreadable: nothing of it to discount.
-          }
-          const onPage = new Set<string>();
-          for (const block of page.jsonLd) jsonLdTypes(block.parsed, onPage);
-          const existing = [...onPage].filter((t) => !hui.has(t));
-          const out = await ask("schema", P.schemaPrompt(pc, page, existing), P.SchemaJsonSchema);
-          if (!out?.jsonLd) continue;
-          const value = cleanValue("schema_jsonld", out.jsonLd);
-          if (!value) continue;
-          const obj: unknown = JSON.parse(value);
-          if ([...jsonLdTypes(obj)].some((t) => existing.includes(t))) continue;
-          if (hasKey(obj, RATING_KEYS) || !pricesOnPage(obj, page.textSample)) continue;
-          add(
-            "schema_jsonld",
-            target,
-            value,
-            code === "INVALID_JSON_LD" ? "This page's structured data can't be read. This adds a valid block HUI maintains." : "Structured data helps search engines understand this page.",
-            code,
-          );
+          await item(async () => {
+            const target = await resolve(page.url);
+            const current = await read("schema_jsonld", target);
+            if (current === undefined) return;
+            let hui = new Set<string>();
+            try {
+              hui = current ? jsonLdTypes(JSON.parse(current)) : hui;
+            } catch {
+              // HUI's own block unreadable: nothing of it to discount.
+            }
+            const onPage = new Set<string>();
+            for (const block of page.jsonLd) jsonLdTypes(block.parsed, onPage);
+            const existing = [...onPage].filter((t) => !hui.has(t));
+            const out = await ask("schema", P.schemaPrompt(pc, page, existing), P.SchemaJsonSchema);
+            if (!out?.jsonLd) return;
+            const value = cleanValue("schema_jsonld", out.jsonLd);
+            if (!value) return;
+            const obj: unknown = JSON.parse(value);
+            if ([...jsonLdTypes(obj)].some((t) => existing.includes(t))) return;
+            if (hasKey(obj, RATING_KEYS) || !pricesOnPage(obj, page.textSample)) return;
+            add(
+              "schema_jsonld",
+              target,
+              value,
+              code === "INVALID_JSON_LD" ? "This page's structured data can't be read. This adds a valid block HUI maintains." : "Structured data helps search engines understand this page.",
+              code,
+            );
+          });
         }
       }
 
@@ -517,7 +611,8 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
           const from = broken.find((b) => trimSlash(b.url) === trimSlash(r.fromUrl));
           if (!from || r.toUrl.trim().toLowerCase() === "none") continue;
           const to = candidates.find((c) => trimSlash(c.url) === trimSlash(r.toUrl.trim()));
-          if (!to || trimSlash(to.url) === trimSlash(from.url)) continue;
+          // Host-pinned: only a crawled page on this site (the WordPress connector checks the host again).
+          if (!to || !sameOrigin(to.url, ctx.siteUrl) || trimSlash(to.url) === trimSlash(from.url)) continue;
           const value = cleanValue("redirect", to.url);
           const fromPath = trimSlash(pathOf(from.url) ?? "");
           if (!value || fromPath === "" || seen.has(fromPath)) continue;
@@ -534,23 +629,25 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
         let count = 0;
         for (const l of out?.links ?? []) {
           if (count >= PROPOSAL_CAPS.internalLinks) break;
-          const src = sources.find((s) => trimSlash(s.url) === trimSlash(l.sourceUrl));
-          const tgt = targets.find((t) => trimSlash(t.url) === trimSlash(l.targetUrl));
-          if (!src || !tgt || src === tgt) continue;
-          if (src.internalLinks.some((x) => trimSlash(x) === trimSlash(tgt.url))) continue;
-          const phrase = plainText(l.phrase, 2, 80);
-          if (!phrase || phrase.split(" ").length > 8 || occurrences(src.textSample, phrase) !== 1) continue;
-          const key = `${trimSlash(src.url)}|${phrase.toLowerCase()}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          count++;
-          const n = inbound.get(trimSlash(tgt.url)) ?? 0;
-          add(
-            "internal_link",
-            { ...(await resolve(src.url)), anchorText: phrase, linkTo: tgt.url },
-            linkedForm(phrase, tgt.url),
-            `${n === 0 ? "No other page links" : "Only one other page links"} to ${pathOf(tgt.url) ?? tgt.url}.`,
-          );
+          await item(async () => {
+            const src = sources.find((s) => trimSlash(s.url) === trimSlash(l.sourceUrl));
+            const tgt = targets.find((t) => trimSlash(t.url) === trimSlash(l.targetUrl));
+            if (!src || !tgt || src === tgt) return;
+            if (src.internalLinks.some((x) => trimSlash(x) === trimSlash(tgt.url))) return;
+            const phrase = plainText(l.phrase, 2, 80);
+            if (!phrase || phrase.split(" ").length > 8 || occurrences(src.textSample, phrase) !== 1) return;
+            const key = `${trimSlash(src.url)}|${phrase.toLowerCase()}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            count++;
+            const n = inbound.get(trimSlash(tgt.url)) ?? 0;
+            add(
+              "internal_link",
+              { ...(await resolve(src.url)), anchorText: phrase, linkTo: tgt.url },
+              linkedForm(phrase, tgt.url),
+              `${n === 0 ? "No other page links" : "Only one other page links"} to ${pathOf(tgt.url) ?? tgt.url}.`,
+            );
+          });
         }
       }
 
@@ -558,51 +655,61 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
         let done = 0;
         for (const page of p.sections) {
           if (done >= PROPOSAL_CAPS.sectionPages) break;
-          const target = await resolve(page.url);
-          let chosen: { heading: string; current: string } | null = null;
-          for (const heading of [...page.h2, ...page.h3].slice(0, PROPOSAL_CAPS.sectionReads)) {
-            const current = await read("content_edit", { ...target, sectionHeading: heading });
-            // Never an empty section, nor one with images, tables or figures (the write would be lossy).
-            if (typeof current !== "string" || current.trim() === "" || LOSSY_SECTION.test(current)) continue;
-            chosen = { heading, current };
-            break;
-          }
-          if (!chosen) continue;
-          done++;
-          const out = await ask("section", P.sectionPrompt(pc, page, chosen.heading, chosen.current), P.SectionSchema, true);
-          if (!out || collapse(out.heading) !== collapse(chosen.heading)) continue;
-          const value = cleanValue("content_edit", out.html);
-          if (!value || LOSSY_SECTION.test(value)) continue;
-          add(
-            "content_edit",
-            { ...target, sectionHeading: chosen.heading },
-            value,
-            "This page has little text. This rewrite of one section uses only what the page already says.",
-            "THIN_CONTENT",
-          );
+          await item(async () => {
+            const target = await resolve(page.url);
+            let chosen: { heading: string; current: string } | null = null;
+            for (const heading of [...page.h2, ...page.h3].slice(0, PROPOSAL_CAPS.sectionReads)) {
+              const current = await read("content_edit", { ...target, sectionHeading: heading });
+              // Never an empty section, nor one with images, tables or figures (the write would be lossy).
+              if (typeof current !== "string" || current.trim() === "" || LOSSY_SECTION.test(current)) continue;
+              chosen = { heading, current };
+              break;
+            }
+            if (!chosen) return;
+            done++;
+            const out = await ask("section", P.sectionPrompt(pc, page, chosen.heading, chosen.current), P.SectionSchema, true);
+            if (!out || collapse(out.heading) !== collapse(chosen.heading)) return;
+            const value = cleanValue("content_edit", out.html);
+            if (!value || LOSSY_SECTION.test(value)) return;
+            // A heading at the section's own level (or above) would end the section early: the next read would differ.
+            const level = page.h2.some((h) => collapse(h) === collapse(chosen!.heading)) ? 2 : 3;
+            if ([...value.matchAll(/<h([1-6])\b/gi)].some((m) => Number(m[1]) <= level)) return;
+            if (!linksOk(value, page, chosen.current)) return;
+            add(
+              "content_edit",
+              { ...target, sectionHeading: chosen.heading },
+              value,
+              "This page has little text. This rewrite of one section uses only what the page already says.",
+              "THIN_CONTENT",
+            );
+          });
         }
       }
 
       async function faqAndSummary() {
         for (const { page, queries } of faq) {
-          const target = await resolve(page.url);
-          const [faqNow, summaryNow] = [await read("faq_section", target), await read("summary_block", target)];
-          // Only where HUI's block isn't there yet (and the page could be read).
-          const wantFaq = faqNow === null;
-          const wantSummary = summaryNow === null;
-          if (!wantFaq && !wantSummary) continue;
-          const out = await ask("faq", P.faqPrompt(pc, page, queries), P.FaqSchema, true);
-          if (!out) continue;
-          const pairs = out.faq.map((x) => ({ q: plainText(x.question, 5, 200), a: plainText(x.answer, 2, 600) }));
-          if (wantFaq && pairs.length >= 3 && pairs.length <= 6 && pairs.every((x) => x.q && x.a)) {
-            const value = cleanValue("faq_section", pairs.map((x) => `<h3>${escapeHtml(x.q!)}</h3><p>${escapeHtml(x.a!)}</p>`).join(""));
-            if (value) add("faq_section", target, value, "This page shows up in searches below the top results. A short FAQ from the page's own facts answers what people search for.");
-          }
-          const summary = wantSummary ? plainText(out.summary, 20, 800) : null;
-          if (summary && summary.split(" ").length <= SUMMARY_WORDS) {
-            const value = cleanValue("summary_block", `<p>${escapeHtml(summary)}</p>`);
-            if (value) add("summary_block", target, value, "A short summary helps readers, and AI assistants, see what this page covers.");
-          }
+          await item(async () => {
+            const target = await resolve(page.url);
+            const [faqNow, summaryNow] = [await read("faq_section", target), await read("summary_block", target)];
+            // Only where HUI's block isn't there yet (and the page could be read).
+            const wantFaq = faqNow === null;
+            const wantSummary = summaryNow === null;
+            if (!wantFaq && !wantSummary) return;
+            const out = await ask("faq", P.faqPrompt(pc, page, queries), P.FaqSchema, true);
+            if (!out) return;
+            const pairs = out.faq.map((x) => ({ q: plainText(x.question, 5, 200), a: plainText(x.answer, 2, 600) }));
+            if (wantFaq && pairs.length >= 3 && pairs.length <= 6 && pairs.every((x) => x.q && x.a)) {
+              const value = cleanValue("faq_section", pairs.map((x) => `<h3>${escapeHtml(x.q!)}</h3><p>${escapeHtml(x.a!)}</p>`).join(""));
+              if (value && linksOk(value, page)) {
+                add("faq_section", target, value, "This page shows up in searches below the top results. A short FAQ from the page's own facts answers what people search for.");
+              }
+            }
+            const summary = wantSummary ? plainText(out.summary, 20, 800) : null;
+            if (summary && summary.split(" ").length <= SUMMARY_WORDS) {
+              const value = cleanValue("summary_block", `<p>${escapeHtml(summary)}</p>`);
+              if (value && linksOk(value, page)) add("summary_block", target, value, "A short summary helps readers, and AI assistants, see what this page covers.");
+            }
+          });
         }
       }
 
@@ -610,14 +717,16 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
         let n = 0;
         for (const { page, slug } of p.slugs) {
           if (n >= PROPOSAL_CAPS.slugs) break;
-          const target = await resolve(page.url);
-          if ((target.objectType !== "post" && target.objectType !== "page") || !wp("slug_change", target)) continue;
-          n++;
-          const out = await ask("slug", P.slugPrompt(pc, page, slug), P.SlugSchema);
-          if (!out) continue;
-          const value = cleanValue("slug_change", out.slug.trim());
-          if (!value || value !== out.slug || value === slug) continue;
-          add("slug_change", target, value, slug.length > SLUG_MAX ? "This page address is very long." : "This page address is only numbers; a few words say what the page is.");
+          await item(async () => {
+            const target = await resolve(page.url);
+            if ((target.objectType !== "post" && target.objectType !== "page") || !wp("slug_change", target)) return;
+            n++;
+            const out = await ask("slug", P.slugPrompt(pc, page, slug), P.SlugSchema);
+            if (!out) return;
+            const value = cleanValue("slug_change", out.slug.trim());
+            if (!value || value !== out.slug || value === slug) return;
+            add("slug_change", target, value, slug.length > SLUG_MAX ? "This page address is very long." : "This page address is only numbers; a few words say what the page is.");
+          });
         }
       }
 
@@ -626,24 +735,26 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
         const cats = await connector.categories();
         const fallback = cats.defaultName;
         if (!fallback) return;
-        const options = cats.names.filter((n) => termKey(n) !== termKey(fallback));
+        const options = cats.names.filter((n) => termKey(n) !== termKey(fallback)).slice(0, P.MAX_CATEGORIES);
         if (options.length === 0) return;
         const posts: { page: PageSnapshot; target: ChangeTarget; tags: string[] }[] = [];
         for (const page of p.terms) {
           if (posts.length >= PROPOSAL_CAPS.termPosts) break;
-          const target = await resolve(page.url);
-          if (target.objectType !== "post" || !wp("post_terms", target)) continue;
-          const current = await read("post_terms", target);
-          if (typeof current !== "string") continue;
-          let parsed: { categories?: unknown; tags?: unknown };
-          try {
-            parsed = JSON.parse(current) as typeof parsed;
-          } catch {
-            continue;
-          }
-          const categories = Array.isArray(parsed.categories) ? parsed.categories : [];
-          const tags = Array.isArray(parsed.tags) ? parsed.tags.filter((t): t is string => typeof t === "string") : [];
-          if (categories.length === 1 && typeof categories[0] === "string" && termKey(categories[0]) === termKey(fallback)) posts.push({ page, target, tags });
+          await item(async () => {
+            const target = await resolve(page.url);
+            if (target.objectType !== "post" || !wp("post_terms", target)) return;
+            const current = await read("post_terms", target);
+            if (typeof current !== "string") return;
+            let parsed: { categories?: unknown; tags?: unknown };
+            try {
+              parsed = JSON.parse(current) as typeof parsed;
+            } catch {
+              return;
+            }
+            const categories = Array.isArray(parsed.categories) ? parsed.categories : [];
+            const tags = Array.isArray(parsed.tags) ? parsed.tags.filter((t): t is string => typeof t === "string") : [];
+            if (categories.length === 1 && typeof categories[0] === "string" && termKey(categories[0]) === termKey(fallback)) posts.push({ page, target, tags });
+          });
         }
         if (posts.length === 0) return;
         const out = await ask("terms", P.termsPrompt(pc, options, fallback, posts.map((x) => x.page)), P.TermsSchema);
@@ -676,14 +787,7 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
       // Most useful first: when the budget runs out, the rest waits for the next run.
       const sources = [pageFixes, schema, redirects, links, sections, faqAndSummary, slugs, terms, tagline];
       try {
-        for (const source of sources) {
-          try {
-            await source();
-          } catch (err) {
-            if (err instanceof BudgetHit || (err instanceof ConnectorError && err.authFailed)) throw err;
-            logName("proposals: AI source failed", err);
-          }
-        }
+        for (const source of sources) await item(source);
       } catch (err) {
         if (err instanceof BudgetHit) return { drafts, outcome: "budget_hit" };
         throw err;

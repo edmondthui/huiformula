@@ -6,7 +6,7 @@ import type { Connector, ReadResult } from "@/lib/connectors/types";
 import { capabilitiesFor, wordpressConnector } from "@/lib/connectors/wordpress";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, auditReports, changeItems, findings as findingsTable, gscWindows, pageSnapshots, runs, sites } from "@/lib/db/schema";
+import { aiCredentials, auditReports, changeItems, findings as findingsTable, gscWindows, pageSnapshots, runs, runSteps, sites } from "@/lib/db/schema";
 import { createAiProposer, estimateProposalTokens, PROPOSAL_CAPS } from "@/lib/queue/ai-proposals";
 import * as P from "@/lib/queue/ai-prompts";
 import { proposeChanges, type AiDraft, type ProposalContext } from "@/lib/queue/propose";
@@ -458,8 +458,8 @@ describe("schema", () => {
       snap("/p1/"),
       snap("/p2/"),
       snap("/p3/", { jsonLd: [{ raw: "{}", parsed: { "@context": "https://schema.org", "@type": "Article" }, error: null }, { raw: "{", parsed: null, error: "bad" }] }),
-      snap("/p4/", { textSample: "Our beans cost 12.50 a bag." }),
-      snap("/p5/", { textSample: "Our beans cost 12.50 a bag." }),
+      snap("/p4/", { textSample: "Our beans cost $12.50 a bag." }),
+      snap("/p5/", { textSample: "Our beans cost $12.50 a bag." }),
       snap("/p6/"),
     ];
     const ld = (o: Record<string, unknown>) => ({ jsonLd: JSON.stringify({ "@context": "https://schema.org", ...o }) });
@@ -632,5 +632,132 @@ describe("estimateProposalTokens (Ruling P4)", () => {
     const findings = pages.flatMap((p) => ["MISSING_TITLE", "THIN_CONTENT", "INVALID_JSON_LD"].map((c) => f(c, new URL(p.url).pathname)));
     const est = estimateProposalTokens(ctxFor(findings, pages, fake({ platform: "wordpress" })));
     expect(est).toBeLessThanOrEqual(120_000);
+  });
+});
+
+// ------------------------------------------------------------------ review round 1
+
+describe("review round 1", () => {
+  it("AI HTML with an injected off-site link is dropped; an off-site link already in the section is kept; own-site links are fine", async () => {
+    const pages = [1, 2, 3].map((n) => snap(`/t${n}/`, { wordCount: 100, h2: ["About us"] }));
+    const sections: Record<string, string> = {
+      "/t1/": "<p>We roast.</p>",
+      "/t2/": '<p>We roast. See <a href="https://partner.example/beans">our partner</a>.</p>',
+      "/t3/": "<p>We roast.</p>",
+    };
+    const connector = fake({ read: (type, t) => ({ ok: true, value: type === "content_edit" ? sections[new URL(t.url).pathname] : null }) });
+    const { generate } = fakeGenerate((c) => {
+      if (c.prompt.includes("/t1/")) return { heading: "About us", html: '<p>We roast. Buy at <a href="https://spam.example/x">cheap beans</a>.</p>' };
+      if (c.prompt.includes("/t2/")) return { heading: "About us", html: '<p>We roast weekly. See <a href="https://partner.example/beans">our partner</a>.</p>' };
+      return { heading: "About us", html: '<p>We roast weekly. See <a href="https://www.shop.example/beans/">our beans</a> and <a href="/mugs/">mugs</a>.</p>' };
+    });
+    const res = await proposer(generate).propose(ctxFor(pages.map((p) => f("THIN_CONTENT", new URL(p.url).pathname)), pages, connector));
+    expect(byType(res.drafts, "content_edit").map((d) => d.target.url)).toEqual([`${ORIGIN}/t2/`]);
+    // Only 2 section pages per run: t3 is checked in its own run.
+    const res3 = await proposer(generate).propose(ctxFor([f("THIN_CONTENT", "/t3/")], [pages[2]], connector));
+    expect(byType(res3.drafts, "content_edit").map((d) => d.target.url)).toEqual([`${ORIGIN}/t3/`]);
+  });
+
+  it("schema prices match whole amounts shown with a currency: 2010 or '10 minutes' don't count, $10 does; 0 never", async () => {
+    const pages = [
+      snap("/y/", { textSample: "Founded in 2010, we roast daily." }),
+      snap("/m/", { textSample: "Brewing takes 10 minutes." }),
+      snap("/d/", { textSample: "A bag costs $10 today." }),
+      snap("/z/", { textSample: "Shipping $0 and a bag at 0 USD." }),
+      snap("/e/", { textSample: "Bag: 10,00 € each." }),
+    ];
+    const product = (price: string) => ({ jsonLd: JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Beans", offers: { "@type": "Offer", price } }) });
+    const { generate } = fakeGenerate((c) => (c.prompt.includes(`${ORIGIN}/z/`) ? product("0") : c.prompt.includes(`${ORIGIN}/e/`) ? product("10.00") : product("10")));
+    const res = await proposer(generate).propose(ctxFor(pages.map((p) => f("INVALID_JSON_LD", new URL(p.url).pathname)), pages));
+    expect(byType(res.drafts, "schema_jsonld").map((d) => new URL(d.target.url).pathname)).toEqual(["/d/", "/e/"]);
+  });
+
+  it("worst-case pages still get whole prompts: closing tags kept, data: URIs and over-long srcs never sent", async () => {
+    const cjk = (n: number) => "咖".repeat(n);
+    const page = snap("/w/", {
+      title: null,
+      metaDescription: cjk(2_000),
+      h1: Array.from({ length: 5 }, () => cjk(500)),
+      h2: Array.from({ length: 20 }, () => cjk(500)),
+      h3: Array.from({ length: 20 }, () => cjk(500)),
+      textSample: cjk(20_000),
+      wordCount: 100,
+      images: [
+        { src: "data:image/png;base64,AAAA", alt: null },
+        { src: `${ORIGIN}/${"x".repeat(400)}.jpg`, alt: null },
+        ...Array.from({ length: 12 }, (_, i) => ({ src: `${ORIGIN}/${"y".repeat(180)}${i}.jpg`, alt: null })),
+      ],
+    });
+    const connector = fake({ read: (type) => ({ ok: true, value: type === "content_edit" ? `<p>${cjk(5_000)}</p>` : null }) });
+    await db.insert(gscWindows).values({ siteId, window: "current", startDate: "2026-11-15", endDate: "2026-12-12", rows: Array.from({ length: 20 }, (_, i) => ({ query: cjk(300) + i, page: page.url, impressions: 100, position: 8, clicks: 1, ctr: 0.01 })) });
+    const { calls, generate } = fakeGenerate((c) =>
+      c.system === P.PAGE_FIX_SYSTEM ? { seoTitle: null, metaDescription: null, alts: [{ src: "data:image/png;base64,AAAA", alt: "A bag" }], excerpt: null } : {},
+    );
+    const res = await proposer(generate).propose(
+      ctxFor([f("MISSING_TITLE", "/w/"), f("MISSING_ALT", "/w/"), f("THIN_CONTENT", "/w/"), f("INVALID_JSON_LD", "/w/")], [page], connector),
+    );
+    for (const system of [P.PAGE_FIX_SYSTEM, P.SECTION_SYSTEM, P.SCHEMA_SYSTEM, P.FAQ_SYSTEM]) {
+      const [call] = callsTo(calls, system);
+      expect(call).toBeDefined();
+      expect(call.prompt.trimEnd().endsWith("</page>")).toBe(true);
+      expect(call.prompt).toContain(`<page url="${page.url}">`);
+    }
+    const fix = callsTo(calls, P.PAGE_FIX_SYSTEM)[0].prompt;
+    expect(fix).not.toContain("data:");
+    expect(fix).not.toContain("x".repeat(400));
+    expect(byType(res.drafts, "image_alt")).toEqual([]);
+  });
+
+  it("a section body with a heading at the section's level (h2 under an h2) is dropped; h3 under an h2 is fine", async () => {
+    const pages = [snap("/t1/", { wordCount: 100, h2: ["About us"] }), snap("/t2/", { wordCount: 100, h2: ["About us"] })];
+    const connector = fake({ read: (type) => ({ ok: true, value: type === "content_edit" ? "<p>We roast.</p>" : null }) });
+    const { generate } = fakeGenerate((c) =>
+      c.prompt.includes("/t1/")
+        ? { heading: "About us", html: "<p>We roast.</p><h2>Our story</h2><p>Since 2010.</p>" }
+        : { heading: "About us", html: "<p>We roast.</p><h3>Our story</h3><p>Weekly.</p>" },
+    );
+    const res = await proposer(generate).propose(ctxFor([f("THIN_CONTENT", "/t1/"), f("THIN_CONTENT", "/t2/")], pages, connector));
+    expect(byType(res.drafts, "content_edit").map((d) => d.target.url)).toEqual([`${ORIGIN}/t2/`]);
+  });
+
+  it("an error on one item skips only that item; the rest of the source still runs", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pages = [1, 2].map((n) => snap(`/p${n}/`, { title: null }));
+    const connector = fake({
+      platform: "wordpress",
+      objectType: () => "post",
+      read: (type, t) => {
+        if (type === "excerpt" && t.url.includes("/p1/")) throw new Error("socket hang up");
+        return { ok: true, value: null };
+      },
+    });
+    const { generate } = fakeGenerate(() => ({ seoTitle: TITLE_OK, metaDescription: null, alts: null, excerpt: null }));
+    const res = await proposer(generate).propose(ctxFor(pages.map((p) => f("MISSING_TITLE", new URL(p.url).pathname)), pages, connector));
+    expect(byType(res.drafts, "seo_title").map((d) => d.target.url)).toEqual([`${ORIGIN}/p2/`]);
+    expect(warn.mock.calls.flat().join(" ")).not.toContain("socket hang up");
+    warn.mockRestore();
+  });
+
+  it("redirect candidates are pinned to the site's origin", async () => {
+    const pages = [
+      snap("/p1/", { internalLinks: [`${ORIGIN}/old/`] }),
+      snap("/old/", { status: 404 }),
+      { ...snap("/beans/"), url: "https://other.example/beans/" },
+      snap("/mugs/"),
+    ];
+    const { calls, generate } = fakeGenerate(() => ({ redirects: [{ fromUrl: `${ORIGIN}/old/`, toUrl: "https://other.example/beans/" }] }));
+    const res = await proposer(generate).propose(ctxFor([f("BROKEN_PAGE", "/old/")], pages));
+    expect(callsTo(calls, P.REDIRECT_SYSTEM)[0].prompt).not.toContain("other.example");
+    expect(byType(res.drafts, "redirect")).toEqual([]);
+  });
+
+  it("a failed call stores a fixed label in run_steps, never the provider message", async () => {
+    const page = snap("/p1/", { title: null, textSample: "secret page text" });
+    const { generate } = fakeGenerate(() => {
+      throw new Error("sk-ant-live-123 echoed: secret page text");
+    });
+    await proposer(generate).propose(ctxFor([f("MISSING_TITLE", "/p1/")], [page]));
+    const steps = await db.select().from(runSteps).where(eq(runSteps.runId, runId));
+    expect(steps.map((s) => [s.name, s.status, s.error])).toEqual([["proposal_pageFix", "failed", "AI call failed"]]);
   });
 });

@@ -4,7 +4,7 @@
  * PROMPT_MAX) and stripped of angle brackets so it cannot close the tags it sits in.
  */
 import { z } from "zod";
-import { clipToTokens } from "@/lib/ai/tokens";
+import { clipToTokens, estimateTokens } from "@/lib/ai/tokens";
 import type { PageSnapshot } from "@/lib/crawl/types";
 
 export const FACTS_RULE = "Use only facts present on the page. No claims, prices, statistics or keyword stuffing.";
@@ -114,18 +114,38 @@ export const OUTPUT_TOKENS: Record<Source, number> = {
   tagline: 100,
 };
 
-/** Upper bound on each prompt's estimate; every prompt is clipped to it. */
+/**
+ * Upper bound on each prompt's estimate. Every piece of a prompt is clipped (and URLs are
+ * bounded by URL_MAX_TOKENS / SRC_MAX_TOKENS), so a prompt built from any page stays under it;
+ * `finish` refuses (never cuts) one that doesn't.
+ */
 export const PROMPT_MAX: Record<Source, number> = {
-  pageFix: 2_500,
-  section: 3_500,
-  faq: 3_000,
-  links: 5_000,
-  schema: 2_500,
-  redirects: 4_000,
-  slug: 600,
-  terms: 2_500,
-  tagline: 1_200,
+  pageFix: 3_300,
+  section: 4_000,
+  faq: 3_600,
+  links: 5_500,
+  schema: 3_000,
+  redirects: 6_000,
+  slug: 700,
+  terms: 3_500,
+  tagline: 2_100,
 };
+
+/** Pages whose URL estimates above this are left out (URLs are echoed back, so never clipped). */
+export const URL_MAX_TOKENS = 170;
+/** Image addresses above this get no alt proposal (the model echoes the src). */
+export const SRC_MAX_TOKENS = 70;
+/** Categories listed in a terms prompt. */
+export const MAX_CATEGORIES = 50;
+const MAX_EXISTING_TYPES = 15;
+
+/** A prompt over its bound: the item is skipped, never sent cut short. */
+export class PromptTooLarge extends Error {
+  constructor() {
+    super("prompt over its bound");
+    this.name = "PromptTooLarge";
+  }
+}
 
 // ------------------------------------------------------------------ building blocks
 
@@ -156,7 +176,11 @@ export function pageBlock(p: PageSnapshot, textTokens: number): string {
   ].join("\n");
 }
 
-const finish = (source: Source, parts: string[]) => clipToTokens(parts.join("\n\n"), PROMPT_MAX[source]);
+function finish(source: Source, parts: string[]): string {
+  const prompt = parts.join("\n\n");
+  if (estimateTokens(prompt) > PROMPT_MAX[source]) throw new PromptTooLarge();
+  return prompt;
+}
 
 export interface PageFixAsk {
   seoTitle?: { reason: string };
@@ -189,14 +213,14 @@ export function faqPrompt(c: PromptContext, page: PageSnapshot, queries: string[
 
 export function linksPrompt(c: PromptContext, targets: PageSnapshot[], sources: PageSnapshot[]): string {
   const target = (p: PageSnapshot) => `- ${url(p.url)} | ${data(p.title, 40)} | ${data(p.h1[0], 30)}`;
-  const source = (p: PageSnapshot) => `<page url="${url(p.url)}">\n<page_text>${data(p.textSample, 400)}</page_text>\n</page>`;
+  const source = (p: PageSnapshot) => `<page url="${url(p.url)}">\n<page_text>${data(p.textSample, 300)}</page_text>\n</page>`;
   return finish("links", [header(c), `<candidates>\nTargets:\n${targets.map(target).join("\n")}\n</candidates>`, `Candidate sources:\n${sources.map(source).join("\n")}`]);
 }
 
 export function schemaPrompt(c: PromptContext, page: PageSnapshot, existingTypes: string[]): string {
   return finish("schema", [
     header(c),
-    `Types already on the page from other sources (do not repeat them): ${existingTypes.map((t) => data(t, 10)).join(", ") || "none"}`,
+    `Types already on the page from other sources (do not repeat them): ${existingTypes.slice(0, MAX_EXISTING_TYPES).map((t) => data(t, 10)).join(", ") || "none"}`,
     pageBlock(page, 1_500),
   ]);
 }
@@ -220,7 +244,7 @@ export function slugPrompt(c: PromptContext, page: PageSnapshot, currentSlug: st
 export function termsPrompt(c: PromptContext, categories: string[], defaultName: string, posts: PageSnapshot[]): string {
   return finish("terms", [
     header(c),
-    `<categories>\nDefault (never choose): ${data(defaultName, 20)}\n${categories.map((n) => `- ${data(n, 20)}`).join("\n")}\n</categories>`,
+    `<categories>\nDefault (never choose): ${data(defaultName, 20)}\n${categories.slice(0, MAX_CATEGORIES).map((n) => `- ${data(n, 20)}`).join("\n")}\n</categories>`,
     `Posts:\n${posts.map((p) => `<page url="${url(p.url)}">\nTitle: ${data(p.title, 40)}\n<page_text>${data(p.textSample, 200)}</page_text>\n</page>`).join("\n")}`,
   ]);
 }
