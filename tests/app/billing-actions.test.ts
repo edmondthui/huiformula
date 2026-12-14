@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: strin
 const stripe = vi.hoisted(() => ({
   customers: { create: vi.fn() },
   coupons: { retrieve: vi.fn() },
-  checkout: { sessions: { create: vi.fn() } },
+  checkout: { sessions: { create: vi.fn(), list: vi.fn(), expire: vi.fn(), retrieve: vi.fn() } },
   billingPortal: { sessions: { create: vi.fn() } },
 }));
 const prices = vi.hoisted(() => vi.fn());
@@ -30,6 +30,8 @@ beforeEach(async () => {
   stripe.customers.create.mockReset().mockResolvedValue({ id: "cus_new" });
   stripe.coupons.retrieve.mockReset().mockResolvedValue({ id: "founding-agency", valid: true });
   stripe.checkout.sessions.create.mockReset().mockResolvedValue({ url: "https://checkout.stripe.com/c/pay/cs_1" });
+  stripe.checkout.sessions.list.mockReset().mockResolvedValue({ data: [] });
+  stripe.checkout.sessions.expire.mockReset().mockResolvedValue({});
   stripe.billingPortal.sessions.create.mockReset().mockResolvedValue({ url: "https://billing.stripe.com/p/session/1" });
   prices.mockReset().mockImplementation(async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, `price_${k}`])));
 });
@@ -107,6 +109,19 @@ describe("startCheckout", () => {
     await expect(startCheckout(form("starter", "year"))).rejects.toThrow("REDIRECT:https://checkout.stripe.com");
     expect(stripe.customers.create).not.toHaveBeenCalled();
     expect(stripe.checkout.sessions.create.mock.calls[0]![0].customer).toBe("cus_old");
+  });
+});
+
+describe("startCheckout double submit", () => {
+  it("expires the customer's earlier open session before creating the new one", async () => {
+    await expect(startCheckout(form("pro", "month"))).rejects.toThrow("REDIRECT:https://checkout.stripe.com");
+    stripe.checkout.sessions.list.mockResolvedValue({ data: [{ id: "cs_first", status: "open" }] });
+    await expect(startCheckout(form("pro", "month"))).rejects.toThrow("REDIRECT:https://checkout.stripe.com");
+    expect(stripe.checkout.sessions.list).toHaveBeenLastCalledWith({ customer: "cus_new", status: "open", limit: 10 });
+    expect(stripe.checkout.sessions.expire).toHaveBeenCalledWith("cs_first");
+    const expireOrder = stripe.checkout.sessions.expire.mock.invocationCallOrder[0]!;
+    const secondCreateOrder = stripe.checkout.sessions.create.mock.invocationCallOrder[1]!;
+    expect(expireOrder).toBeLessThan(secondCreateOrder);
   });
 });
 

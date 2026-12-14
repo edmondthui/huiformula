@@ -117,3 +117,31 @@ export function buildCheckoutParams(args: CheckoutArgs): Stripe.Checkout.Session
     integration_identifier: args.identifier,
   };
 }
+
+/**
+ * Creates the Checkout session after expiring every open session of the same customer, so at most
+ * one open session per customer can ever be paid (a double-clicked "Subscribe" cannot yield two
+ * subscriptions). A per-account advisory lock serializes concurrent callers across list+expire+create.
+ * An expire that fails because the session already left `open` (completed or expired meanwhile) is
+ * ignored; any other failure is rethrown.
+ */
+export async function createExclusiveCheckoutSession(
+  db: Db,
+  stripe: Stripe,
+  accountId: string,
+  params: Stripe.Checkout.SessionCreateParams & { customer: string },
+): Promise<Stripe.Checkout.Session> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`billing-checkout:${accountId}`}))`);
+    const open = await stripe.checkout.sessions.list({ customer: params.customer, status: "open", limit: 10 });
+    for (const s of open.data) {
+      try {
+        await stripe.checkout.sessions.expire(s.id);
+      } catch (err) {
+        const now = await stripe.checkout.sessions.retrieve(s.id);
+        if (now.status === "open") throw err;
+      }
+    }
+    return stripe.checkout.sessions.create(params);
+  });
+}

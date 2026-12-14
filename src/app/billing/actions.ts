@@ -7,6 +7,7 @@ import {
   activeSiteCount,
   billingBaseUrl,
   buildCheckoutParams,
+  createExclusiveCheckoutSession,
   checkoutIdentifier,
   findCustomerId,
   foundingCouponValid,
@@ -56,8 +57,8 @@ export async function startCheckout(formData: FormData): Promise<void> {
     getPriceIdsByLookupKey(keys),
     planId === "agency" && intervalId === "year" ? foundingCouponValid(stripe) : Promise.resolve(false),
   ]);
-  const session = await stripe.checkout.sessions.create(
-    buildCheckoutParams({
+  const session = await createExclusiveCheckoutSession(db, stripe, user.id, {
+    ...buildCheckoutParams({
       customerId,
       accountId: user.id,
       plan: planId,
@@ -68,7 +69,8 @@ export async function startCheckout(formData: FormData): Promise<void> {
       baseUrl: billingBaseUrl(),
       identifier: checkoutIdentifier(),
     }),
-  );
+    customer: customerId,
+  });
   if (!session.url) throw new Error("Stripe returned a Checkout session without a URL");
   redirect(session.url);
 }

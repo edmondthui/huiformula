@@ -6,6 +6,7 @@ import {
   activeSiteCount,
   buildCheckoutParams,
   checkoutIdentifier,
+  createExclusiveCheckoutSession,
   foundingCouponValid,
   getOrCreateCustomer,
   hasAccessSubscription,
@@ -176,5 +177,81 @@ describe("db helpers", () => {
     expect(await hasAccessSubscription(db, "acct_1")).toBe(false);
     await db.insert(subscriptions).values({ id: "sub_2", accountId: "acct_1", status: "past_due", plan: "pro", interval: "month" });
     expect(await hasAccessSubscription(db, "acct_1")).toBe(true);
+  });
+});
+
+describe("createExclusiveCheckoutSession", () => {
+  type Sess = { id: string; status: "open" | "expired" | "complete"; customer: string; url: string };
+
+  /** In-memory Stripe Checkout fake: list(status: open) / expire / retrieve / create. */
+  function fakeStripe() {
+    const sessions: Sess[] = [];
+    const log: string[] = [];
+    let n = 0;
+    const api = {
+      checkout: {
+        sessions: {
+          list: vi.fn(async (p: { customer: string; status: string }) => ({ data: sessions.filter((s) => s.customer === p.customer && s.status === p.status) })),
+          expire: vi.fn(async (id: string) => {
+            const s = sessions.find((x) => x.id === id)!;
+            if (s.status !== "open") throw Object.assign(new Error("not open"), { type: "StripeInvalidRequestError" });
+            s.status = "expired";
+            log.push(`expire:${id}`);
+            return s;
+          }),
+          retrieve: vi.fn(async (id: string) => sessions.find((x) => x.id === id)!),
+          create: vi.fn(async (p: { customer: string }) => {
+            const s: Sess = { id: `cs_${++n}`, status: "open", customer: p.customer, url: `https://checkout.stripe.com/${n}` };
+            sessions.push(s);
+            log.push(`create:${s.id}`);
+            return s;
+          }),
+        },
+      },
+    };
+    return { stripe: api as unknown as Stripe, api, sessions, log };
+  }
+
+  let db: Db;
+  beforeEach(async () => {
+    db = await createTestDb();
+  });
+  const params = { ...build("pro", "month"), customer: "cus_1" };
+
+  it("two sequential checkouts: the first session is expired before the second is created", async () => {
+    const f = fakeStripe();
+    const first = await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params);
+    const second = await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params);
+    expect(f.log).toEqual([`create:${first.id}`, `expire:${first.id}`, `create:${second.id}`]);
+    expect(f.sessions.filter((s) => s.status === "open").map((s) => s.id)).toEqual([second.id]);
+    expect(f.api.checkout.sessions.list).toHaveBeenCalledWith({ customer: "cus_1", status: "open", limit: 10 });
+  });
+
+  it("concurrent checkouts still leave exactly one open session", async () => {
+    const f = fakeStripe();
+    await Promise.all([
+      createExclusiveCheckoutSession(db, f.stripe, "acct_1", params),
+      createExclusiveCheckoutSession(db, f.stripe, "acct_1", params),
+    ]);
+    expect(f.sessions.filter((s) => s.status === "open")).toHaveLength(1);
+  });
+
+  it("ignores an expire error when the session already left open (completed meanwhile)", async () => {
+    const f = fakeStripe();
+    f.sessions.push({ id: "cs_old", status: "open", customer: "cus_1", url: "u" });
+    f.api.checkout.sessions.expire.mockImplementationOnce(async () => {
+      f.sessions[0]!.status = "complete";
+      throw Object.assign(new Error("already complete"), { type: "StripeInvalidRequestError" });
+    });
+    const s = await createExclusiveCheckoutSession(db, f.stripe, "acct_1", params);
+    expect(s.status).toBe("open");
+  });
+
+  it("rethrows an expire error when the session is still open, and creates nothing", async () => {
+    const f = fakeStripe();
+    f.sessions.push({ id: "cs_old", status: "open", customer: "cus_1", url: "u" });
+    f.api.checkout.sessions.expire.mockRejectedValueOnce(Object.assign(new Error("api down"), { type: "StripeAPIError" }));
+    await expect(createExclusiveCheckoutSession(db, f.stripe, "acct_1", params)).rejects.toThrow("api down");
+    expect(f.api.checkout.sessions.create).not.toHaveBeenCalled();
   });
 });
