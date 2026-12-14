@@ -49,6 +49,13 @@ export function SiteCard({ card }: { card: SiteCardData }) {
           <li role="alert" className="font-medium text-destructive">Missed a scheduled daily run</li>
         ) : null}
         <li>{card.gscConnected ? "Search Console connected" : "Search Console not connected"}</li>
+        {card.toReview > 0 ? (
+          <li>
+            <Link href={`/sites/${card.siteId}/queue`} className="font-medium text-foreground underline underline-offset-4">
+              {card.toReview} to review
+            </Link>
+          </li>
+        ) : null}
       </ul>
       {card.latestAuditRunId ? (
         <p className="mt-3 text-sm">

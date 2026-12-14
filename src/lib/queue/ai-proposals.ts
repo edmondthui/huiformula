@@ -383,8 +383,32 @@ function plan(ctx: PlanContext): Plan {
 
 // ------------------------------------------------------------------ estimate (Ruling P4)
 
-/** Upper bound on one call's step estimate (`estimateCallTokens` of the clipped prompt). */
-const callTokens = (s: P.Source) => estimateTokens(P.SYSTEMS[s]) + P.PROMPT_MAX[s] + P.OUTPUT_TOKENS[s];
+/** Upper bound on one call's step estimate (`estimateCallTokens` of the clipped prompt), split into prompt and output. */
+const callTokens = (s: P.Source) => ({ input: estimateTokens(P.SYSTEMS[s]) + P.PROMPT_MAX[s], output: P.OUTPUT_TOKENS[s] });
+
+/** `estimateProposalTokens`, split into prompt (input) and output tokens, for pricing. */
+export function estimateProposalTokenSplit(ctx: PlanContext, opts: { faqPages?: number } = {}): { input: number; output: number } {
+  const p = plan(ctx);
+  const faq = Math.min(PROPOSAL_CAPS.faqPages, opts.faqPages ?? ctx.snapshots.filter(live).length);
+  const calls: [P.Source, number][] = [
+    ["pageFix", p.pageFixes.length],
+    ["section", Math.min(PROPOSAL_CAPS.sectionPages, p.sections.length)],
+    ["faq", faq],
+    ["links", p.links ? 1 : 0],
+    ["schema", p.schema.length],
+    ["redirects", p.redirects ? 1 : 0],
+    ["slug", Math.min(PROPOSAL_CAPS.slugs, p.slugs.length)],
+    ["terms", p.terms.length > 0 ? 1 : 0],
+    ["tagline", p.tagline ? 1 : 0],
+  ];
+  const total = { input: 0, output: 0 };
+  for (const [source, n] of calls) {
+    const t = callTokens(source);
+    total.input += n * t.input;
+    total.output += n * t.output;
+  }
+  return total;
+}
 
 /**
  * Expected token use of a proposal run (one attempt per call), from the findings and snapshots
@@ -392,19 +416,8 @@ const callTokens = (s: P.Source) => estimateTokens(P.SYSTEMS[s]) + P.PROMPT_MAX[
  * unknown, it assumes the most. Without a connector, every WordPress-only source counts.
  */
 export function estimateProposalTokens(ctx: PlanContext, opts: { faqPages?: number } = {}): number {
-  const p = plan(ctx);
-  const faq = Math.min(PROPOSAL_CAPS.faqPages, opts.faqPages ?? ctx.snapshots.filter(live).length);
-  return (
-    p.pageFixes.length * callTokens("pageFix") +
-    Math.min(PROPOSAL_CAPS.sectionPages, p.sections.length) * callTokens("section") +
-    faq * callTokens("faq") +
-    (p.links ? callTokens("links") : 0) +
-    p.schema.length * callTokens("schema") +
-    (p.redirects ? callTokens("redirects") : 0) +
-    Math.min(PROPOSAL_CAPS.slugs, p.slugs.length) * callTokens("slug") +
-    (p.terms.length > 0 ? callTokens("terms") : 0) +
-    (p.tagline ? callTokens("tagline") : 0)
-  );
+  const { input, output } = estimateProposalTokenSplit(ctx, opts);
+  return input + output;
 }
 
 // ------------------------------------------------------------------ Search Console

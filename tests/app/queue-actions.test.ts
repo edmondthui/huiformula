@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Connector } from "@/lib/connectors/types";
 import type { Db } from "@/lib/db/client";
-import { changeItems, sites } from "@/lib/db/schema";
+import { changeItems, runs, sites } from "@/lib/db/schema";
 import { upsertProposal, type ProposalDraft } from "@/lib/queue/items";
 import { createTestDb } from "../helpers/db";
 
@@ -25,7 +25,7 @@ vi.mock("@trigger.dev/sdk", () => ({
 }));
 vi.mock("@/lib/connectors/registry", () => ({ connectorForSite: async () => state.connector }));
 
-import { approve, bulkApproveType, markItemDone, refresh, reject, undo } from "@/app/sites/[siteId]/queue/actions";
+import { approve, bulkApproveType, markItemDone, proposeNow, refresh, reject, undo } from "@/app/sites/[siteId]/queue/actions";
 
 let db: Db;
 let siteId: string;
@@ -195,6 +195,62 @@ describe("reject / bulkApproveType / markItemDone / refresh / undo", () => {
     await expect(undo(siteId, await make({ target: { url: "https://example.com/c/", objectType: "post", objectId: 3 } }))).rejects.toThrow(
       queue("not_allowed"),
     );
+    expect(trigger).not.toHaveBeenCalled();
+  });
+});
+
+describe("proposeNow (Ruling P3)", () => {
+  async function run(type: "daily" | "audit" | "proposal", status: "succeeded" | "failed", at: Date, site = siteId) {
+    const [r] = await db
+      .insert(runs)
+      .values({ siteId: site, type, mode: "paid", tokenBudget: 0, status, startedAt: at, finishedAt: at, enqueuedAt: at })
+      .returning();
+    return r;
+  }
+  const ago = (min: number) => new Date(Date.now() - min * 60_000);
+
+  it("enqueues propose-changes on the latest succeeded audit or daily run, keyed for one hour", async () => {
+    await run("audit", "succeeded", ago(300));
+    const latest = await run("audit", "succeeded", ago(100));
+    await run("audit", "failed", ago(5));
+    await expect(proposeNow(siteId)).rejects.toThrow(queue("proposing"));
+    expect(trigger).toHaveBeenCalledWith(
+      "propose-changes",
+      { siteId, sourceRunId: latest.id },
+      { idempotencyKey: `key(propose:${latest.id}:now)`, idempotencyKeyTTL: "1h" },
+    );
+  });
+
+  it("at most once an hour per site", async () => {
+    await run("audit", "succeeded", ago(300));
+    await run("proposal", "succeeded", ago(20));
+    await expect(proposeNow(siteId)).rejects.toThrow(queue("propose_recent"));
+    expect(trigger).not.toHaveBeenCalled();
+    // Another site's recent run doesn't count.
+    await db.delete(runs).where(eq(runs.type, "proposal"));
+    await run("proposal", "succeeded", ago(20), otherSiteId);
+    await expect(proposeNow(siteId)).rejects.toThrow(queue("proposing"));
+  });
+
+  it("nothing to work from: no enqueue", async () => {
+    await run("audit", "succeeded", ago(10), otherSiteId);
+    await expect(proposeNow(siteId)).rejects.toThrow(queue("propose_no_run"));
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("a failed hand-off says so", async () => {
+    await run("audit", "succeeded", ago(10));
+    trigger.mockRejectedValueOnce(new Error("down"));
+    await expect(proposeNow(siteId)).rejects.toThrow(queue("propose_not_started"));
+  });
+
+  it("owner and beta checks", async () => {
+    await run("audit", "succeeded", ago(10));
+    await expect(proposeNow(otherSiteId)).rejects.toThrow("NOT_FOUND");
+    state.user = { id: "acct", email: "notbeta@example.com" };
+    await expect(proposeNow(siteId)).rejects.toThrow(`REDIRECT:/sites/${siteId}/queue`);
+    state.user = null;
+    await expect(proposeNow(siteId)).rejects.toThrow(/REDIRECT:\/sign-in/);
     expect(trigger).not.toHaveBeenCalled();
   });
 });

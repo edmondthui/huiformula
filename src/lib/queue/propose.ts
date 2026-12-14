@@ -260,7 +260,7 @@ function sameSiteUrl(url: string, pageUrl: string): boolean {
  * (`code|url`) in their readout and keep page snapshots in `page_state`; their findings carry
  * no evidence, and the drafts work it out from the snapshots.
  */
-async function loadSource(db: Db, run: typeof runs.$inferSelect): Promise<{ findings: SourceFinding[]; snapshots: PageSnapshot[] }> {
+export async function loadSource(db: Db, run: typeof runs.$inferSelect): Promise<{ findings: SourceFinding[]; snapshots: PageSnapshot[] }> {
   if (run.type === "daily") {
     const [readout] = await db.select({ data: dailyReadouts.data }).from(dailyReadouts).where(eq(dailyReadouts.runId, run.id));
     const keys = (readout?.data as { checks?: { keys?: unknown } } | undefined)?.checks?.keys;

@@ -12,7 +12,8 @@ import { AUTH_MESSAGE } from "@/lib/connectors/wp-client";
 import { db } from "@/lib/db/client";
 import { changeItems } from "@/lib/db/schema";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
-import { enqueueChangeItem } from "@/lib/queue/enqueue";
+import { latestSourceRun, proposedRecently } from "@/lib/dashboard/queue";
+import { enqueueChangeItem, enqueueProposalsNow } from "@/lib/queue/enqueue";
 import {
   approveItem,
   approvePendingOfType,
@@ -148,4 +149,23 @@ export async function undo(siteId: string, itemId: string, filters?: QueueFilter
   const item = await requireItem(siteId, itemId);
   if (!(await requestUndo(db, item.id))) back(siteId, filters, "not_allowed");
   back(siteId, filters, (await handOff(item.id, "undo")) ? "undoing" : "not_started");
+}
+
+/**
+ * "Propose fixes now" (Ruling P3): a proposal run on the latest succeeded daily run or audit, at
+ * most once an hour per site. The page showed the token estimate before this was submitted.
+ */
+export async function proposeNow(siteId: string): Promise<void> {
+  await requireBetaOwner(siteId);
+  if (await proposedRecently(db, siteId, new Date())) back(siteId, undefined, "propose_recent");
+  const run = await latestSourceRun(db, siteId);
+  if (!run) back(siteId, undefined, "propose_no_run");
+  let started = true;
+  try {
+    await enqueueProposalsNow(siteId, run.id);
+  } catch (err) {
+    started = false;
+    console.error("propose now hand-off failed:", err instanceof Error ? err.name : "unknown error");
+  }
+  back(siteId, undefined, started ? "proposing" : "propose_not_started");
 }

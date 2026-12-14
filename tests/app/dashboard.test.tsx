@@ -16,7 +16,7 @@ vi.mock("@/lib/dashboard/sites", () => ({ listSiteCards: () => listSiteCards() }
 const site: SiteCard = {
   siteId: "s1", domain: "example.com", score: null, scoreReason: null,
   daily: { enabled: false, lastRunStatus: null, lastRunAt: null, missed: false },
-  gscConnected: false, latestAuditRunId: null,
+  gscConnected: false, latestAuditRunId: null, toReview: 0,
 };
 
 beforeEach(() => {

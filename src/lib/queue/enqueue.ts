@@ -33,6 +33,18 @@ export async function enqueueProposals(siteId: string, sourceRunId: string): Pro
   await tasks.trigger<typeof proposeChangesTask>("propose-changes", { siteId, sourceRunId }, { idempotencyKey });
 }
 
+export const proposeNowKeyName = (sourceRunId: string) => `propose:${sourceRunId}:now`;
+
+/**
+ * "Propose fixes now" (Ruling P3): the same task on the same source run, under its own key so it
+ * isn't swallowed by the automatic run's key. The key lives one hour, so a double submit (or a
+ * second click within the hour) runs once.
+ */
+export async function enqueueProposalsNow(siteId: string, sourceRunId: string): Promise<void> {
+  const idempotencyKey = await idempotencyKeys.create(proposeNowKeyName(sourceRunId), { scope: "global" });
+  await tasks.trigger<typeof proposeChangesTask>("propose-changes", { siteId, sourceRunId }, { idempotencyKey, idempotencyKeyTTL: "1h" });
+}
+
 /**
  * Called after a daily run or an audit finishes: proposals follow a succeeded daily run or a
  * succeeded `beta`/`paid` audit of a beta owner. Never throws (the source run must not fail

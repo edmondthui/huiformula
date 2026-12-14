@@ -1,0 +1,200 @@
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { GatedTab } from "@/components/site/gated-tab";
+import { ProposeButton } from "@/components/site/propose-button";
+import { QueueItem } from "@/components/site/queue-item";
+import { bulkApproveType } from "@/app/sites/[siteId]/queue/actions";
+import { getCredentialSummary } from "@/lib/ai/credentials";
+import { buildProposeState, buildQueueView, parseQueueFilters, STATUS_LABEL, type QueueView } from "@/lib/dashboard/queue";
+import { requireSiteContext } from "@/lib/dashboard/site-context";
+import { db } from "@/lib/db/client";
+import { CHANGE_STATUSES } from "@/lib/queue/types";
+
+type Query = { [key: string]: string | string[] | undefined };
+
+export const EMPTY_COPY = "Nothing to review. HUI proposes fixes after each daily check.";
+export const NO_KEY_COPY = "Fixes that need no AI still appear.";
+
+/** One plain message per `?q=` result code from the queue actions. */
+function flash(q: string | undefined, n: string | undefined): { text: string; error?: boolean } | null {
+  const count = n !== undefined && /^\d+$/.test(n) ? Number(n) : null;
+  switch (q) {
+    case "applying":
+      return { text: "Approved. HUI is applying it to your site." };
+    case "approved":
+      return { text: "Approved. Make the change on your site, then mark it as done." };
+    case "bulk_approved":
+      return { text: count === 1 ? "Approved 1 change." : `Approved ${count ?? 0} changes.` };
+    case "not_started":
+      return {
+        text:
+          count === null
+            ? "HUI couldn't start applying this, so it is back in the queue. Try again."
+            : `Approved ${count}. HUI couldn't start applying the rest, so they are back in the queue. Try again.`,
+        error: true,
+      };
+    case "rejected":
+      return { text: "Rejected." };
+    case "done":
+      return { text: "Marked as done." };
+    case "refreshed":
+      return { text: "Refreshed with the value on your site now. It is back in the queue." };
+    case "live":
+      return { text: "This change is already live on your site." };
+    case "undoing":
+      return { text: "Undoing. HUI is putting back the earlier value." };
+    case "unreadable":
+      return { text: "HUI couldn't read the value on your site, so nothing changed. Try again later.", error: true };
+    case "too_long":
+      return { text: "Your version is longer than this field takes, so nothing was saved.", error: true };
+    case "invalid":
+      return { text: "HUI couldn't use your version, so nothing was saved.", error: true };
+    case "unchanged":
+      return { text: "Your version is the same as what is on your site now, so nothing was saved.", error: true };
+    case "not_allowed":
+      return { text: "That change can't be made any more. Its state changed; the list below is up to date.", error: true };
+    case "proposing":
+      return { text: "HUI is proposing fixes. They appear here in a few minutes." };
+    case "propose_recent":
+      return { text: "HUI proposed fixes less than an hour ago. You can ask again later.", error: true };
+    case "propose_no_run":
+      return { text: "HUI can propose fixes after your first daily check or audit.", error: true };
+    case "propose_not_started":
+      return { text: "HUI couldn't start proposing fixes. Try again.", error: true };
+    default:
+      return null;
+  }
+}
+
+export async function QueueContent({ params, searchParams }: { params: Promise<{ siteId: string }>; searchParams: Promise<Query> }) {
+  const [{ siteId }, query] = await Promise.all([params, searchParams]);
+  return (
+    <GatedTab params={params} slug="queue" title="Review queue">
+      <QueueBody siteId={siteId} query={query} />
+    </GatedTab>
+  );
+}
+
+function href(siteId: string, f: { type?: string; status?: string; page?: number }): string {
+  const p = new URLSearchParams();
+  if (f.type) p.set("type", f.type);
+  if (f.status) p.set("status", f.status);
+  if (f.page && f.page > 1) p.set("page", String(f.page));
+  const s = p.toString();
+  return `/sites/${siteId}/queue${s ? `?${s}` : ""}`;
+}
+
+const CHIP = "rounded-full border px-3 py-1 text-xs underline-offset-4 hover:underline";
+
+function Filters({ siteId, view }: { siteId: string; view: QueueView }) {
+  const { type, status } = view.filters;
+  const all = CHANGE_STATUSES.reduce((sum, s) => sum + view.statusCounts[s], 0);
+  return (
+    <div className="space-y-2">
+      <nav aria-label="Filter by status" className="flex flex-wrap gap-2">
+        <Link href={href(siteId, { type })} aria-current={!status ? "page" : undefined} className={CHIP}>
+          All ({all})
+        </Link>
+        {CHANGE_STATUSES.filter((s) => view.statusCounts[s] > 0 || s === status).map((s) => (
+          <Link key={s} href={href(siteId, { type, status: s })} aria-current={status === s ? "page" : undefined} className={CHIP}>
+            {STATUS_LABEL[s]} ({view.statusCounts[s]})
+          </Link>
+        ))}
+      </nav>
+      {view.typeCounts.length > 0 ? (
+        <nav aria-label="Filter by type" className="flex flex-wrap gap-2">
+          <Link href={href(siteId, { status })} aria-current={!type ? "page" : undefined} className={CHIP}>
+            All types
+          </Link>
+          {view.typeCounts.map((t) => (
+            <Link key={t.type} href={href(siteId, { type: t.type, status })} aria-current={type === t.type ? "page" : undefined} className={CHIP}>
+              {t.label} ({t.count})
+            </Link>
+          ))}
+        </nav>
+      ) : null}
+    </div>
+  );
+}
+
+async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
+  const filters = parseQueueFilters(query);
+  // GatedTab already checked; this resolves the owner (whose account holds the AI key) and the site again.
+  const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/queue`);
+  const [view, credential, propose] = await Promise.all([
+    buildQueueView(db, siteId, filters),
+    getCredentialSummary(db, user.id),
+    buildProposeState(db, siteId, user.id, site.url, new Date()),
+  ]);
+  const message = flash(typeof query.q === "string" ? query.q : undefined, typeof query.n === "string" ? query.n : undefined);
+  const itemFilters = view.filters;
+  const bulk = view.pendingByType.filter((p) => p.bulk && p.count > 1);
+  const filtered = Boolean(view.filters.type || view.filters.status);
+
+  return (
+    <div className="space-y-5">
+      {message ? (
+        <p role={message.error ? "alert" : "status"} className={`text-sm ${message.error ? "text-destructive" : "text-muted-foreground"}`}>
+          {message.text}
+        </p>
+      ) : null}
+
+      {!credential ? (
+        <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">
+          <Link href="/account/ai" className="text-primary underline-offset-4 hover:underline">
+            Add your AI key to get written fixes (titles, descriptions, alt text, FAQs, links).
+          </Link>{" "}
+          {NO_KEY_COPY}
+        </p>
+      ) : null}
+
+      <ProposeButton siteId={siteId} state={propose} />
+
+      {view.statusCounts.pending === 0 && !filtered ? (
+        <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">{EMPTY_COPY}</p>
+      ) : null}
+
+      {bulk.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {bulk.map((b) => (
+            <form key={b.type} action={bulkApproveType.bind(null, siteId, b.type, itemFilters)}>
+              <Button type="submit" size="sm" variant="outline">
+                {`Approve all ${b.count} ${b.label}`}
+              </Button>
+            </form>
+          ))}
+        </div>
+      ) : null}
+
+      {view.total > 0 || filtered ? <Filters siteId={siteId} view={view} /> : null}
+
+      {view.items.length > 0 ? (
+        <ul className="space-y-3">
+          {view.items.map((item) => (
+            <QueueItem key={item.id} siteId={siteId} item={item} filters={itemFilters} />
+          ))}
+        </ul>
+      ) : filtered ? (
+        <p className="text-sm text-muted-foreground">Nothing matches these filters.</p>
+      ) : null}
+
+      {view.pageCount > 1 ? (
+        <nav aria-label="Pages" className="flex items-center gap-3 text-sm">
+          {view.page > 1 ? (
+            <Link href={href(siteId, { ...view.filters, page: view.page - 1 })} className="text-primary underline-offset-4 hover:underline">
+              Newer
+            </Link>
+          ) : null}
+          <span className="text-muted-foreground">
+            Page {view.page} of {view.pageCount}
+          </span>
+          {view.page < view.pageCount ? (
+            <Link href={href(siteId, { ...view.filters, page: view.page + 1 })} className="text-primary underline-offset-4 hover:underline">
+              Older
+            </Link>
+          ) : null}
+        </nav>
+      ) : null}
+    </div>
+  );
+}
