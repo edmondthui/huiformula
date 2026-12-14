@@ -38,7 +38,7 @@ export default function Home() {
           style={{ background: "conic-gradient(from 140deg at 50% 50%, rgba(155,253,92,0.22), rgba(45,212,191,0.10), rgba(4,7,10,0) 60%)" }}
         />
         <div className="mx-auto w-full max-w-7xl px-5 py-10 sm:py-16 md:px-8 short:py-4">
-          <div className="grid items-center gap-12 lg:grid-cols-[1.08fr_0.92fr] lg:gap-14">
+          <div className="grid items-center gap-12 lg:grid-cols-[1.08fr_0.92fr] lg:gap-14 short:gap-10">
             <div className="flex flex-col items-start gap-5 sm:gap-7 short:gap-4 tiny:gap-3">
               <Reveal y={12}>
                 <Eyebrow>Free SEO audit · No card, no AI key</Eyebrow>
@@ -47,7 +47,7 @@ export default function Home() {
                 Get found on Google <span className="text-gradient-accent">without doing the SEO</span> yourself.
               </h1>
               <Reveal y={16} delay={80}>
-                <p className="max-w-xl text-lg font-medium leading-relaxed text-fog-300 sm:text-xl short:text-lg tiny:text-base squat:text-base">
+                <p className="max-w-xl text-lg font-medium leading-relaxed text-fog-300 sm:text-xl short:text-base xl:short:text-lg tiny:text-base squat:text-base">
                   Every day, HUI finds what&apos;s stopping Google from showing your pages, fixes it, and writes new articles for your
                   site.{" "}
                   <span className="font-semibold text-fog-100">You approve each change, or let it run on autopilot.</span>
