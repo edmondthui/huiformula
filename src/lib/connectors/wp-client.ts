@@ -1,0 +1,166 @@
+/**
+ * The only way HUI talks to a customer's WordPress: Basic auth with an Application Password,
+ * https only, 20 s timeout, redirects never followed, and every request built on the
+ * connection's own origin. Error messages are fixed copy (or a scrubbed message from the HUI
+ * plugin), so the password can't end up in one.
+ */
+import { sanitizeError } from "@/lib/ai/providers";
+import { BlockedRequestError, safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
+import { ConnectorError } from "./types";
+
+export const WP_TIMEOUT_MS = 20_000;
+export const REDIRECTED_MESSAGE = "WordPress redirected; check the site address.";
+export const AUTH_MESSAGE = "WordPress didn't accept that username and application password.";
+export const BLOCKED_MESSAGE = "HUI can't connect to that address.";
+export const ADVANCED_FORBIDDEN_MESSAGE =
+  "That WordPress user can't change canonical or noindex settings. Use an Administrator or Editor account.";
+
+export interface WpCredentials {
+  wpUrl: string;
+  wpUser: string;
+  password: string;
+}
+
+/** An HTTP-level refusal from WordPress: `status` and, when the body had one, the REST error `code`. */
+export class WpError extends ConnectorError {
+  readonly status: number;
+  readonly code: string | null;
+  readonly data: unknown;
+
+  constructor(
+    message: string,
+    status: number,
+    code: string | null,
+    opts: { transient?: boolean; authFailed?: boolean } = {},
+    data: unknown = null,
+  ) {
+    super(message, opts);
+    this.name = "WpError";
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
+}
+
+type Query = Record<string, string | number>;
+
+export interface WpClient {
+  /** `https://host`, no trailing slash. */
+  origin: string;
+  get<T = unknown>(route: string, query?: Query): Promise<T>;
+  post<T = unknown>(route: string, body: Record<string, unknown>, query?: Query): Promise<T>;
+  del<T = unknown>(route: string, query?: Query): Promise<T>;
+}
+
+/** `https://host` for a connection URL; null unless it is exactly an https origin on the default port. */
+export function wpOrigin(wpUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(wpUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.port !== "" || url.username !== "" || url.password !== "") return null;
+  if (url.pathname !== "/" || url.search !== "" || url.hash !== "" || url.hostname === "") return null;
+  return `https://${url.hostname.toLowerCase()}`;
+}
+
+function plain(message: unknown, secrets: string[]): string {
+  const text = typeof message === "string" ? message : "";
+  return sanitizeError(text, secrets)
+    .replace(/<[^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+}
+
+/**
+ * `route` is a REST route such as `/wp/v2/posts/12` or `/hui/v1/status`.
+ * Throws `ConnectorError`: transient for 5xx/429/network/timeout; `authFailed` for 401/403.
+ */
+export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpClient {
+  const parsedOrigin = wpOrigin(conn.wpUrl);
+  if (!parsedOrigin) throw new ConnectorError("The WordPress address isn't valid.");
+  const origin: string = parsedOrigin;
+  const token = Buffer.from(`${conn.wpUser}:${conn.password}`, "utf8").toString("base64");
+  const secrets = [conn.password, token];
+
+  async function request<T>(
+    method: "GET" | "POST" | "DELETE",
+    route: string,
+    query?: Query,
+    body?: Record<string, unknown>,
+  ): Promise<T> {
+    if (!/^\/[A-Za-z0-9_\-/]+$/.test(route) || route.includes("//")) {
+      throw new ConnectorError("HUI built a WordPress request it won't send.");
+    }
+    const url = new URL(`/wp-json${route}`, origin);
+    for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, String(v));
+    if (url.origin !== origin) throw new ConnectorError("HUI built a WordPress request it won't send.");
+
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(url.toString(), {
+        method,
+        redirect: "manual",
+        signal: AbortSignal.timeout(WP_TIMEOUT_MS),
+        headers: {
+          Authorization: `Basic ${token}`,
+          Accept: "application/json",
+          ...(body ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      text = res.status >= 300 && res.status < 400 ? "" : await res.text();
+    } catch (err) {
+      if (err instanceof BlockedRequestError) throw new ConnectorError(BLOCKED_MESSAGE);
+      throw new ConnectorError("Could not reach WordPress.", { transient: true });
+    }
+
+    const { status } = res;
+    if (status >= 300 && status < 400) throw new WpError(REDIRECTED_MESSAGE, status, null);
+
+    let json: unknown;
+    let parsed = true;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      parsed = false;
+    }
+    if (status >= 200 && status < 300) {
+      if (!parsed) {
+        throw new WpError("WordPress sent a reply HUI couldn't read.", status, null, { transient: true });
+      }
+      return json as T;
+    }
+
+    const err = parsed && json && typeof json === "object" ? (json as Record<string, unknown>) : {};
+    const code = typeof err.code === "string" ? err.code : null;
+    if (status === 403 && code === "hui_forbidden_advanced") {
+      throw new WpError(ADVANCED_FORBIDDEN_MESSAGE, status, code);
+    }
+    if (status === 401) throw new WpError(AUTH_MESSAGE, status, code, { authFailed: true });
+    if (status === 403) {
+      throw new WpError("WordPress didn't let that user do this.", status, code, { authFailed: true });
+    }
+    if (status === 429 || status >= 500) {
+      throw new WpError(`WordPress isn't responding right now (HTTP ${status}).`, status, code, { transient: true });
+    }
+    const detail = code?.startsWith("hui_") ? plain(err.message, secrets) : "";
+    throw new WpError(
+      detail ? `WordPress refused the change: ${detail}` : `WordPress refused the request (HTTP ${status}).`,
+      status,
+      code,
+      {},
+      err.data ?? null,
+    );
+  }
+
+  return {
+    origin,
+    get: (route, query) => request("GET", route, query),
+    post: (route, body, query) => request("POST", route, query, body),
+    del: (route, query) => request("DELETE", route, query),
+  };
+}

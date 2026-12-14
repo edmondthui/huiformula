@@ -13,7 +13,8 @@ export interface Connector {
   supports(type: ChangeType, target?: ChangeTarget): boolean;
   resolve(url: string): Promise<ChangeTarget>;
   read(type: ChangeType, target: ChangeTarget): Promise<ReadResult>;
-  write?(type: ChangeType, target: ChangeTarget, value: string): Promise<void>;
+  /** `value: null` clears the field (back to "nothing set"), which is how an undo restores a null. */
+  write?(type: ChangeType, target: ChangeTarget, value: string | null): Promise<void>;
 }
 
 export class ConnectorError extends Error {
