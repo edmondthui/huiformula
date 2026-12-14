@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { setupCatalog, type CatalogStripe } from "@/lib/billing/catalog-setup";
 
-type P = { id: string; metadata: Record<string, string>; name: string };
+type P = { id: string; metadata: Record<string, string>; name: string; active?: boolean };
 type Pr = { id: string; lookup_key: string; unit_amount: number; product: string; recurring: { interval: string }; tax_behavior: string; transfer_lookup_key?: boolean; currency: string };
 
 function fake() {
@@ -11,9 +11,9 @@ function fake() {
   let n = 0;
   const client: CatalogStripe = {
     products: {
-      search: async ({ query }) => {
-        const m = /hui_product'\]:'([^']+)'/.exec(query)!;
-        return { data: products.filter((p) => p.metadata.hui_product === m[1]) as never };
+      list: async ({ limit, starting_after }) => {
+        const start = starting_after ? products.findIndex((p) => p.id === starting_after) + 1 : 0;
+        return { data: products.slice(start, start + limit) as never, has_more: start + limit < products.length };
       },
       create: async (params) => {
         const p = { id: `prod_${++n}`, name: params.name, metadata: (params.metadata ?? {}) as Record<string, string> };
@@ -72,5 +72,17 @@ describe("setupCatalog", () => {
     expect(f.products).toHaveLength(4);
     expect(f.prices).toHaveLength(8);
     expect(Object.keys(second.priceIds)).toHaveLength(8);
+  });
+
+  it("finds existing products past the first page and archived ones (no search lag)", async () => {
+    const f = fake();
+    for (let i = 0; i < 150; i++) f.products.push({ id: `other_${i}`, name: "x", metadata: {} });
+    f.products.push({ id: "prod_old", name: "Starter", metadata: { hui_product: "starter" }, active: false });
+    f.products.push({ id: "prod_pro", name: "Pro", metadata: { hui_product: "pro" } });
+    const r = await setupCatalog(f.client);
+    expect(f.products.filter((p) => p.metadata.hui_product)).toHaveLength(4);
+    expect(f.prices.find((p) => p.lookup_key === "hui_starter_monthly")!.product).toBe("prod_old");
+    expect(f.prices.find((p) => p.lookup_key === "hui_pro_monthly")!.product).toBe("prod_pro");
+    expect(r.created).toBe(2 + 8 + 1);
   });
 });

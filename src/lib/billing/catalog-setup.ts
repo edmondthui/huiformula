@@ -4,7 +4,7 @@ import { EXTRA_SITE_CENTS, PLANS, lookupKey, type Interval, type PlanId } from "
 /** The slice of the Stripe client the setup needs (lets tests pass an in-memory fake). */
 export type CatalogStripe = {
   products: {
-    search(p: { query: string }): Promise<{ data: Stripe.Product[] }>;
+    list(p: { limit: number; starting_after?: string }): Promise<{ data: Stripe.Product[]; has_more: boolean }>;
     create(p: Stripe.ProductCreateParams): Promise<Stripe.Product>;
   };
   prices: {
@@ -16,6 +16,25 @@ export type CatalogStripe = {
     create(p: Stripe.CouponCreateParams): Promise<Stripe.Coupon>;
   };
 };
+
+/**
+ * Strongly consistent lookup (products.search lags by about a minute): pages through products.list, which returns
+ * active and archived products alike, so an archived one is reused instead of re-created. Active wins over archived.
+ */
+async function findProduct(stripe: CatalogStripe, key: string): Promise<string | undefined> {
+  let archived: string | undefined;
+  let after: string | undefined;
+  for (;;) {
+    const page = await stripe.products.list({ limit: 100, ...(after ? { starting_after: after } : {}) });
+    for (const p of page.data) {
+      if (p.metadata?.hui_product !== key) continue;
+      if (p.active !== false) return p.id;
+      archived ??= p.id;
+    }
+    if (!page.has_more || page.data.length === 0) return archived;
+    after = page.data[page.data.length - 1].id;
+  }
+}
 
 const PRODUCTS: { key: PlanId | "agency_extra_site"; name: string; month: number; year: number }[] = [
   ...(["starter", "pro", "agency"] as const).map((id) => ({
@@ -31,8 +50,7 @@ export async function setupCatalog(stripe: CatalogStripe): Promise<{ priceIds: R
   const productIds: Record<string, string> = {};
 
   for (const p of PRODUCTS) {
-    const found = await stripe.products.search({ query: `metadata['hui_product']:'${p.key}'` });
-    let id = found.data[0]?.id;
+    let id = await findProduct(stripe, p.key);
     if (!id) {
       id = (await stripe.products.create({ name: p.name, metadata: { hui_product: p.key } })).id;
       created++;
