@@ -20,6 +20,7 @@ CREATE TABLE "subscriptions" (
 	"extra_sites" integer DEFAULT 0 NOT NULL,
 	"current_period_end" timestamp with time zone,
 	"cancel_at_period_end" boolean DEFAULT false NOT NULL,
+	"cancel_at" timestamp with time zone,
 	"payment_failed_notified_at" timestamp with time zone,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );

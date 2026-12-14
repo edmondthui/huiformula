@@ -93,6 +93,8 @@ export const subscriptions = pgTable(
     extraSites: integer("extra_sites").notNull().default(0),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
     cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+    /** Stripe's `cancel_at`: when a scheduled cancellation ends the subscription (may differ from the period end). */
+    cancelAt: timestamp("cancel_at", { withTimezone: true }),
     paymentFailedNotifiedAt: timestamp("payment_failed_notified_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

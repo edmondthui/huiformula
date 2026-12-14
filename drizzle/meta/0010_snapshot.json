@@ -1,5 +1,5 @@
 {
-  "id": "58af82c9-23d2-4e47-a902-f2d3991f8188",
+  "id": "be2960b9-ceba-4c3e-9c03-91e52852f227",
   "prevId": "25b61c98-c495-439c-9e07-8f4858d531ef",
   "version": "7",
   "dialect": "postgresql",
@@ -1639,6 +1639,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "cancel_at": {
+          "name": "cancel_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "payment_failed_notified_at": {
           "name": "payment_failed_notified_at",

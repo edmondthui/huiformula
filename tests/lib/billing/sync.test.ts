@@ -2,13 +2,17 @@ import { eq } from "drizzle-orm";
 import type Stripe from "stripe";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { billingCustomers, stripeEvents, subscriptions, user } from "@/lib/db/schema";
+import { billingCustomers, sites, stripeEvents, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
+import { fakeStripeSubscription } from "../../helpers/fake-stripe";
 import agencyAnnual from "../../fixtures/stripe/subscription-agency-annual.json";
 import proMonthly from "../../fixtures/stripe/subscription-pro-monthly.json";
 
 const enforceSiteLimit = vi.hoisted(() => vi.fn(async () => ({ paused: [] as string[], resumed: [] as string[] })));
-vi.mock("@/lib/billing/site-limit", () => ({ enforceSiteLimit }));
+// enforceSiteLimit is stubbed; syncAgencyExtraSites stays real (the post-commit sync runs against the fake Stripe).
+vi.mock("@/lib/billing/site-limit", async (orig) => ({ ...(await orig<typeof import("@/lib/billing/site-limit")>()), enforceSiteLimit }));
+const stripeState = vi.hoisted(() => ({ client: null as unknown }));
+vi.mock("@/lib/billing/stripe", () => ({ getStripe: () => stripeState.client }));
 
 import { applySubscription, handleStripeEvent, mirrorFromSubscription, UnknownPriceError } from "@/lib/billing/sync";
 
@@ -23,7 +27,8 @@ let sendEmail: ReturnType<typeof vi.fn>;
 let retrieveSubscription: ReturnType<typeof vi.fn>;
 let retrieveCharge: ReturnType<typeof vi.fn>;
 const now = new Date("2026-12-13T10:00:00Z");
-const deps = () => ({ retrieveSubscription, retrieveCharge, sendEmail, now } as never);
+let syncExtraSites: ReturnType<typeof vi.fn>;
+const deps = () => ({ retrieveSubscription, retrieveCharge, sendEmail, now, syncExtraSites } as never);
 const mirror = async (id: string) => (await db.select().from(subscriptions).where(eq(subscriptions.id, id)))[0];
 
 beforeEach(async () => {
@@ -39,6 +44,8 @@ beforeEach(async () => {
   });
   retrieveCharge = vi.fn(async (id: string) => ({ id, object: "charge", customer: "cus_agency" }));
   enforceSiteLimit.mockClear();
+  syncExtraSites = vi.fn(async () => {});
+  stripeState.client = null;
   await db.insert(user).values([
     { id: "acct_a", name: "A", email: "owner-a@example.com" },
     { id: "acct_p", name: "P", email: "owner-p@example.com" },
@@ -55,6 +62,7 @@ describe("mirrorFromSubscription", () => {
       extraSites: 3,
       currentPeriodEnd: new Date(1798761600 * 1000),
       cancelAtPeriodEnd: false,
+      cancelAt: null,
     });
   });
 
@@ -74,6 +82,11 @@ describe("mirrorFromSubscription", () => {
     expect(mirrorFromSubscription(sub(proMonthly, { cancel_at_period_end: false, cancel_at: null })).cancelAtPeriodEnd).toBe(false);
   });
 
+  it("mirrors cancel_at as a date (it can differ from the period end)", () => {
+    expect(mirrorFromSubscription(sub(proMonthly, { cancel_at: 1790000000 })).cancelAt).toEqual(new Date(1790000000 * 1000));
+    expect(mirrorFromSubscription(sub(proMonthly, { cancel_at: null })).cancelAt).toBeNull();
+  });
+
   it("throws UnknownPriceError when no item maps to a plan", () => {
     const s = sub(proMonthly);
     s.items.data[0].price.lookup_key = "something_else";
@@ -87,6 +100,14 @@ describe("applySubscription", () => {
     expect(await applySubscription(db, sub(agencyAnnual))).toEqual({ accountId: "acct_a" });
     expect(await mirror("sub_agency")).toMatchObject({ accountId: "acct_a", plan: "agency", extraSites: 3, status: "active" });
     expect(enforceSiteLimit).toHaveBeenCalledWith(expect.anything(), "acct_a");
+  });
+
+  it("writes cancel_at to the mirror", async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct_p", stripeCustomerId: "cus_pro" });
+    await applySubscription(db, sub(proMonthly, { cancel_at: 1790000000 }));
+    expect((await mirror("sub_pro")).cancelAt).toEqual(new Date(1790000000 * 1000));
+    await applySubscription(db, sub(proMonthly, { cancel_at: null }));
+    expect((await mirror("sub_pro")).cancelAt).toBeNull();
   });
 
   it("falls back to metadata.accountId and links the customer", async () => {
@@ -248,5 +269,82 @@ describe("handleStripeEvent", () => {
     await handleStripeEvent(db, ev("evt_o", "customer.created", { id: "cus_x" }), deps());
     expect(await db.select().from(stripeEvents)).toHaveLength(1);
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe("handleStripeEvent: Agency extra-site sync after commit", () => {
+  const addSites = (n: number) =>
+    db.insert(sites).values(Array.from({ length: n }, (_, i) => ({ accountId: "acct_p", url: `https://s${i}.com`, domain: `s${i}.com` })));
+  /** The Pro customer's subscription, now on Agency annual with no extra-site item yet. */
+  const agencyNoExtra = () => {
+    const s = sub(proMonthly, { status: "active" });
+    s.items.data[0].price.lookup_key = "hui_agency_annual";
+    return s;
+  };
+
+  beforeEach(async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct_p", stripeCustomerId: "cus_pro" });
+  });
+
+  it("an upgrade to Agency sets the extra-site quantity right away (no wait for the nightly sweep)", async () => {
+    await addSites(13);
+    const fake = fakeStripeSubscription("sub_pro", "hui_agency_annual");
+    stripeState.client = fake.stripe;
+    remote.set("sub_pro", agencyNoExtra());
+    await handleStripeEvent(db, ev("evt_up", "customer.subscription.updated", agencyNoExtra()), { retrieveSubscription, retrieveCharge, sendEmail, now } as never);
+    expect(fake.api.subscriptionItems.create).toHaveBeenCalledWith(expect.objectContaining({ subscription: "sub_pro", price: "price_hui_agency_extra_site_annual", quantity: 3 }));
+    expect(fake.extraSites()).toBe(3);
+  });
+
+  it("runs only after the transaction commits: the sync sees the committed mirror", async () => {
+    let seen: unknown;
+    const syncExtraSites = vi.fn(async (accountId: string) => {
+      seen = (await db.select().from(subscriptions).where(eq(subscriptions.accountId, accountId)))[0]?.plan;
+    });
+    remote.set("sub_pro", agencyNoExtra());
+    await handleStripeEvent(db, ev("evt_up", "customer.subscription.updated", agencyNoExtra()), { retrieveSubscription, retrieveCharge, sendEmail, now, syncExtraSites } as never);
+    expect(syncExtraSites).toHaveBeenCalledWith("acct_p");
+    expect(seen).toBe("agency");
+  });
+
+  it("leaving Agency syncs too (removes a leftover extra-site item)", async () => {
+    const agency = sub(agencyAnnual, { id: "sub_agency_p", customer: "cus_pro" });
+    remote.set("sub_agency_p", agency);
+    await handleStripeEvent(db, ev("evt_1", "customer.subscription.created", agency), deps());
+    syncExtraSites.mockClear();
+    const pro = sub(proMonthly, { id: "sub_agency_p" });
+    remote.set("sub_agency_p", pro);
+    await handleStripeEvent(db, ev("evt_2", "customer.subscription.updated", pro), deps());
+    expect(syncExtraSites).toHaveBeenCalledWith("acct_p");
+  });
+
+  it("a Pro-only event makes no extra-site sync", async () => {
+    remote.set("sub_pro", sub(proMonthly));
+    await handleStripeEvent(db, ev("evt_p", "customer.subscription.updated", sub(proMonthly)), deps());
+    expect(syncExtraSites).not.toHaveBeenCalled();
+  });
+
+  it("a sync failure is logged by error name and does not fail the webhook", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const boom = Object.assign(new Error("sk_live_secret leaked?"), { name: "StripeConnectionError" });
+    const syncExtraSites = vi.fn(async () => { throw boom; });
+    remote.set("sub_pro", agencyNoExtra());
+    await expect(
+      handleStripeEvent(db, ev("evt_up", "customer.subscription.updated", agencyNoExtra()), { retrieveSubscription, retrieveCharge, sendEmail, now, syncExtraSites } as never),
+    ).resolves.toBeUndefined();
+    expect(await db.select().from(stripeEvents)).toHaveLength(1);
+    expect((await mirror("sub_pro")).plan).toBe("agency");
+    const logged = error.mock.calls.flat().join(" ");
+    expect(logged).toContain("StripeConnectionError");
+    expect(logged).not.toContain("sk_live_secret");
+    error.mockRestore();
+  });
+
+  it("a duplicate event does not sync again", async () => {
+    remote.set("sub_pro", agencyNoExtra());
+    const e = ev("evt_up", "customer.subscription.updated", agencyNoExtra());
+    await handleStripeEvent(db, e, deps());
+    await handleStripeEvent(db, e, deps());
+    expect(syncExtraSites).toHaveBeenCalledTimes(1);
   });
 });

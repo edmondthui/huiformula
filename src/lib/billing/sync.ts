@@ -5,7 +5,8 @@ import { billingCustomers, stripeEvents, subscriptions, user } from "@/lib/db/sc
 import type { sendEmail } from "@/lib/email/send";
 import { chargeAlertEmail, paymentFailedEmail, type Email } from "@/lib/billing/notify";
 import { planFromLookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
-import { enforceSiteLimit } from "@/lib/billing/site-limit";
+import { enforceSiteLimit, syncAgencyExtraSites } from "@/lib/billing/site-limit";
+import { getStripe } from "@/lib/billing/stripe";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -25,6 +26,7 @@ export type SubscriptionMirror = {
   extraSites: number;
   currentPeriodEnd: Date | null;
   cancelAtPeriodEnd: boolean;
+  cancelAt: Date | null;
 };
 
 const idOf = (ref: string | { id: string } | null | undefined): string | null => (ref == null ? null : typeof ref === "string" ? ref : ref.id);
@@ -56,6 +58,7 @@ export function mirrorFromSubscription(sub: Stripe.Subscription): SubscriptionMi
     currentPeriodEnd: base.item.current_period_end ? new Date(base.item.current_period_end * 1000) : null,
     // Newer Portal and API flows schedule the cancellation with `cancel_at` instead of the flag.
     cancelAtPeriodEnd: sub.cancel_at_period_end || sub.cancel_at != null,
+    cancelAt: sub.cancel_at != null ? new Date(sub.cancel_at * 1000) : null,
   };
 }
 
@@ -101,6 +104,7 @@ export async function applySubscription(db: Db, sub: Stripe.Subscription, now: D
         extraSites: mirror.extraSites,
         currentPeriodEnd: mirror.currentPeriodEnd,
         cancelAtPeriodEnd: mirror.cancelAtPeriodEnd,
+        cancelAt: mirror.cancelAt,
         updatedAt: now,
       },
     });
@@ -114,6 +118,8 @@ export type StripeEventDeps = {
   retrieveCharge?(id: string): Promise<Stripe.Charge>;
   sendEmail: typeof sendEmail;
   now: Date;
+  /** Sets the Agency extra-site quantity after commit. Defaults to `syncAgencyExtraSites` with the app's Stripe client. */
+  syncExtraSites?(accountId: string): Promise<void>;
 };
 
 /**
@@ -122,15 +128,26 @@ export type StripeEventDeps = {
  */
 type Outbox = { email: Email; paymentClaim?: { subscriptionId: string; at: Date } }[];
 
+/** Accounts whose Agency extra-site quantity must be re-synced once the transaction commits. */
+type ExtraSiteQueue = Set<string>;
+
 /**
  * Re-fetches the subscription from Stripe and applies it, holding a per-subscription advisory
  * lock for the rest of the transaction. The fetch happens after the lock, so whichever event
  * commits last wrote the newest Stripe state: delivery order and payload contents never matter.
  */
-async function refetchAndApply(tx: Tx, subscriptionId: string, deps: StripeEventDeps): Promise<{ accountId: string } | null> {
+async function refetchAndApply(tx: Tx, subscriptionId: string, deps: StripeEventDeps, extraSites: ExtraSiteQueue): Promise<{ accountId: string } | null> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`stripe-sub:${subscriptionId}`}))`);
+  const [before] = await tx.select({ plan: subscriptions.plan }).from(subscriptions).where(eq(subscriptions.id, subscriptionId));
   const sub = await deps.retrieveSubscription(subscriptionId);
-  return applySubscription(tx, sub, deps.now);
+  const applied = await applySubscription(tx, sub, deps.now);
+  if (applied) {
+    // On (or just off) Agency the extra-site quantity may now be wrong: an upgrade resumed paused
+    // sites, or a leftover extra-site item still bills. Fixed after commit, not by the nightly sweep.
+    const after = mirrorFromSubscription(sub);
+    if (after.plan === "agency" || after.extraSites > 0 || before?.plan === "agency") extraSites.add(applied.accountId);
+  }
+  return applied;
 }
 
 /** The subscription behind an invoice: `invoice.parent.subscription_details.subscription` (the top-level `invoice.subscription` is gone in current API versions). */
@@ -165,7 +182,7 @@ async function queueChargeAlert(
   outbox.push({ email: chargeAlertEmail({ eventType, chargeId: idOf(charge), accountId, objectId }) });
 }
 
-async function applyEvent(tx: Tx, event: Stripe.Event, deps: StripeEventDeps, outbox: Outbox): Promise<void> {
+async function applyEvent(tx: Tx, event: Stripe.Event, deps: StripeEventDeps, outbox: Outbox, extraSites: ExtraSiteQueue): Promise<void> {
   switch (event.type) {
     case "checkout.session.completed": {
       const session = event.data.object;
@@ -177,7 +194,7 @@ async function applyEvent(tx: Tx, event: Stripe.Event, deps: StripeEventDeps, ou
         if (row && row.stripeCustomerId !== customerId) console.warn(`stripe: checkout ${session.id} used a different customer than the account's linked one`);
       }
       const subscriptionId = idOf(session.subscription);
-      if (subscriptionId) await refetchAndApply(tx, subscriptionId, deps);
+      if (subscriptionId) await refetchAndApply(tx, subscriptionId, deps, extraSites);
       return;
     }
     case "customer.subscription.created":
@@ -185,12 +202,12 @@ async function applyEvent(tx: Tx, event: Stripe.Event, deps: StripeEventDeps, ou
     case "customer.subscription.deleted":
     case "customer.subscription.paused":
     case "customer.subscription.resumed":
-      await refetchAndApply(tx, event.data.object.id, deps);
+      await refetchAndApply(tx, event.data.object.id, deps, extraSites);
       return;
     case "invoice.paid": {
       const subscriptionId = invoiceSubscriptionId(event.data.object);
       if (!subscriptionId) return;
-      await refetchAndApply(tx, subscriptionId, deps);
+      await refetchAndApply(tx, subscriptionId, deps, extraSites);
       // The failure streak is over; the next failure emails again.
       await tx.update(subscriptions).set({ paymentFailedNotifiedAt: null }).where(eq(subscriptions.id, subscriptionId));
       return;
@@ -198,7 +215,7 @@ async function applyEvent(tx: Tx, event: Stripe.Event, deps: StripeEventDeps, ou
     case "invoice.payment_failed": {
       const subscriptionId = invoiceSubscriptionId(event.data.object);
       if (!subscriptionId) return;
-      const applied = await refetchAndApply(tx, subscriptionId, deps);
+      const applied = await refetchAndApply(tx, subscriptionId, deps, extraSites);
       if (!applied) return;
       const [claimed] = await tx
         .update(subscriptions)
@@ -229,9 +246,15 @@ async function applyEvent(tx: Tx, event: Stripe.Event, deps: StripeEventDeps, ou
  * retry is handled. Emails are collected during the transaction and sent only after it commits;
  * a send failure is logged (the event stays handled) and releases the payment-failed claim so the
  * next failure in the streak tries again.
+ *
+ * Also after commit: when the subscription is (or just stopped being) Agency, the extra-site
+ * quantity is synced with Stripe. That sync takes its own lock and transaction, so it must never
+ * run inside the webhook's; its failure is logged (error name only) and the event stays handled,
+ * since the nightly sweep repairs it.
  */
 export async function handleStripeEvent(db: Db, event: Stripe.Event, deps: StripeEventDeps): Promise<void> {
   const outbox: Outbox = [];
+  const extraSites: ExtraSiteQueue = new Set();
   await db.transaction(async (tx) => {
     const [fresh] = await tx
       .insert(stripeEvents)
@@ -239,7 +262,7 @@ export async function handleStripeEvent(db: Db, event: Stripe.Event, deps: Strip
       .onConflictDoNothing()
       .returning({ id: stripeEvents.id });
     if (!fresh) return;
-    await applyEvent(tx, event, deps, outbox);
+    await applyEvent(tx, event, deps, outbox, extraSites);
   });
   for (const item of outbox) {
     try {
@@ -254,6 +277,14 @@ export async function handleStripeEvent(db: Db, event: Stripe.Event, deps: Strip
           .where(and(eq(subscriptions.id, claim.subscriptionId), eq(subscriptions.paymentFailedNotifiedAt, claim.at)))
           .catch((e: unknown) => console.warn(`stripe: could not release the payment email claim: ${errName(e)}`));
       }
+    }
+  }
+  const syncExtraSites = deps.syncExtraSites ?? ((accountId: string) => syncAgencyExtraSites(db, accountId, { stripe: getStripe() }));
+  for (const accountId of extraSites) {
+    try {
+      await syncExtraSites(accountId);
+    } catch (err) {
+      console.error(`stripe: agency extra-site sync after webhook failed: ${errName(err)}`);
     }
   }
 }
