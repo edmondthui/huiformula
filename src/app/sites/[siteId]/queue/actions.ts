@@ -20,7 +20,8 @@ import {
   refreshItem,
   rejectItem,
   requestUndo,
-  sanitizeEditedValue,
+  checkEditedValue,
+  editMatchesCurrent,
   unapproveItem,
 } from "@/lib/queue/items";
 import { CHANGE_STATUSES, CHANGE_TYPES, type ChangeType } from "@/lib/queue/types";
@@ -59,7 +60,7 @@ async function requireBetaOwner(siteId: string): Promise<{ userId: string }> {
 async function requireItem(siteId: string, itemId: unknown) {
   if (typeof itemId !== "string" || !UUID.test(itemId)) notFound();
   const [item] = await db
-    .select({ id: changeItems.id, mode: changeItems.mode, type: changeItems.type })
+    .select({ id: changeItems.id, mode: changeItems.mode, type: changeItems.type, currentValue: changeItems.currentValue })
     .from(changeItems)
     .where(and(eq(changeItems.id, itemId), eq(changeItems.siteId, siteId)));
   if (!item) notFound();
@@ -81,12 +82,15 @@ export async function approve(siteId: string, itemId: string, editedValue?: stri
   const { userId } = await requireBetaOwner(siteId);
   const item = await requireItem(siteId, itemId);
   if (editedValue !== undefined && editedValue !== null) {
-    if (typeof editedValue !== "string" || editedValue.length > MAX_EDIT_CHARS || sanitizeEditedValue(item.type, editedValue) === null) {
-      back(siteId, filters, "invalid");
-    }
+    if (typeof editedValue !== "string") back(siteId, filters, "invalid");
+    if (editedValue.length > MAX_EDIT_CHARS) back(siteId, filters, "too_long");
+    const check = checkEditedValue(item.type, editedValue);
+    if (!check.ok) back(siteId, filters, check.reason);
+    // An edit that puts back what is already live changes nothing: refuse it.
+    if (editMatchesCurrent(item.type, check.value, item.currentValue)) back(siteId, filters, "unchanged");
   }
   const edited = typeof editedValue === "string" ? editedValue : undefined;
-  if (!(await approveItem(db, item.id, userId, edited))) back(siteId, filters, "unchanged");
+  if (!(await approveItem(db, item.id, userId, edited))) back(siteId, filters, "not_allowed");
   if (item.mode !== "wordpress") back(siteId, filters, "approved");
   if (await handOff(item.id, "apply")) back(siteId, filters, "applying");
   // Nothing will apply it: put it back so the owner can approve it again.
@@ -97,7 +101,7 @@ export async function approve(siteId: string, itemId: string, editedValue?: stri
 export async function reject(siteId: string, itemId: string, filters?: QueueFilters): Promise<void> {
   await requireBetaOwner(siteId);
   const item = await requireItem(siteId, itemId);
-  back(siteId, filters, (await rejectItem(db, item.id)) ? "rejected" : "unchanged");
+  back(siteId, filters, (await rejectItem(db, item.id)) ? "rejected" : "not_allowed");
 }
 
 /** Approves every pending item of one type (not the types approved one at a time). */
@@ -120,27 +124,28 @@ export async function bulkApproveType(siteId: string, type: ChangeType, filters?
 export async function markItemDone(siteId: string, itemId: string, filters?: QueueFilters): Promise<void> {
   const { userId } = await requireBetaOwner(siteId);
   const item = await requireItem(siteId, itemId);
-  back(siteId, filters, (await markDone(db, item.id, userId)) ? "done" : "unchanged");
+  back(siteId, filters, (await markDone(db, item.id, userId)) ? "done" : "not_allowed");
 }
 
 /** Re-reads a stale or failed item's live value and puts it back in the queue. */
 export async function refresh(siteId: string, itemId: string, filters?: QueueFilters): Promise<void> {
   await requireBetaOwner(siteId);
   const item = await requireItem(siteId, itemId);
-  let ok: boolean;
+  let result: Awaited<ReturnType<typeof refreshItem>>;
   try {
-    ok = await refreshItem(db, item.id, await connectorForSite(db, siteId));
+    result = await refreshItem(db, item.id, await connectorForSite(db, siteId));
   } catch (err) {
     if (err instanceof ConnectorError && err.authFailed) await markConnectionError(db, siteId, AUTH_MESSAGE);
     else console.error("refresh failed:", err instanceof Error ? err.name : "unknown error");
     back(siteId, filters, "unreadable");
   }
-  back(siteId, filters, ok ? "refreshed" : "unchanged");
+  // "live": the proposal turned out to be on the site already (it is marked applied, Undo works).
+  back(siteId, filters, result === "pending" ? "refreshed" : result === "applied" ? "live" : "not_allowed");
 }
 
 export async function undo(siteId: string, itemId: string, filters?: QueueFilters): Promise<void> {
   await requireBetaOwner(siteId);
   const item = await requireItem(siteId, itemId);
-  if (!(await requestUndo(db, item.id))) back(siteId, filters, "unchanged");
+  if (!(await requestUndo(db, item.id))) back(siteId, filters, "not_allowed");
   back(siteId, filters, (await handOff(item.id, "undo")) ? "undoing" : "not_started");
 }

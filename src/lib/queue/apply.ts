@@ -7,7 +7,9 @@
  * `applied_value` for undo). A mismatch writes nothing.
  *
  * Errors: a transient `ConnectorError` (WordPress 5xx/429, timeout) is re-thrown so Trigger
- * retries; the apply claim is released first so the retry can take it again. A rejected login
+ * retries. Before the write the apply claim is released first (nothing changed on the site, so
+ * the owner may still reject); once the write was sent the claim is kept, so the item can't be
+ * rejected while HUI's value may be live, and the retry (attempt > 1) reclaims it. A rejected login
  * fails the item with plain copy and marks the connection broken (no retry). Any other
  * `ConnectorError` fails the item with its (scrubbed) message; when the connector knows what a
  * failed write left on the site (`liveValue`), the message says what is live now.
@@ -94,12 +96,18 @@ export async function applyItem(
     .returning();
   if (!item) return "skipped";
 
-  /** Final state for a claimed item; only while it is still ours (approved + claimed). */
+  /**
+   * Only while the item is still ours: approved and claimed by this call (`applied_at` is this
+   * call's `claimedAt`). A reclaim by a later attempt stamps a new `claimedAt`, so a stale attempt
+   * can't overwrite it; the task queue also runs one item per site at a time.
+   */
+  const ours = and(eq(changeItems.id, itemId), eq(changeItems.status, "approved"), eq(changeItems.appliedAt, claimedAt));
+  /** Final state for a claimed item. */
   const finish = async (set: Partial<typeof changeItems.$inferInsert>) => {
     await db
       .update(changeItems)
       .set({ ...set, updatedAt: now() })
-      .where(and(eq(changeItems.id, itemId), eq(changeItems.status, "approved")));
+      .where(ours);
   };
   const fail = async (message: string, live?: string | null, extra: Partial<typeof changeItems.$inferInsert> = {}) => {
     await finish({ status: "failed", appliedAt: null, error: await itemError(db, item.siteId, message, live), ...extra });
@@ -109,6 +117,7 @@ export async function applyItem(
   if (!canWrite(connector, item)) return fail(NOT_CONNECTED_MESSAGE);
 
   let before: string | null | undefined;
+  let writeSent = false;
   try {
     const read = await connector.read(item.type, item.target);
     if (!read.ok) {
@@ -119,7 +128,14 @@ export async function applyItem(
     if (!same(item, before, item.currentValue)) {
       if (same(item, before, item.proposedValue)) {
         // Already live: an earlier attempt's write landed but its read-back never came back.
-        await finish({ status: "applied", appliedAt: claimedAt, preChangeValue: item.currentValue, appliedValue: before, error: null });
+        // preChangeValue was stored before that write; it normalises like currentValue either way.
+        await finish({
+          status: "applied",
+          appliedAt: claimedAt,
+          preChangeValue: item.preChangeValue ?? item.currentValue,
+          appliedValue: before,
+          error: null,
+        });
         return "applied";
       }
       // Changed on the site since HUI proposed it: write nothing.
@@ -127,6 +143,9 @@ export async function applyItem(
       return "stale";
     }
 
+    // Recorded before writing, so the value from before is never lost (retry, give-up, refresh).
+    await db.update(changeItems).set({ preChangeValue: before }).where(ours);
+    writeSent = true;
     const written = await connector.write(item.type, item.target, item.proposedValue);
     const after = await connector.read(item.type, item.target);
     if (!after.ok) {
@@ -153,11 +172,11 @@ export async function applyItem(
       const extra = before !== undefined ? { preChangeValue: before } : {};
       return fail(err.message, err.liveValue, extra);
     }
-    // Transient or unexpected: release the claim so the retry can take it, then re-throw.
-    await db
-      .update(changeItems)
-      .set({ appliedAt: null, updatedAt: now() })
-      .where(and(eq(changeItems.id, itemId), eq(changeItems.status, "approved")));
+    // Transient or unexpected. Before the write nothing changed: release the claim so the retry
+    // (or a rejection) can take it. After it, keep the claim; the retry reclaims (attempt > 1).
+    if (!writeSent) {
+      await db.update(changeItems).set({ appliedAt: null, updatedAt: now() }).where(ours);
+    }
     throw err;
   }
 }

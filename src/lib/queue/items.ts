@@ -25,6 +25,7 @@ import {
 } from "@/lib/connectors/sanitize";
 import type { Connector } from "@/lib/connectors/types";
 import { normalizeValue } from "@/lib/connectors/values";
+import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
 import type { Db } from "@/lib/db/client";
 import { changeItems } from "@/lib/db/schema";
 import { NEVER_AUTO, targetKey, type ChangeTarget, type ChangeType } from "./types";
@@ -88,15 +89,29 @@ export async function upsertProposal(db: Db, draft: ProposalDraft): Promise<Upse
 
 // ------------------------------------------------------------------ edited values
 
+/** Owner edits may be as long as the connector will write (`TEXT_LIMIT`), never longer. */
 const PLAIN_LIMIT: Partial<Record<ChangeType, number>> = {
-  seo_title: 70,
-  meta_description: 170,
-  image_alt: 125,
-  excerpt: 300,
-  site_tagline: 70,
-  seo_template: 300,
+  seo_title: TEXT_LIMIT.seo_title,
+  meta_description: TEXT_LIMIT.meta_description,
+  image_alt: TEXT_LIMIT.image_alt,
+  excerpt: TEXT_LIMIT.excerpt,
+  site_tagline: TEXT_LIMIT.site_tagline,
+  seo_template: TEXT_LIMIT.seo_template,
 };
-const MAX_URL = 2_000;
+/** Length caps of the other sanitizers (Task 4), checked first so "too long" is reported as such. */
+const MAX_CHARS: Partial<Record<ChangeType, number>> = {
+  canonical: TEXT_LIMIT.canonical,
+  redirect: TEXT_LIMIT.canonical,
+  slug_change: 75,
+  schema_jsonld: 20_000,
+  robots_txt: 5_000,
+  llms_txt: 20_000,
+  content_edit: 50_000,
+  faq_section: 50_000,
+  summary_block: 50_000,
+  post_terms: 5_000,
+};
+const MAX_URL = TEXT_LIMIT.canonical;
 const MAX_TERMS = 20;
 const MAX_TERM = 100;
 
@@ -154,8 +169,27 @@ function cleanTerms(v: string): string | null {
  * `broken_link_fix` values are fixed forms HUI checks the page against).
  */
 export function sanitizeEditedValue(type: ChangeType, value: string): string | null {
+  const res = checkEditedValue(type, value);
+  return res.ok ? res.value : null;
+}
+
+export type EditCheck = { ok: true; value: string } | { ok: false; reason: "too_long" | "invalid" };
+
+/** `sanitizeEditedValue` with the reason it was refused: over the type's length limit, or unsafe/empty. */
+export function checkEditedValue(type: ChangeType, value: string): EditCheck {
   const limit = PLAIN_LIMIT[type];
-  if (limit !== undefined) return sanitizePlainText(value, limit);
+  if (limit !== undefined) {
+    const clean = sanitizePlainText(value, Number.MAX_SAFE_INTEGER);
+    if (clean === null) return { ok: false, reason: "invalid" };
+    return clean.length > limit ? { ok: false, reason: "too_long" } : { ok: true, value: clean };
+  }
+  const max = MAX_CHARS[type];
+  if (max !== undefined && value.trim().length > max) return { ok: false, reason: "too_long" };
+  const clean = sanitizeOther(type, value);
+  return clean === null ? { ok: false, reason: "invalid" } : { ok: true, value: clean };
+}
+
+function sanitizeOther(type: ChangeType, value: string): string | null {
   switch (type) {
     case "content_edit":
     case "faq_section":
@@ -189,13 +223,20 @@ export function sanitizeEditedValue(type: ChangeType, value: string): string | n
 
 const byId = (itemId: string) => eq(changeItems.id, itemId);
 
+/**
+ * pending → approved. An edited value must pass the type's sanitizer and differ from the live
+ * value HUI read (`currentValue`); otherwise nothing changes and false is returned.
+ */
 export async function approveItem(db: Db, itemId: string, userId: string, editedValue?: string): Promise<boolean> {
-  const [row] = await db.select({ type: changeItems.type }).from(changeItems).where(byId(itemId));
+  const [row] = await db
+    .select({ type: changeItems.type, currentValue: changeItems.currentValue })
+    .from(changeItems)
+    .where(byId(itemId));
   if (!row) return false;
   let proposedValue: string | undefined;
   if (editedValue !== undefined) {
     const clean = sanitizeEditedValue(row.type, editedValue);
-    if (clean === null) return false;
+    if (clean === null || editMatchesCurrent(row.type, clean, row.currentValue)) return false;
     proposedValue = clean;
   }
   const now = new Date();
@@ -205,6 +246,11 @@ export async function approveItem(db: Db, itemId: string, userId: string, edited
     .where(and(byId(itemId), eq(changeItems.status, "pending")))
     .returning({ id: changeItems.id });
   return updated.length === 1;
+}
+
+/** True when an (already sanitized) edit would leave the live value as it is. */
+export function editMatchesCurrent(type: ChangeType, edited: string, currentValue: string | null): boolean {
+  return normalizeValue(type, edited) === normalizeValue(type, currentValue);
 }
 
 /**
@@ -279,12 +325,14 @@ export async function markDone(db: Db, itemId: string, userId: string): Promise<
 }
 
 /**
- * A stale or failed item goes back to the queue with a fresh live value. Returns false when the
- * transition is illegal, when a newer pending proposal already covers the target, or when the
- * live value can't be read (the reason is stored on the item; a rejected login is re-thrown
- * for the caller to mark the connection).
+ * A stale or failed item goes back to the queue with a fresh live value (`"pending"`). When the
+ * live value already is the proposal (for example a write that landed before the apply gave
+ * up), it becomes `"applied"` instead, keeping the value from before so Undo still works.
+ * Returns false when the transition is illegal, when a newer pending proposal already covers
+ * the target, or when the live value can't be read (the reason is stored on the item; a
+ * rejected login is re-thrown for the caller to mark the connection).
  */
-export async function refreshItem(db: Db, itemId: string, connector: Connector): Promise<boolean> {
+export async function refreshItem(db: Db, itemId: string, connector: Connector): Promise<false | "pending" | "applied"> {
   const [row] = await db.select().from(changeItems).where(byId(itemId));
   if (!row || (row.status !== "stale" && row.status !== "failed")) return false;
   const [newer] = await db
@@ -307,6 +355,22 @@ export async function refreshItem(db: Db, itemId: string, connector: Connector):
     await db.update(changeItems).set({ error: read.reason, updatedAt: now }).where(from);
     return false;
   }
+  if (normalizeValue(row.type, read.value) === normalizeValue(row.type, row.proposedValue)) {
+    // Only ever written when the live value matched currentValue, so either one is "before".
+    const live = await db
+      .update(changeItems)
+      .set({
+        status: "applied",
+        appliedAt: now,
+        appliedValue: read.value,
+        preChangeValue: row.preChangeValue ?? row.currentValue,
+        error: null,
+        updatedAt: now,
+      })
+      .where(from)
+      .returning({ id: changeItems.id });
+    return live.length === 1 ? "applied" : false;
+  }
   const updated = await db
     .update(changeItems)
     .set({
@@ -322,7 +386,7 @@ export async function refreshItem(db: Db, itemId: string, connector: Connector):
     })
     .where(from)
     .returning({ id: changeItems.id });
-  return updated.length === 1;
+  return updated.length === 1 ? "pending" : false;
 }
 
 /**

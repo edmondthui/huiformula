@@ -7,7 +7,7 @@ import { encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { changeItems, connections, sites } from "@/lib/db/schema";
 import { abandonChangeItem, applyItem, UNDO_CHANGED_MESSAGE, undoItem } from "@/lib/queue/apply";
-import { approveItem, requestUndo, upsertProposal, type ProposalDraft } from "@/lib/queue/items";
+import { approveItem, rejectItem, requestUndo, upsertProposal, type ProposalDraft } from "@/lib/queue/items";
 import type { ChangeTarget } from "@/lib/queue/types";
 import { createTestDb } from "../../helpers/db";
 import { fakeWordPress, type FakeWordPress } from "../../helpers/fake-wp";
@@ -127,13 +127,26 @@ describe("applyItem", () => {
     expect(wp.writes()).toHaveLength(0);
   });
 
-  it("Review Focus 5: a WordPress 502 is re-thrown for a retry and leaves the item claimable", async () => {
+  it("Review Focus 5: a WordPress 502 on the write is re-thrown; the claim is kept and the retry reclaims", async () => {
     const id = await approved();
     wp.setIntercept((call) => (call.method === "POST" ? new Response("Bad Gateway", { status: 502 }) : undefined));
     const err = await rejects(applyItem(db, id, c, now));
     expect(err.transient).toBe(true);
+    // The write may have landed: still claimed, so it can't be rejected during the backoff.
+    expect(await item(id)).toMatchObject({ status: "approved", appliedAt: now(), preChangeValue: "Old title" });
+    expect(await rejectItem(db, id)).toBe(false);
+    // The retry (attempt 2) goes through.
+    wp.setIntercept(null);
+    expect(await applyItem(db, id, c, now)).toBe("skipped");
+    expect(await applyItem(db, id, c, now, { reclaim: true })).toBe("applied");
+  });
+
+  it("a 502 before anything was written releases the claim (the owner may still reject)", async () => {
+    const id = await approved();
+    wp.setIntercept(() => new Response("Bad Gateway", { status: 502 }));
+    expect((await rejects(applyItem(db, id, c, now))).transient).toBe(true);
     expect(await item(id)).toMatchObject({ status: "approved", appliedAt: null });
-    // The retry goes through.
+    expect(wp.writes()).toHaveLength(0);
     wp.setIntercept(null);
     expect(await applyItem(db, id, c, now)).toBe("applied");
   });
@@ -239,7 +252,9 @@ describe("applyItem with scripted outcomes", () => {
       reads: [ok("Old title"), new ConnectorError("timeout", { transient: true }), ok("Best burr grinders for 2026")],
     });
     await rejects(applyItem(db, id, conn, now));
-    expect(await applyItem(db, id, conn, now)).toBe("applied");
+    expect(await rejectItem(db, id)).toBe(false);
+    expect((await item(id)).preChangeValue).toBe("Old title");
+    expect(await applyItem(db, id, conn, now, { reclaim: true })).toBe("applied");
     expect(conn.writes).toHaveLength(1);
     expect(await item(id)).toMatchObject({ status: "applied", preChangeValue: "Old title", appliedValue: "Best burr grinders for 2026" });
   });

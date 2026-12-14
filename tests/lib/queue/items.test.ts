@@ -8,6 +8,7 @@ import {
   bulkApprove,
   markDone,
   refreshItem,
+  checkEditedValue,
   rejectItem,
   requestUndo,
   sanitizeEditedValue,
@@ -141,6 +142,8 @@ describe("approveItem / rejectItem", () => {
     const id = await insert(upsertProposal(db, draft()));
     expect(await approveItem(db, id, "acct", "x".repeat(400))).toBe(false);
     expect(await approveItem(db, id, "acct", "   ")).toBe(false);
+    // An edit that is what's already live changes nothing.
+    expect(await approveItem(db, id, "acct", " Old  title")).toBe(false);
     expect((await item(id)).status).toBe("pending");
   });
 
@@ -158,7 +161,9 @@ describe("approveItem / rejectItem", () => {
 describe("sanitizeEditedValue", () => {
   it.each<[ChangeType, string, string | null]>([
     ["seo_title", "  Hello <i>world</i> ", "Hello world"],
-    ["meta_description", "x".repeat(171), null],
+    ["meta_description", "x".repeat(1000), "x".repeat(1000)],
+    ["meta_description", "x".repeat(1001), null],
+    ["seo_title", "x".repeat(300), "x".repeat(300)],
     ["content_edit", '<p onclick="x">Hi<script>a</script></p><img src=x>', "<p>Hi</p>"],
     ["content_edit", "<script>a</script>", null],
     ["slug_change", "Best Burr Grinders!", "best-burr-grinders"],
@@ -174,6 +179,18 @@ describe("sanitizeEditedValue", () => {
     ["robots_txt", "User-agent: *\n<html>\nDisallow: /a", "User-agent: *\nDisallow: /a"],
   ])("%s %j → %j", (type, input, out) => {
     expect(sanitizeEditedValue(type, input)).toBe(out);
+  });
+});
+
+describe("checkEditedValue", () => {
+  it("says whether an edit is too long or unsafe, using the connector's limits", () => {
+    expect(checkEditedValue("seo_title", "x".repeat(301))).toEqual({ ok: false, reason: "too_long" });
+    expect(checkEditedValue("seo_title", `<b>${"x".repeat(300)}</b>`)).toEqual({ ok: true, value: "x".repeat(300) });
+    expect(checkEditedValue("image_alt", "a".repeat(301))).toEqual({ ok: false, reason: "too_long" });
+    expect(checkEditedValue("excerpt", "a".repeat(1000))).toMatchObject({ ok: true });
+    expect(checkEditedValue("seo_title", "<script>x</script>")).toEqual({ ok: false, reason: "invalid" });
+    expect(checkEditedValue("robots_txt", `User-agent: *\n${"#".repeat(5001)}`)).toEqual({ ok: false, reason: "too_long" });
+    expect(checkEditedValue("slug_change", "!!")).toEqual({ ok: false, reason: "invalid" });
   });
 });
 
@@ -235,7 +252,7 @@ describe("refreshItem", () => {
   it("re-reads the live value of a stale item and puts it back in the queue", async () => {
     const id = await insert(upsertProposal(db, draft()));
     await db.update(changeItems).set({ status: "stale" }).where(eq(changeItems.id, id));
-    expect(await refreshItem(db, id, readingConnector("Owner's title"))).toBe(true);
+    expect(await refreshItem(db, id, readingConnector("Owner's title"))).toBe("pending");
     expect(await item(id)).toMatchObject({ status: "pending", currentValue: "Owner's title", error: null });
   });
 
@@ -243,8 +260,22 @@ describe("refreshItem", () => {
     const id = await insert(upsertProposal(db, draft()));
     await approveItem(db, id, "acct");
     await db.update(changeItems).set({ status: "failed", error: "boom" }).where(eq(changeItems.id, id));
-    expect(await refreshItem(db, id, readingConnector("Old title"))).toBe(true);
+    expect(await refreshItem(db, id, readingConnector("Old title"))).toBe("pending");
     expect(await item(id)).toMatchObject({ status: "pending", error: null, approvedBy: null, approvedAt: null });
+  });
+
+  it("a failed item whose write did land becomes applied, keeping the value from before (Undo works)", async () => {
+    const id = await insert(upsertProposal(db, draft()));
+    await approveItem(db, id, "acct");
+    await db
+      .update(changeItems)
+      .set({ status: "failed", error: "gave up", preChangeValue: "Old title" })
+      .where(eq(changeItems.id, id));
+    expect(await refreshItem(db, id, readingConnector("New title"))).toBe("applied");
+    const row = await item(id);
+    expect(row).toMatchObject({ status: "applied", preChangeValue: "Old title", appliedValue: "New title", error: null });
+    expect(row.appliedAt).toBeInstanceOf(Date);
+    expect(await requestUndo(db, id)).toBe(true);
   });
 
   it("keeps the item as it was when the live value can't be read", async () => {

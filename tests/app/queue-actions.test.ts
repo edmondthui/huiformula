@@ -101,7 +101,9 @@ describe("approve", () => {
     await expect(approve(siteId, id, "<b>Edited</b> title")).rejects.toThrow(queue("applying"));
     expect((await row(id)).proposedValue).toBe("Edited title");
     const id2 = await make({ target: { url: "https://example.com/b/", objectType: "post", objectId: 2 } });
-    await expect(approve(siteId, id2, "x".repeat(500))).rejects.toThrow(queue("invalid"));
+    await expect(approve(siteId, id2, "x".repeat(301))).rejects.toThrow(queue("too_long"));
+    await expect(approve(siteId, id2, "<script>x</script>")).rejects.toThrow(queue("invalid"));
+    await expect(approve(siteId, id2, " Old ")).rejects.toThrow(queue("unchanged"));
     await expect(approve(siteId, id2, 42 as unknown as string)).rejects.toThrow(queue("invalid"));
     expect((await row(id2)).status).toBe("pending");
   });
@@ -109,7 +111,7 @@ describe("approve", () => {
   it("a second approval changes nothing and enqueues nothing", async () => {
     const id = await make();
     await expect(approve(siteId, id)).rejects.toThrow(queue("applying"));
-    await expect(approve(siteId, id)).rejects.toThrow(queue("unchanged"));
+    await expect(approve(siteId, id)).rejects.toThrow(queue("not_allowed"));
     expect(trigger).toHaveBeenCalledTimes(1);
   });
 
@@ -146,7 +148,7 @@ describe("reject / bulkApproveType / markItemDone / refresh / undo", () => {
     const id = await make();
     await expect(reject(siteId, id)).rejects.toThrow(queue("rejected"));
     expect((await row(id)).status).toBe("rejected");
-    await expect(approve(siteId, id)).rejects.toThrow(queue("unchanged"));
+    await expect(approve(siteId, id)).rejects.toThrow(queue("not_allowed"));
   });
 
   it("bulk approve enqueues every WordPress item it approved", async () => {
@@ -191,7 +193,7 @@ describe("reject / bulkApproveType / markItemDone / refresh / undo", () => {
     );
     trigger.mockClear();
     await expect(undo(siteId, await make({ target: { url: "https://example.com/c/", objectType: "post", objectId: 3 } }))).rejects.toThrow(
-      queue("unchanged"),
+      queue("not_allowed"),
     );
     expect(trigger).not.toHaveBeenCalled();
   });

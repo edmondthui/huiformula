@@ -83,7 +83,16 @@ const META_FIELD: Record<MetaType, string> = {
   schema_jsonld: "jsonld",
 };
 /** The plugin's own limits (class-hui-meta.php). */
-const TEXT_LIMIT = { seo_title: 300, meta_description: 1000, canonical: 2000, excerpt: 1000 };
+/** The longest value HUI writes per plain-text type (also the owner's edit limits in the queue). */
+export const TEXT_LIMIT = {
+  seo_title: 300,
+  meta_description: 1000,
+  canonical: 2000,
+  excerpt: 1000,
+  image_alt: 300,
+  site_tagline: 200,
+  seo_template: 300,
+} as const;
 const MAX_TERMS = 20;
 const MAX_TERM_LENGTH = 100;
 
@@ -513,7 +522,7 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
 
   function sanitizeAlt(value: string | null): string {
     if (empty(value)) return "";
-    const clean = sanitizePlainText(value, 300);
+    const clean = sanitizePlainText(value, TEXT_LIMIT.image_alt);
     if (clean === null || normalizeValue("image_alt", clean) !== normalizeValue("image_alt", value)) refuse(UNSAFE);
     return clean;
   }
@@ -1049,7 +1058,7 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
   async function writeTagline(value: string | null): Promise<void> {
     let description = "";
     if (!empty(value)) {
-      const clean = sanitizePlainText(value, 200);
+      const clean = sanitizePlainText(value, TEXT_LIMIT.site_tagline);
       if (clean === null || normalizeValue("site_tagline", clean) !== normalizeValue("site_tagline", value)) refuse(UNSAFE);
       description = clean;
     }
@@ -1103,7 +1112,7 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     const key: TemplateKey = t.templateKey === "page" ? "page" : "post";
     let template: string | null = null;
     if (!empty(value)) {
-      const clean = sanitizePlainText(value, 300);
+      const clean = sanitizePlainText(value, TEXT_LIMIT.seo_template);
       if (clean === null || clean !== value.trim()) refuse(UNSAFE);
       template = clean;
     }
