@@ -7,8 +7,8 @@ import { sanitizeError } from "@/lib/ai/providers";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, sites } from "@/lib/db/schema";
-import type { ChangeType } from "@/lib/queue/types";
+import { connections, siteSettings, sites } from "@/lib/db/schema";
+import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 import { ConnectorError } from "./types";
 import { capabilitiesFor, versionAtLeast, type ConnectionStatus, type SeoPlugin } from "./wordpress";
 import { AUTH_MESSAGE, wpClient, WpError, type WpClient } from "./wp-client";
@@ -94,6 +94,61 @@ function normalizeWpUrl(input: string, site: { url: string; domain: string }): s
   if (!allowed.has(bare(host))) return null;
   const path = url.pathname.replace(/^\/(wp-admin(\/.*)?|wp-login\.php)$/i, "/").replace(/\/+$/, "");
   return path === "" ? `https://${host}` : "subfolder";
+}
+
+/**
+ * The normalized WordPress address (`https://host`) for this site, or the message to show.
+ * Same rules as connecting: the site's own host, no subfolder install.
+ */
+export async function resolveWpUrl(
+  db: Db,
+  siteId: string,
+  input: string,
+): Promise<{ ok: true; wpUrl: string } | { ok: false; error: string }> {
+  const [site] = await db.select().from(sites).where(eq(sites.id, siteId));
+  if (!site) return { ok: false, error: "Site not found." };
+  const wpUrl = normalizeWpUrl(input, site);
+  if (!wpUrl) return { ok: false, error: wrongHostMessage(site.domain) };
+  if (wpUrl === "subfolder") return { ok: false, error: SUBFOLDER_MESSAGE };
+  return { ok: true, wpUrl };
+}
+
+/**
+ * After a (re)connect: a new login may apply fewer types than the last one, so stored
+ * automatic types are cut to what the connection can apply (never an always-ask type).
+ */
+export async function keepAllowedAutoTypes(db: Db, siteId: string): Promise<void> {
+  const [settings] = await db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId));
+  if (!settings || settings.autoTypes.length === 0) return;
+  const [row] = await db
+    .select({ status: connections.status, capabilities: connections.capabilities })
+    .from(connections)
+    .where(eq(connections.siteId, siteId));
+  const allowed = row?.status === "active" ? row.capabilities : [];
+  const autoTypes = CHANGE_TYPES.filter((t) => settings.autoTypes.includes(t) && allowed.includes(t) && !NEVER_AUTO.includes(t));
+  await db.update(siteSettings).set({ autoTypes, updatedAt: new Date() }).where(eq(siteSettings.siteId, siteId));
+}
+
+/**
+ * Best effort: deletes the Application Password HUI was just given but can't use (a one-click
+ * connect that failed its checks), so no unused "HUI" password is left in WordPress.
+ * True when WordPress confirmed the delete.
+ */
+export async function revokeAppPassword(
+  wpUrl: string,
+  wpUser: string,
+  appPassword: string,
+  fetch: FetchLike = safeFetch,
+): Promise<boolean> {
+  try {
+    const client = wpClient({ wpUrl, wpUser, password: appPassword.trim() }, fetch);
+    const me = await client.get<{ uuid?: unknown }>("/wp/v2/users/me/application-passwords/introspect");
+    if (typeof me?.uuid !== "string" || !/^[0-9a-f-]{36}$/i.test(me.uuid)) return false;
+    const res = await client.del<{ deleted?: unknown }>(`/wp/v2/users/me/application-passwords/${me.uuid}`);
+    return res?.deleted === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Reads `/hui/v1/status`. A missing route (or a reply that isn't the plugin's) means "not installed". */

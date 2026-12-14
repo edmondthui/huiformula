@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { AiKeySummary } from "@/components/site/ai-key-summary";
 import { AutoSwitches } from "@/components/site/auto-switches";
@@ -7,6 +8,7 @@ import { GscCard, parseGscFlash } from "@/components/site/gsc-card";
 import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import { getConnectionSummary } from "@/lib/connectors/connections";
+import { EXPIRED_MESSAGE, WP_ERROR_COOKIE } from "@/lib/connectors/wp-authorize";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView } from "@/lib/daily/view";
 import { isBetaUser } from "@/lib/beta";
@@ -20,10 +22,16 @@ type Query = { [key: string]: string | string[] | undefined };
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
 /** One message per `?wp=` / `?auto=` result from the settings actions. */
-export function settingsFlash(query: Query): { text: string; error?: boolean } | null {
+export function settingsFlash(query: Query, wpError?: string): { text: string; error?: boolean } | null {
   switch (first(query.wp)) {
     case "connected":
       return { text: "WordPress is connected." };
+    case "rejected":
+      return { text: "You didn't approve HUI in WordPress, so nothing was connected.", error: true };
+    case "failed":
+      return { text: wpError || "HUI couldn't connect to WordPress. Try again.", error: true };
+    case "expired":
+      return { text: wpError || EXPIRED_MESSAGE, error: true };
     case "disconnected":
       return { text: "WordPress is disconnected. HUI deleted its application password and turned automatic fixes off." };
   }
@@ -34,6 +42,11 @@ export function settingsFlash(query: Query): { text: string; error?: boolean } |
       return { text: "Those settings were not valid, so nothing was saved.", error: true };
   }
   return null;
+}
+
+/** The connect error the WordPress callback left for this page (short-lived cookie). */
+async function readWpError(): Promise<string | undefined> {
+  return (await cookies()).get(WP_ERROR_COOKIE)?.value?.slice(0, 300) || undefined;
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -77,7 +90,7 @@ export async function SettingsContent({
       ])
     : [null, null, []];
   const capabilities = connection?.status === "active" ? connection.capabilities : [];
-  const flash = beta ? settingsFlash(query) : null;
+  const flash = beta ? settingsFlash(query, ["failed", "expired"].includes(first(query.wp) ?? "") ? await readWpError() : undefined) : null;
 
   return (
     <div className="space-y-6">

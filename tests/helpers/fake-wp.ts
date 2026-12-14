@@ -38,6 +38,8 @@ export interface FakeWpOptions {
   /** null = plugin not installed. */
   plugin?: { version: string; seo: string } | null;
   caps?: Record<string, boolean>;
+  /** false = Application Passwords turned off (the REST index has no authorization endpoint). */
+  appPasswords?: boolean;
 }
 
 /** What WordPress + an SEO plugin serve at /robots.txt when HUI has stored nothing. */
@@ -62,11 +64,16 @@ const normPath = (p: string) => {
   return d === "" ? "/" : d;
 };
 
+/** The uuid WordPress reports for the Application Password HUI logs in with. */
+export const APP_PASSWORD_UUID = "6a1c2b3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
 export function fakeWordPress(opts: FakeWpOptions = {}) {
   const origin = opts.origin ?? "https://shop.example";
   const user = opts.user ?? "hui";
   const password = opts.password ?? "abcd EFGH 1234 ijkl MNOP 5678";
   const state = {
+    /** True once HUI deleted its own Application Password. */
+    appPasswordRevoked: false,
     plugin: opts.plugin === undefined ? { version: "1.1.0", seo: "yoast" } : opts.plugin,
     caps: {
       edit_posts: true,
@@ -166,8 +173,19 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
     const q = url.searchParams;
     const path = call.path;
     if (call.method === "GET" && (path === "/robots.txt" || path === "/llms.txt")) return publicFile(path);
+    if (call.method === "GET" && path === "/wp-json/") {
+      // The public REST index (no login needed), as WordPress core serves it.
+      return json(200, {
+        name: "Shop",
+        namespaces: ["wp/v2", "hui/v1"],
+        authentication:
+          opts.appPasswords === false
+            ? []
+            : { "application-passwords": { endpoints: { authorization: `${origin}/wp-admin/authorize-application.php` } } },
+      });
+    }
     const expected = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
-    if (call.authorization !== expected) {
+    if (call.authorization !== expected || state.appPasswordRevoked) {
       return wpError(401, "rest_not_logged_in", "You are not currently logged in.");
     }
     if (!path.startsWith("/wp-json/")) return new Response("<html>not rest</html>", { status: 404 });
@@ -175,6 +193,13 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
     const body = call.body ?? {};
 
     if (r === "/wp/v2/users/me") return json(200, { id: 7, name: user, capabilities: state.caps });
+    if (r === "/wp/v2/users/me/application-passwords/introspect" && call.method === "GET") {
+      return json(200, { uuid: APP_PASSWORD_UUID, app_id: "", name: "HUI" });
+    }
+    if (r === `/wp/v2/users/me/application-passwords/${APP_PASSWORD_UUID}` && call.method === "DELETE") {
+      state.appPasswordRevoked = true;
+      return json(200, { deleted: true, previous: { uuid: APP_PASSWORD_UUID, name: "HUI" } });
+    }
 
     if (r === "/wp/v2/settings") {
       if (!state.caps.manage_options) return wpError(403, "rest_forbidden", "Sorry, you are not allowed to do that.");

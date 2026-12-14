@@ -11,9 +11,19 @@ const state = vi.hoisted(() => ({
   db: null as unknown,
   user: null as { id: string; email: string } | null,
   fetch: null as unknown,
+  cookies: new Map<string, { value: string; opts: Record<string, unknown> }>(),
 }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers({ host: "huiformula.com" }),
+  cookies: async () => ({
+    set: (name: string, value: string, opts: Record<string, unknown>) => state.cookies.set(name, { value, opts }),
+  }),
+}));
+vi.mock("@/lib/connectors/wp-authorize", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@/lib/connectors/wp-authorize")>();
+  return { ...orig, findAuthorizeEndpoint: (wpUrl: string) => orig.findAuthorizeEndpoint(wpUrl, state.fetch as FetchLike) };
+});
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
@@ -29,7 +39,8 @@ vi.mock("@/lib/connectors/connections", async (importOriginal) => {
   };
 });
 
-import { connectWp, disconnectWp, saveAutoTypes } from "@/app/sites/[siteId]/settings/actions";
+import { connectWp, disconnectWp, saveAutoTypes, startWpConnect } from "@/app/sites/[siteId]/settings/actions";
+import { openWpAuthState, WP_APP_ID, WP_AUTH_COOKIE } from "@/lib/connectors/wp-authorize";
 
 let db: Db;
 let siteId: string;
@@ -58,6 +69,7 @@ beforeEach(async () => {
   wp = fakeWordPress();
   wp.addPost({ id: 1, slug: "hello", content: "<p>Hi</p>" });
   state.fetch = wp.fetch;
+  state.cookies.clear();
   const [s, o] = await db
     .insert(sites)
     .values([
@@ -194,5 +206,65 @@ describe("saveAutoTypes", () => {
     await expect(saveAutoTypes(siteId, "seo_title" as unknown as string[])).rejects.toThrow(settings("auto=invalid"));
     await expect(saveAutoTypes(siteId, [42] as unknown as string[])).rejects.toThrow(settings("auto=invalid"));
     await expect(saveAutoTypes(siteId, Array(100).fill("seo_title"))).rejects.toThrow(settings("auto=invalid"));
+  });
+});
+
+describe("startWpConnect", () => {
+  const start = (wpUrl: string) => {
+    const fd = new FormData();
+    fd.set("wpUrl", wpUrl);
+    return startWpConnect(siteId, {}, fd);
+  };
+  const redirected = async (p: Promise<unknown>) => {
+    const err = await p.then(() => null, (e: Error) => e);
+    expect(err?.message).toMatch(/^REDIRECT:/);
+    return new URL(err!.message.slice("REDIRECT:".length));
+  };
+
+  it("sends the owner to WordPress's Approve screen with a sealed state cookie", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://huiformula.com");
+    const to = await redirected(start("shop.example/wp-admin"));
+    expect(to.origin + to.pathname).toBe(`${wp.origin}/wp-admin/authorize-application.php`);
+    expect(to.searchParams.get("app_name")).toBe("HUI");
+    expect(to.searchParams.get("app_id")).toBe(WP_APP_ID);
+    const cb = new URL(to.searchParams.get("success_url")!);
+    expect(cb.origin + cb.pathname).toBe("https://huiformula.com/api/wp/callback");
+    expect(to.searchParams.get("reject_url")).toBe(cb.toString());
+
+    const c = state.cookies.get(WP_AUTH_COOKIE)!;
+    expect(c.opts).toMatchObject({ httpOnly: true, sameSite: "lax", path: "/api/wp" });
+    const sealed = openWpAuthState(c.value)!;
+    expect(sealed).toMatchObject({ siteId, accountId: "acct", wpUrl: wp.origin });
+    expect(cb.searchParams.get("state")).toBe(sealed.nonce);
+    expect(await conn()).toBeUndefined();
+  });
+
+  it("refuses another host and a subfolder install before any request", async () => {
+    expect(await start("https://evil.example")).toMatchObject({ error: expect.stringContaining("isn't this site"), wpUrl: "https://evil.example" });
+    expect(await start("https://shop.example/blog")).toMatchObject({ error: expect.stringContaining("subfolder") });
+    expect(await start("   ")).toEqual({ error: "Enter your WordPress address." });
+    expect(wp.calls).toHaveLength(0);
+    expect(state.cookies.size).toBe(0);
+  });
+
+  it("explains when the site has Application Passwords turned off", async () => {
+    wp = fakeWordPress({ appPasswords: false });
+    state.fetch = wp.fetch;
+    const res = await start(wp.origin);
+    expect(res.error).toContain("Application Passwords turned off");
+    expect(state.cookies.size).toBe(0);
+  });
+
+  it("in production without HUI's own address, refuses rather than trusting the Host header", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "");
+    vi.stubEnv("NODE_ENV", "production");
+    expect((await start(wp.origin)).error).toContain("Application Password below");
+    expect(state.cookies.size).toBe(0);
+  });
+
+  it("checks owner and beta like every other action", async () => {
+    await expect(startWpConnect(otherSiteId, {}, new FormData())).rejects.toThrow("NOT_FOUND");
+    state.user = { id: "acct", email: "nope@example.com" };
+    await expect(start(wp.origin)).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
   });
 });

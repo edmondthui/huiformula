@@ -13,7 +13,10 @@ const state = vi.hoisted(() => ({
   site: null as OwnedSite | null,
 }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+  cookies: async () => ({ get: () => undefined }),
+}));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
   notFound: () => { throw new Error("NOT_FOUND"); },
@@ -28,7 +31,7 @@ vi.mock("@/lib/daily/view", () => ({
 }));
 vi.mock("@/lib/gsc/properties", () => ({ listVerifiedProperties: async () => [] }));
 vi.mock("@/app/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
-vi.mock("@/app/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn() }));
+vi.mock("@/app/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn() }));
 
 import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { SettingsContent } from "@/components/site/settings-content";

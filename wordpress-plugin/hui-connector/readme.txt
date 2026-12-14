@@ -77,7 +77,13 @@ All endpoints live under `/wp-json/hui/v1` and require a logged-in WordPress use
 
 1. Upload the `hui-connector` folder to `/wp-content/plugins/`, or upload the zip under Plugins > Add New > Upload Plugin.
 2. Activate HUI Connector.
-3. Create an Application Password for a user who can edit your posts and pages, and enter it in HUI when connecting your site. Use an Administrator if HUI should also manage robots.txt, llms.txt and title templates.
+3. In HUI, open your site's Settings and press Connect WordPress. WordPress asks you to approve HUI; click Approve and you are sent back to HUI, connected. Sign in to WordPress as an Administrator if HUI should also manage robots.txt, llms.txt and title templates.
+
+To connect by hand instead, create an Application Password under Users > Profile > Application Passwords and enter it in HUI. You can revoke HUI's access at any time on that same screen.
+
+== External services ==
+
+This plugin is the WordPress side of HUI, an SEO service at https://huiformula.com. The plugin itself makes no outbound requests and sends no data anywhere. HUI's servers call the endpoints above, with an Application Password you approved, to read and change the fields listed. What HUI stores and why is described in its terms (https://huiformula.com/terms) and privacy policy (https://huiformula.com/privacy).
 
 == Frequently Asked Questions ==
 

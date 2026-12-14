@@ -1,12 +1,21 @@
 "use server";
 
 import { eq } from "drizzle-orm";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { sanitizeError } from "@/lib/ai/providers";
 import { getSessionUser } from "@/lib/auth/auth";
 import { isBetaUser } from "@/lib/beta";
-import { connectWordPress, disconnectWordPress } from "@/lib/connectors/connections";
+import { connectWordPress, disconnectWordPress, keepAllowedAutoTypes, resolveWpUrl } from "@/lib/connectors/connections";
+import {
+  buildAuthorizeUrl,
+  findAuthorizeEndpoint,
+  sealWpAuthState,
+  WP_AUTH_COOKIE,
+  WP_AUTH_COOKIE_PATH,
+  WP_AUTH_TTL_SECONDS,
+  wpCallbackUrl,
+} from "@/lib/connectors/wp-authorize";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
 import { db } from "@/lib/db/client";
 import { connections, siteSettings } from "@/lib/db/schema";
@@ -29,12 +38,13 @@ const MAX_AUTO_ENTRIES = CHANGE_TYPES.length * 2;
 const settingsPath = (siteId: string) => `/sites/${siteId}/settings`;
 
 /** Session, owner and beta re-check for every action. Non-owner: 404. Non-beta owner: back to the tab. */
-async function requireBetaOwner(siteId: string): Promise<void> {
+async function requireBetaOwner(siteId: string): Promise<{ id: string }> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(settingsPath(siteId))}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
   if (!isBetaUser(user.email)) redirect(settingsPath(siteId));
+  return user;
 }
 
 /** The types an active connection can apply; none for a manual, broken or disconnected site. */
@@ -78,12 +88,43 @@ export async function connectWp(siteId: string, _prev: ConnectWpState, formData:
   const result = await connectWordPress(db, siteId, { wpUrl, wpUser, appPassword });
   if (!result.ok) return { error: sanitizeError(result.error, [appPassword, appPassword.trim()]), wpUrl, wpUser };
 
-  // A new login may apply fewer types than the last one: keep only what it can still apply.
-  const [settings] = await db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId));
-  if (settings && settings.autoTypes.length > 0) {
-    await writeAutoTypes(siteId, allowedAuto(settings.autoTypes, await activeCapabilities(siteId)));
-  }
+  await keepAllowedAutoTypes(db, siteId);
   redirect(`${settingsPath(siteId)}?wp=connected`);
+}
+
+/** What the one-click connect form shows after a refusal. */
+export interface StartWpState {
+  error?: string;
+  wpUrl?: string;
+}
+
+/**
+ * useActionState action (bind `siteId`): one-click connect. Checks the address, finds the
+ * site's WordPress "Approve HUI" screen, stores a sealed state cookie and sends the owner
+ * there. WordPress then calls `/api/wp/callback` with a new Application Password.
+ */
+export async function startWpConnect(siteId: string, _prev: StartWpState, formData: FormData): Promise<StartWpState> {
+  const user = await requireBetaOwner(siteId);
+  const input = formData.get("wpUrl");
+  if (typeof input !== "string" || input.trim() === "") return { error: "Enter your WordPress address." };
+  if (input.length > MAX_URL) return { error: "That WordPress address is too long." };
+  const resolved = await resolveWpUrl(db, siteId, input);
+  if (!resolved.ok) return { error: resolved.error, wpUrl: input };
+  const endpoint = await findAuthorizeEndpoint(resolved.wpUrl);
+  if (!endpoint.ok) return { error: endpoint.error, wpUrl: input };
+
+  const { cookie, nonce } = sealWpAuthState({ siteId, accountId: user.id, wpUrl: resolved.wpUrl });
+  // WordPress only accepts an https callback; production must name HUI's own address.
+  const base = process.env.BETTER_AUTH_URL || (process.env.NODE_ENV === "production" ? "" : `https://${(await headers()).get("host")}`);
+  if (!base) return { error: "HUI can't start a WordPress connection right now. Connect with an Application Password below.", wpUrl: input };
+  (await cookies()).set(WP_AUTH_COOKIE, cookie, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: WP_AUTH_COOKIE_PATH,
+    maxAge: WP_AUTH_TTL_SECONDS,
+  });
+  redirect(buildAuthorizeUrl(endpoint.url, wpCallbackUrl(base, nonce)));
 }
 
 /** Destroys the stored password and turns every automatic fix off. */

@@ -1,0 +1,17 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/app/sites/[siteId]/actions", () => ({ selectGscProperty: vi.fn() }));
+vi.mock("@/lib/db/client", () => ({ db: {} }));
+
+import { settingsFlash } from "@/components/site/settings-content";
+import { EXPIRED_MESSAGE } from "@/lib/connectors/wp-authorize";
+
+describe("settingsFlash (one-click connect results)", () => {
+  it("names a declined approval and shows the callback's error, or a generic one", () => {
+    expect(settingsFlash({ wp: "rejected" })).toEqual({ text: "You didn't approve HUI in WordPress, so nothing was connected.", error: true });
+    expect(settingsFlash({ wp: "failed" }, "That WordPress user can't edit posts and pages.")).toEqual({ text: "That WordPress user can't edit posts and pages.", error: true });
+    expect(settingsFlash({ wp: "failed" })).toEqual({ text: "HUI couldn't connect to WordPress. Try again.", error: true });
+    expect(settingsFlash({ wp: "expired" })).toEqual({ text: EXPIRED_MESSAGE, error: true });
+    expect(settingsFlash({ wp: "connected" })).toEqual({ text: "WordPress is connected." });
+  });
+});

@@ -4,8 +4,10 @@ import type { ConnectionSummary } from "@/lib/connectors/connections";
 import type { ChangeType } from "@/lib/queue/types";
 
 const connectWp = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; wpUrl?: string; wpUser?: string }> => ({})));
+const startWpConnect = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; wpUrl?: string }> => ({})));
 vi.mock("@/app/sites/[siteId]/settings/actions", () => ({
   connectWp,
+  startWpConnect,
   disconnectWp: vi.fn(),
   saveAutoTypes: vi.fn(),
 }));
@@ -26,6 +28,8 @@ const connected = (over: Partial<ConnectionSummary> = {}): ConnectionSummary => 
   lastCheckedAt: new Date("2026-12-14T09:00:00Z"), lastError: null, note: null,
   ...over,
 });
+/** The one-click address field is first; the manual form's (inside "instead") second. */
+const addressFields = () => screen.getAllByLabelText("WordPress address") as HTMLInputElement[];
 const card = (summary: ConnectionSummary | null) =>
   render(<ConnectionCard siteId="s1" siteUrl="https://shop.example/" summary={summary} />);
 
@@ -33,7 +37,10 @@ describe("ConnectionCard", () => {
   it("manual: the copy-it-yourself line, the WordPress form and the plugin download", () => {
     card(null);
     expect(screen.getByText("HUI shows each fix for you to copy into your site.")).toBeTruthy();
-    expect((screen.getByLabelText("WordPress address") as HTMLInputElement).defaultValue).toBe("https://shop.example/");
+    expect(addressFields().map((f) => f.defaultValue)).toEqual(["https://shop.example/", "https://shop.example/"]);
+    expect(screen.getByText(/click Approve/)).toBeTruthy();
+    expect(screen.getByText("Connect with an Application Password instead")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect with password" })).toBeTruthy();
     expect((screen.getByLabelText("Username") as HTMLInputElement).defaultValue).toBe("");
     const pw = screen.getByLabelText("Application Password") as HTMLInputElement;
     expect(pw.type).toBe("password");
@@ -49,15 +56,25 @@ describe("ConnectionCard", () => {
   it("after a refusal the address and username come back as typed; the password field stays empty", async () => {
     connectWp.mockResolvedValueOnce({ error: "WordPress didn't accept that username and application password.", wpUrl: "https://www.shop.example", wpUser: "edmond" });
     card(null);
-    fireEvent.change(screen.getByLabelText("WordPress address"), { target: { value: "https://www.shop.example" } });
+    fireEvent.change(addressFields()[1], { target: { value: "https://www.shop.example" } });
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "edmond" } });
     fireEvent.change(screen.getByLabelText("Application Password"), { target: { value: PASSWORD } });
-    fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect with password" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/didn't accept/));
-    expect((screen.getByLabelText("WordPress address") as HTMLInputElement).defaultValue).toBe("https://www.shop.example");
+    expect(addressFields()[1].defaultValue).toBe("https://www.shop.example");
     expect((screen.getByLabelText("Username") as HTMLInputElement).defaultValue).toBe("edmond");
     expect((screen.getByLabelText("Application Password") as HTMLInputElement).defaultValue).toBe("");
     expect(document.body.innerHTML).not.toContain(PASSWORD);
+  });
+
+  it("one-click: a refusal shows its message and keeps the typed address", async () => {
+    startWpConnect.mockResolvedValueOnce({ error: "This WordPress site has Application Passwords turned off.", wpUrl: "shop.example" });
+    card(null);
+    fireEvent.change(addressFields()[0], { target: { value: "shop.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/turned off/));
+    expect(addressFields()[0].defaultValue).toBe("shop.example");
+    expect(connectWp).not.toHaveBeenCalled();
   });
 
   it("the plugin download line names every fix type that needs the plugin", () => {
