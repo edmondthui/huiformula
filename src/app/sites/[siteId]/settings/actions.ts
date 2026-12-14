@@ -6,7 +6,7 @@ import { notFound, redirect } from "next/navigation";
 import { sanitizeError } from "@/lib/ai/providers";
 import { getSessionUser } from "@/lib/auth/auth";
 import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
-import { connectWordPress, disconnectWordPress, keepAllowedAutoTypes, resolveWpUrl } from "@/lib/connectors/connections";
+import { connectWordPress, disconnectWordPress, keepAllowedAutoTypes, resolveWpUrl, settleWpUrl } from "@/lib/connectors/connections";
 import {
   buildAuthorizeUrl,
   findAuthorizeEndpoint,
@@ -115,10 +115,11 @@ export async function startWpConnect(siteId: string, _prev: StartWpState, formDa
   if (input.length > MAX_URL) return { error: "That WordPress address is too long." };
   const resolved = await resolveWpUrl(db, siteId, input);
   if (!resolved.ok) return { error: resolved.error, wpUrl: input };
-  const endpoint = await findAuthorizeEndpoint(resolved.wpUrl);
+  const wpUrl = await settleWpUrl(resolved.wpUrl);
+  const endpoint = await findAuthorizeEndpoint(wpUrl);
   if (!endpoint.ok) return { error: endpoint.error, wpUrl: input };
 
-  const { cookie, nonce } = sealWpAuthState({ siteId, accountId: user.id, wpUrl: resolved.wpUrl });
+  const { cookie, nonce } = sealWpAuthState({ siteId, accountId: user.id, wpUrl });
   // WordPress only accepts an https callback; production must name HUI's own address.
   const base = process.env.BETTER_AUTH_URL || (process.env.NODE_ENV === "production" ? "" : `https://${(await headers()).get("host")}`);
   if (!base) return { error: "HUI can't start a WordPress connection right now. Connect with an Application Password below.", wpUrl: input };
