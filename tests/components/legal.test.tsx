@@ -12,6 +12,15 @@ describe("legal pages", () => {
     expect(screen.getByText(/identifies itself as HUIbot/)).toBeTruthy();
   });
 
+  it("discloses Search Console use with Google's Limited Use statement", () => {
+    render(<PrivacyPage />);
+    expect(screen.getByRole("heading", { level: 2, name: "Google Search Console data" })).toBeTruthy();
+    expect(screen.getByText(/including\s+the Limited Use requirements/)).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "Google API Services User Data Policy" }).getAttribute("href"),
+    ).toBe("https://developers.google.com/terms/api-services-user-data-policy");
+  });
+
   it("renders the terms of service", () => {
     render(<TermsPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Terms of Service" })).toBeTruthy();

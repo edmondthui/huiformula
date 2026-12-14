@@ -31,12 +31,50 @@ export default function PrivacyPage() {
           pages we also get Google PageSpeed Insights results. We store the resulting findings, scores and action plan.
         </li>
         <li>
+          <strong>Google Search Console:</strong> only if you connect it. See the next section.
+        </li>
+        <li>
           <strong>Waitlist:</strong> your email address, if you join the pricing waitlist.
         </li>
       </ul>
       <p>
         We do not sell personal data. We do not run advertising trackers, and we do not use analytics cookies. The only cookie we set is
         the session cookie that keeps you signed in.
+      </p>
+
+      <h2>Google Search Console data</h2>
+      <p>
+        If you connect Google Search Console to a site in HUI, we ask Google for read-only access (the{" "}
+        <code>webmasters.readonly</code> scope) plus your Google account&apos;s email address. We use it only to show you how that site
+        performs in Google Search and to decide which fixes and articles to prioritize for it.
+      </p>
+      <ul>
+        <li>
+          <strong>What we read:</strong> the Search Console properties you can access, so you can pick the one that matches your site, and
+          that property&apos;s search performance: the queries and pages people found it through, with clicks, impressions, click-through
+          rate and average position.
+        </li>
+        <li>
+          <strong>What we store:</strong> the Google email you connected, the property you chose, a refresh token encrypted at rest,
+          daily click and impression totals (kept for up to 480 days), the most recent query and page reports for your site, and daily
+          reports for you that summarize them (kept for up to 90 days).
+        </li>
+        <li>
+          <strong>What we never do:</strong> change anything in your Search Console account, sell this data, use it for advertising,
+          share it with anyone except as needed to run HUI for you, let people read it except where you ask us to, for security, or as
+          the law requires, or send it to AI model providers or use it to train AI models.
+        </li>
+        <li>
+          <strong>Disconnecting:</strong> you can disconnect Search Console in your site&apos;s settings at any time. We then delete the
+          stored token, daily totals and query and page reports for that site (daily summaries expire within 90 days), and revoke our access with Google unless another of your sites still uses the
+          same Google account. You can also remove HUI&apos;s access yourself from your{" "}
+          <a href="https://myaccount.google.com/permissions">Google account permissions</a>.
+        </li>
+      </ul>
+      <p>
+        HUI&apos;s use and transfer to any other app of information received from Google APIs will adhere to the{" "}
+        <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including
+        the Limited Use requirements.
       </p>
 
       <h2>Who processes your data</h2>
@@ -50,7 +88,7 @@ export default function PrivacyPage() {
           We never send your password. Your account email is not sent.
         </li>
         <li>Google PageSpeed Insights API: we send it public page URLs only.</li>
-        <li>Google: only if you choose Google sign-in.</li>
+        <li>Google: only if you choose Google sign-in or connect Search Console.</li>
       </ul>
       <p>Our data is stored and processed in the United States.</p>
 
