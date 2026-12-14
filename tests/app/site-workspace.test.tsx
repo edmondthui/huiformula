@@ -28,6 +28,10 @@ vi.mock("@/lib/daily/view", () => ({
     },
 }));
 vi.mock("@/lib/gsc/properties", () => ({ listVerifiedProperties: async () => [] }));
+vi.mock("@/lib/dashboard/sites", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/dashboard/sites")>()),
+  latestAuditFor: async () => null,
+}));
 vi.mock("@/app/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
 
 import { GatedTab, ComingNext } from "@/components/site/gated-tab";

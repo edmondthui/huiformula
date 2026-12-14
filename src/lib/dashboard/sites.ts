@@ -19,7 +19,6 @@ export interface SiteCard {
     missed: boolean;
   };
   gscConnected: boolean;
-  latestAuditRunId: string | null;
   /** Over the plan's site limit: no daily runs until the plan allows it again. */
   paused: boolean;
   /** Change items waiting for the owner (owners with paid access only; 0 otherwise). */
@@ -110,9 +109,28 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, paid: 
         missed: isMissedRun({ ...site, dailyEnabled: effectiveEnabled }, now),
       },
       gscConnected: gsc?.status === "active" && !!gsc.property,
-      latestAuditRunId: audit?.runId ?? null,
       paused,
       toReview: pending.get(site.id) ?? 0,
     };
   });
+}
+
+export interface LatestAudit {
+  runId: string;
+  score: number | null;
+  partial: boolean;
+  at: string;
+}
+
+/** The site's newest finished audit, for the Overview tab's report link; null when none. */
+export async function latestAuditFor(db: Db, siteId: string): Promise<LatestAudit | null> {
+  const [row] = await db
+    .select({ runId: runs.id, score: auditReports.score, partial: auditReports.partial, finishedAt: runs.finishedAt, createdAt: auditReports.createdAt })
+    .from(runs)
+    .innerJoin(auditReports, eq(auditReports.runId, runs.id))
+    .where(and(eq(runs.siteId, siteId), eq(runs.type, "audit"), eq(runs.status, "succeeded")))
+    .orderBy(desc(runs.finishedAt))
+    .limit(1);
+  if (!row) return null;
+  return { runId: row.runId, score: row.score, partial: row.partial, at: (row.finishedAt ?? row.createdAt).toISOString() };
 }

@@ -9,7 +9,7 @@ function card(over: Partial<Data> = {}): Data {
     score: { value: 72, partial: false, source: "daily", at: "2026-12-12" },
     scoreReason: null,
     daily: { enabled: true, lastRunStatus: "succeeded", lastRunAt: "2026-12-12T08:00:00.000Z", missed: false },
-    gscConnected: true, latestAuditRunId: "run1", paused: false, toReview: 0,
+    gscConnected: true, paused: false, toReview: 0,
     ...over,
   };
 }
@@ -22,7 +22,8 @@ describe("SiteCard", () => {
     expect(screen.getByText("72")).toBeTruthy();
     expect(screen.getByText(/Daily checks on, last run succeeded/)).toBeTruthy();
     expect(screen.getByText("Search Console connected")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "View report" }).getAttribute("href")).toBe("/audits/run1");
+    // The audit report link lives in the site's Overview tab, not on the dashboard.
+    expect(screen.queryByRole("link", { name: "View report" })).toBeNull();
     expect(screen.queryByText(/Missed/)).toBeNull();
   });
 
@@ -45,8 +46,8 @@ describe("SiteCard", () => {
     expect(screen.getByText("Not measured")).toBeTruthy();
   });
 
-  it("renders Not scored yet when never scored, and no report link", () => {
-    renderCard(card({ score: null, latestAuditRunId: null, gscConnected: false, daily: { enabled: false, lastRunStatus: null, lastRunAt: null, missed: false } }));
+  it("renders Not scored yet when never scored", () => {
+    renderCard(card({ score: null, gscConnected: false, daily: { enabled: false, lastRunStatus: null, lastRunAt: null, missed: false } }));
     expect(screen.getByText("Not scored yet")).toBeTruthy();
     expect(screen.getByText("Search Console not connected")).toBeTruthy();
     expect(screen.getByText("Daily checks off")).toBeTruthy();

@@ -63,11 +63,6 @@ export function SiteCard({ card }: { card: SiteCardData }) {
           </li>
         ) : null}
       </ul>
-      {card.latestAuditRunId ? (
-        <p className="mt-3 text-sm">
-          <Link href={`/audits/${card.latestAuditRunId}`} className="font-medium underline underline-offset-4">View report</Link>
-        </p>
-      ) : null}
     </li>
   );
 }

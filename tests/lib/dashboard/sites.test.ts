@@ -3,7 +3,7 @@ import type { DailyReadout } from "@/lib/daily/readout-types";
 import type { Db } from "@/lib/db/client";
 import { auditReports, changeItems, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
 import { DAILY_RUN_PAUSED_MESSAGE } from "@/lib/daily/run-display";
-import { listSiteCards } from "@/lib/dashboard/sites";
+import { latestAuditFor, listSiteCards } from "@/lib/dashboard/sites";
 import { createTestDb } from "../../helpers/db";
 
 let db: Db;
@@ -42,14 +42,14 @@ describe("listSiteCards", () => {
     expect(await listSiteCards(db, "nobody", NOW, true)).toEqual([]);
   });
 
-  it("never-audited site has a null score and no audit link", async () => {
+  it("never-audited site has a null score and no latest audit", async () => {
     await addSite();
     const [c] = await listSiteCards(db, "acct", NOW, true);
     expect(c.score).toBeNull();
     expect(c.scoreReason).toBeNull();
-    expect(c.latestAuditRunId).toBeNull();
     expect(c.daily.lastRunStatus).toBeNull();
     expect(c.daily.lastRunAt).toBeNull();
+    expect(await latestAuditFor(db, c.siteId)).toBeNull();
   });
 
   it("uses the audit score when there is no daily readout, picking the latest audit", async () => {
@@ -58,7 +58,7 @@ describe("listSiteCards", () => {
     const latest = await addAudit(s.id, 62, hoursAgo(10));
     const [c] = await listSiteCards(db, "acct", NOW, true);
     expect(c.score).toEqual({ value: 62, partial: false, source: "audit", at: hoursAgo(10).toISOString() });
-    expect(c.latestAuditRunId).toBe(latest.id);
+    expect(await latestAuditFor(db, s.id)).toEqual({ runId: latest.id, score: 62, partial: false, at: hoursAgo(10).toISOString() });
   });
 
   it("non-beta owner with daily_enabled=true: not enabled, not missed", async () => {
@@ -86,7 +86,6 @@ describe("listSiteCards", () => {
     expect(c.score).toEqual({ value: 75, partial: false, source: "daily", at: "2026-12-13" });
     expect(c.scoreReason).toBeNull();
     expect(c.daily).toMatchObject({ enabled: true, lastRunStatus: "succeeded", missed: false });
-    expect(c.latestAuditRunId).not.toBeNull();
   });
 
   it("null daily score keeps value null (not the audit score) and explains why", async () => {
