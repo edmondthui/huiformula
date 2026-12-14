@@ -37,7 +37,7 @@ import { SiteTabs } from "@/components/site/site-tabs";
 import { INACTIVE_COPY, LOCKED_COPY } from "@/components/site/locked-tab";
 import { SiteShell } from "@/components/site/site-shell";
 
-const SITE: OwnedSite = { id: "s1", domain: "example.com", url: "https://example.com", timezone: "UTC", dailyHour: 5, dailyEnabled: false };
+const SITE: OwnedSite = { id: "s1", domain: "example.com", url: "https://example.com", timezone: "UTC", dailyHour: 5, dailyEnabled: false, pausedAt: null };
 const params = Promise.resolve({ siteId: "s1" });
 const searchParams = Promise.resolve({});
 
