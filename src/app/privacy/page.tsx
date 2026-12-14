@@ -36,6 +36,10 @@ export default function PrivacyPage() {
         <li>
           <strong>Waitlist:</strong> your email address, if you join the pricing waitlist.
         </li>
+        <li>
+          <strong>Billing:</strong> Payments are processed by Stripe. We store your Stripe customer and subscription IDs, your plan and
+          its status, never card numbers.
+        </li>
       </ul>
       <p>
         We do not sell personal data. We do not run advertising trackers, and we do not use analytics cookies. The only cookie we set is
@@ -83,6 +87,7 @@ export default function PrivacyPage() {
         <li>Neon: our database (US East).</li>
         <li>Trigger.dev: background jobs that run audits.</li>
         <li>Resend: transactional email, such as verification emails.</li>
+        <li>Stripe: payments. You enter your card details on Stripe&apos;s page, not ours.</li>
         <li>
           OpenRouter, which routes requests to Google&apos;s Gemini model: AI analysis of samples of the audited site&apos;s public pages.
           We never send your password. Your account email is not sent.

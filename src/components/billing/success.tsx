@@ -7,8 +7,6 @@ import { PLANS } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
 import { ConfirmingPayment } from "@/components/billing/confirming-payment";
 
-export { ConfirmingPayment };
-
 /**
  * Where Stripe Checkout returns. Reads only the signed-in owner's subscription mirror (written by
  * the webhook); the `session_id` in the URL is never trusted or used to grant access. Until the

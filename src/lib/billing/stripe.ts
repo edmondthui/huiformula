@@ -22,14 +22,20 @@ export function getStripe(): Stripe {
 const TTL_MS = 10 * 60 * 1000;
 let cache: { at: number; ids: Record<string, string> } | undefined;
 
-/** Active Price ids by lookup key (one list call, cached in memory for 10 minutes). */
+/**
+ * Active Price ids by lookup key (one list call, cached in memory for 10 minutes).
+ * Throws an error naming the first key Stripe has no active price for, so a missing catalog fails loudly.
+ */
 export async function getPriceIdsByLookupKey(keys: string[]): Promise<Record<string, string>> {
-  if (cache && Date.now() - cache.at < TTL_MS && keys.every((k) => k in cache!.ids)) {
-    return Object.fromEntries(keys.map((k) => [k, cache!.ids[k]]));
+  const fresh = cache !== undefined && Date.now() - cache.at < TTL_MS;
+  if (!fresh || !keys.every((k) => k in cache!.ids)) {
+    const list = await getStripe().prices.list({ lookup_keys: keys, active: true, limit: 100 });
+    const ids = fresh ? { ...cache!.ids } : {};
+    for (const p of list.data) if (p.lookup_key) ids[p.lookup_key] = p.id;
+    cache = { at: fresh ? cache!.at : Date.now(), ids };
   }
-  const list = await getStripe().prices.list({ lookup_keys: keys, active: true, limit: 100 });
-  const ids: Record<string, string> = { ...(cache && Date.now() - cache.at < TTL_MS ? cache.ids : {}) };
-  for (const p of list.data) if (p.lookup_key) ids[p.lookup_key] = p.id;
-  cache = { at: cache && Date.now() - cache.at < TTL_MS ? cache.at : Date.now(), ids };
-  return Object.fromEntries(keys.filter((k) => k in ids).map((k) => [k, ids[k]]));
+  const ids = cache!.ids;
+  const missing = keys.find((k) => !(k in ids));
+  if (missing) throw new Error(`No active Stripe price with lookup key ${missing}. Run pnpm stripe:setup.`);
+  return Object.fromEntries(keys.map((k) => [k, ids[k]]));
 }

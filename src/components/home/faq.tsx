@@ -2,6 +2,12 @@ import { Plus } from "lucide-react";
 import Link from "next/link";
 import { Reveal } from "@/components/reveal";
 import { Section, SectionHeading } from "@/components/ui/section-heading";
+import { usd } from "@/lib/billing/format";
+import { EXTRA_SITE_CENTS, PLANS } from "@/lib/billing/plans";
+
+const { starter, pro, agency } = PLANS;
+const sites = (n: number) => `${n} ${n === 1 ? "site" : "sites"}`;
+const PRICE_ANSWER = `Paid plans are a flat price by site count: Starter ${usd(starter.monthlyCents)}/mo (${sites(starter.includedSites)}), Pro ${usd(pro.monthlyCents)}/mo (${sites(pro.includedSites)}) and Agency ${usd(agency.monthlyCents)}/mo (${agency.includedSites} sites, then ${usd(EXTRA_SITE_CENTS.month)}/site/mo). Annual is ${usd(starter.annualCents)}, ${usd(pro.annualCents)} or ${usd(agency.annualCents)} a year (2 months free).`;
 
 const QUESTIONS: { q: string; a: React.ReactNode }[] = [
   {
@@ -24,9 +30,8 @@ const QUESTIONS: { q: string; a: React.ReactNode }[] = [
     q: "What does it cost?",
     a: (
       <>
-        The audit is free, with no card. Paid plans are a flat price by site count: Starter $49/mo (1 site), Pro $129/mo (5 sites)
-        and Agency $279/mo (10 sites, then $19/site/mo). Annual is $490, $1,290 or $2,790 a year (2 months free). You pay your AI
-        provider directly for what HUI uses on your key; HUI shows estimated usage per run. See the{" "}
+        The audit is free, with no card. {PRICE_ANSWER} You pay your AI provider directly for what HUI uses on your key; HUI shows
+        estimated usage per run. See the{" "}
         <Link href="/pricing" className="text-fog-200 underline decoration-accent-500/40 underline-offset-4 transition-colors hover:text-accent-400">
           pricing page
         </Link>
