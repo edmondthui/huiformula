@@ -13,6 +13,10 @@ const QUESTIONS: { q: string; a: React.ReactNode }[] = [
     a: "Not for the free audit. For ongoing fixes and articles, yes: you connect a key from the AI provider you prefer, pay that provider directly, and HUI never adds a markup.",
   },
   {
+    q: "Won't AI-written articles hurt my rankings?",
+    a: "Google ranks content that's helpful and shows real experience, however it was written. That's why HUI's article writer interviews you first and builds your answers, examples and opinions into each article. It's the human part that generic AI content is missing.",
+  },
+  {
     q: "Which websites does it work with?",
     a: "The audit works on any public website. Fixing and publishing start with WordPress, with more platforms to follow.",
   },

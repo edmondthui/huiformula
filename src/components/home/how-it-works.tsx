@@ -21,10 +21,10 @@ const STEPS: { title: string; body: string; icon: LucideIcon; when: string; chip
   },
   {
     title: "Write",
-    body: "Drafts articles about the questions your customers type into Google.",
+    body: "Interviews you about your business, then drafts articles about the questions your customers type into Google, with your own experience in them.",
     icon: PenLine,
     when: "Daily drafts",
-    chips: ["Search questions", "Your voice"],
+    chips: ["Interview", "Search questions", "Your voice"],
   },
   {
     title: "Publish",

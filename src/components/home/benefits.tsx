@@ -20,7 +20,7 @@ const BENEFITS: Benefit[] = [
     fact: {
       icon: Eye,
       headline: "If HUI can't measure something, it says so instead of guessing.",
-      detail: "That's the “Not measured” line in the example report above.",
+      detail: "Every report lists what couldn't be measured, and why.",
     },
   },
   {
@@ -35,12 +35,12 @@ const BENEFITS: Benefit[] = [
   },
   {
     id: "content",
-    title: "New articles, written and published",
-    body: "HUI writes about the questions your customers type into Google and publishes the articles to your site.",
+    title: "Articles with your experience in them",
+    body: "HUI's proprietary article writer interviews you before it writes. Your answers, stories and opinions go into the article, so it has the first-hand experience Google looks for and generic AI writing can't fake. That helps your articles, and your whole site, rank.",
     fact: {
       icon: PenLine,
-      headline: "Publishes to WordPress first.",
-      detail: "Articles wait for your approval too, unless autopilot is on.",
+      headline: "Every article starts with a short interview.",
+      detail: "Publishes to WordPress first, and waits for your approval unless autopilot is on.",
     },
   },
   {
