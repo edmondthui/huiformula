@@ -149,3 +149,17 @@ export function dbStepRecorder(db: Db): StepRecorder {
     },
   };
 }
+
+/** The fixed label stored for a failed step's error: provider text can echo the prompt (page text) or key material. */
+export function stepErrorLabel(message: string): string {
+  if (message.startsWith("schema validation failed")) return "schema validation failed";
+  if (message.startsWith("budget exhausted")) return "budget exhausted on retry";
+  return "AI call failed";
+}
+
+/** Wraps a recorder so failed steps store a fixed label only (runs on the owner's key). */
+export function fixedErrorRecorder(base: StepRecorder): StepRecorder {
+  return {
+    record: (step) => base.record(step.error === undefined ? step : { ...step, error: stepErrorLabel(step.error) }),
+  };
+}

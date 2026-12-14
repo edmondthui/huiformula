@@ -1,0 +1,172 @@
+import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { encryptSecret } from "@/lib/crypto/secrets";
+import type { Db } from "@/lib/db/client";
+import { aiCredentials, freeAuditClaims, platformSpendDaily, runs, sites } from "@/lib/db/schema";
+import { createTestDb } from "../helpers/db";
+
+const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string } | null }));
+const enqueue = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
+  notFound: () => { throw new Error("NOT_FOUND"); },
+}));
+vi.mock("@/lib/free-audit/enqueue", () => ({ enqueueAuditRunFromWeb: enqueue }));
+
+import { runFullAudit } from "@/app/sites/[siteId]/loop/audit-actions";
+import { BETA_SAMPLE_SIZE, estimateAuditTokens, estimateAuditTokenSplit } from "@/lib/audit/estimate";
+import { estimateCostUsd } from "@/lib/ai/prices";
+import { buildFullAuditState } from "@/lib/dashboard/full-audit";
+
+let db: Db;
+let siteId: string;
+const loop = (q: string) => `REDIRECT:/sites/${siteId}/loop?audit=${q}`;
+const addKey = (cap: number | null = null, model = "claude-sonnet-5-5") =>
+  db.insert(aiCredentials).values({
+    accountId: "acct",
+    provider: "anthropic",
+    model,
+    keyEnc: encryptSecret("sk-ant-owner-key-123456789"),
+    keyLast4: "6789",
+    monthlyTokenCap: cap,
+    validatedAt: new Date(),
+  });
+const allRuns = () => db.select().from(runs);
+
+beforeEach(async () => {
+  vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
+  process.env.HUI_BETA_EMAILS = "beta@example.com";
+  enqueue.mockReset();
+  enqueue.mockResolvedValue(undefined);
+  db = await createTestDb();
+  state.db = db;
+  state.user = { id: "acct", email: "beta@example.com" };
+  const [s] = await db.insert(sites).values({ accountId: "acct", url: "https://example.com/", domain: "example.com" }).returning();
+  siteId = s.id;
+});
+
+describe("runFullAudit", () => {
+  it("creates one paid audit at the Ruling P7 budget, hands it off and opens its progress page", async () => {
+    await addKey();
+    await expect(runFullAudit(siteId)).rejects.toThrow(/^REDIRECT:\/audits\/[0-9a-f-]{36}$/);
+    const rows = await allRuns();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ siteId, type: "audit", mode: "paid", status: "queued", tokenBudget: estimateAuditTokens(BETA_SAMPLE_SIZE), spendReserved: false });
+    expect(enqueue).toHaveBeenCalledWith(rows[0].id);
+    // Never the platform's spend or the free-audit claims.
+    expect(await db.select().from(platformSpendDaily)).toHaveLength(0);
+    expect(await db.select().from(freeAuditClaims)).toHaveLength(0);
+  });
+
+  it("no key: refused before any run exists", async () => {
+    await expect(runFullAudit(siteId)).rejects.toThrow(loop("no_key"));
+    expect(await allRuns()).toHaveLength(0);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a second click while the first is queued or running is refused", async () => {
+    await addKey();
+    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
+    await expect(runFullAudit(siteId)).rejects.toThrow(loop("in_progress"));
+    await db.update(runs).set({ status: "running" });
+    await expect(runFullAudit(siteId)).rejects.toThrow(loop("in_progress"));
+    expect(await allRuns()).toHaveLength(1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    // Once it has finished, another may start.
+    await db.update(runs).set({ status: "succeeded" });
+    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
+    expect(await allRuns()).toHaveLength(2);
+  });
+
+  it("an audit of any mode in progress blocks it (e.g. the beta audit from adding the site)", async () => {
+    await addKey();
+    await db.insert(runs).values({ siteId, type: "audit", mode: "beta", status: "queued", tokenBudget: 1 });
+    await expect(runFullAudit(siteId)).rejects.toThrow(loop("in_progress"));
+    expect(await allRuns()).toHaveLength(1);
+  });
+
+  it("two clicks at once create one run", async () => {
+    await addKey();
+    const results = await Promise.allSettled([runFullAudit(siteId), runFullAudit(siteId)]);
+    const messages = results.map((r) => (r.status === "rejected" ? String((r.reason as Error).message) : "resolved"));
+    expect(messages.filter((m) => m.startsWith("REDIRECT:/audits/"))).toHaveLength(1);
+    expect(messages).toContain(loop("in_progress"));
+    expect(await allRuns()).toHaveLength(1);
+  });
+
+  it("refused when this month's usage plus the estimate goes over the monthly cap", async () => {
+    const estimate = estimateAuditTokens(BETA_SAMPLE_SIZE);
+    await addKey(estimate + 1_000);
+    await db.insert(runs).values({ siteId, type: "proposal", mode: "paid", status: "succeeded", tokenBudget: 5_000, tokensUsed: 1_001, startedAt: new Date() });
+    await expect(runFullAudit(siteId)).rejects.toThrow(loop("over_cap"));
+    expect((await allRuns()).filter((r) => r.type === "audit")).toHaveLength(0);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("allowed right at the cap", async () => {
+    const estimate = estimateAuditTokens(BETA_SAMPLE_SIZE);
+    await addKey(estimate + 1_000);
+    await db.insert(runs).values({ siteId, type: "proposal", mode: "paid", status: "succeeded", tokenBudget: 5_000, tokensUsed: 1_000, startedAt: new Date() });
+    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
+  });
+
+  it("a failed hand-off fails the run with fixed copy (so it never blocks the site) and logs the error name only", async () => {
+    await addKey();
+    enqueue.mockRejectedValue(new Error("tr_secret_token"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(runFullAudit(siteId)).rejects.toThrow(loop("not_started"));
+    const [row] = await allRuns();
+    expect(row).toMatchObject({ status: "failed", error: "This audit could not start. Nothing was charged." });
+    expect(spy.mock.calls.flat().join(" ")).not.toContain("tr_secret_token");
+    spy.mockRestore();
+    enqueue.mockResolvedValue(undefined);
+    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
+  });
+
+  it("non-owner gets 404, non-beta owner goes back to the locked tab, signed-out to sign-in; nothing created", async () => {
+    await addKey();
+    state.user = { id: "intruder", email: "beta@example.com" };
+    await expect(runFullAudit(siteId)).rejects.toThrow("NOT_FOUND");
+    state.user = { id: "acct", email: "other@example.com" };
+    await expect(runFullAudit(siteId)).rejects.toThrow(`REDIRECT:/sites/${siteId}/loop`);
+    state.user = null;
+    await expect(runFullAudit(siteId)).rejects.toThrow("REDIRECT:/sign-in");
+    expect(await allRuns()).toHaveLength(0);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe("buildFullAuditState (estimate shown first)", () => {
+  it("no key", async () => {
+    expect(await buildFullAuditState(db, siteId, new Date())).toMatchObject({ hasKey: false, inProgress: null });
+  });
+
+  it("tokens and cost at the owner's model price", async () => {
+    await addKey();
+    const split = estimateAuditTokenSplit(BETA_SAMPLE_SIZE);
+    const s = await buildFullAuditState(db, siteId, new Date());
+    expect(s).toMatchObject({ hasKey: true, overCap: false, inProgress: null, tokens: split.input + split.output });
+    expect(s.costUsd).toBe(estimateCostUsd("claude-sonnet-5-5", split.input, split.output));
+    expect(s.costUsd).toBeGreaterThan(0);
+  });
+
+  it("unknown model price: tokens only, cost null (never invented)", async () => {
+    await addKey(null, "some-unpriced-model");
+    const s = await buildFullAuditState(db, siteId, new Date());
+    expect(s.tokens).toBe(estimateAuditTokens(BETA_SAMPLE_SIZE));
+    expect(s.costUsd).toBeNull();
+  });
+
+  it("reports an audit in progress and an over-cap estimate", async () => {
+    await addKey(10);
+    const [r] = await db.insert(runs).values({ siteId, type: "audit", mode: "beta", status: "running", tokenBudget: 1 }).returning();
+    const s = await buildFullAuditState(db, siteId, new Date());
+    expect(s).toMatchObject({ overCap: true, inProgress: { runId: r.id } });
+    await db.update(runs).set({ status: "failed" }).where(eq(runs.id, r.id));
+    expect((await buildFullAuditState(db, siteId, new Date())).inProgress).toBeNull();
+  });
+});

@@ -123,9 +123,9 @@ function chunks<T>(rows: T[]): T[][] {
   return out;
 }
 
-/** Run modes the worker can execute today: both use HUI's own key (free-tier config). Paid (BYOK) is not supported yet. */
+/** Run modes the worker can execute: free and beta on HUI's own key, paid on the owner's key only. */
 export function isSupportedRunMode(mode: string): boolean {
-  return mode === "free" || mode === "beta";
+  return mode === "free" || mode === "beta" || mode === "paid";
 }
 
 export async function executeAudit(runId: string, deps: AuditDeps): Promise<void> {

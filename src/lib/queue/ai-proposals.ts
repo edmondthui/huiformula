@@ -18,7 +18,7 @@ import { and, desc, eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import type { TokenBudget } from "@/lib/ai/budget";
 import { monthlyTokensUsed } from "@/lib/ai/credentials";
-import { dbStepRecorder, runAiStep, type StepRecorder } from "@/lib/ai/run-ai-step";
+import { dbStepRecorder, fixedErrorRecorder, runAiStep, type StepRecorder } from "@/lib/ai/run-ai-step";
 import { estimateTokens } from "@/lib/ai/tokens";
 import { escapeHtml } from "@/lib/connectors/content";
 import { linkedForm } from "@/lib/connectors/html-fields";
@@ -462,19 +462,11 @@ async function lastBusinessType(db: Db, siteId: string): Promise<string | null> 
 
 class BudgetHit extends Error {}
 
-function stepError(message: string): string {
-  if (message.startsWith("schema validation failed")) return "schema validation failed";
-  if (message.startsWith("budget exhausted")) return "budget exhausted on retry";
-  return "AI call failed";
-}
-
 export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
   const now = opts.now ?? (() => new Date());
   const base = opts.recorder ?? dbStepRecorder(db);
   // Provider error text can echo the prompt (page text) or key material: steps store a fixed label only.
-  const recorder: StepRecorder = {
-    record: (step) => base.record(step.error === undefined ? step : { ...step, error: stepError(step.error) }),
-  };
+  const recorder: StepRecorder = fixedErrorRecorder(base);
 
   return {
     async propose(ctx: ProposalContext): Promise<{ drafts: AiDraft[]; outcome: AiOutcome }> {
