@@ -197,3 +197,30 @@ describe("AuditProgress polling fallback", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("AuditProgress skipped (site paused)", () => {
+  const PAUSED = "Skipped: this site is paused because it is over your plan's site limit.";
+
+  it("says the audit was skipped, not failed, and nothing was spent", () => {
+    render(<AuditProgress {...props} mode="paid" initialStatus="skipped" initialError={PAUSED} realtime={null} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const box = screen.getByRole("status");
+    expect(box).toHaveTextContent(`HUI skipped this audit of example.com`);
+    expect(box).toHaveTextContent(PAUSED);
+    expect(box).toHaveTextContent("Nothing was spent on your AI key.");
+    expect(within(box).getByRole("link", { name: "See plans" })).toHaveAttribute("href", "/pricing");
+    expect(within(box).getByRole("link", { name: "Back to HUI" })).toHaveAttribute("href", "/dashboard");
+  });
+
+  it("a poll that finds the run skipped shows the skipped copy without refreshing", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => ok({ status: "skipped", error: PAUSED }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AuditProgress {...props} mode="paid" initialStatus="queued" initialError={null} realtime={null} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("HUI skipped this audit");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+});

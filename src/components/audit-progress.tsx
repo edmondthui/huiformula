@@ -8,7 +8,8 @@ import { AuditScan } from "./audit-scan";
 import type { RunMode } from "@/lib/db/schema";
 import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
 
-type Status = "queued" | "running" | "succeeded" | "failed";
+/** `skipped`: a paid audit refused because its site was paused (stored as succeeded with the paused reason). */
+type Status = "queued" | "running" | "succeeded" | "failed" | "skipped";
 
 export interface RunRealtime {
   triggerRunId: string;
@@ -93,7 +94,7 @@ export function AuditProgress({
   // True from a subscription error until the replacement subscription delivers data.
   const [degraded, setDegraded] = useState(false);
 
-  const finished = status === "succeeded" || status === "failed";
+  const finished = status === "succeeded" || status === "failed" || status === "skipped";
   const onUpdate = useCallback((token: string, r: RealtimeRunState, e: Error | undefined) => {
     setSub({ token, run: r, error: e });
     if (e) setDegraded(true);
@@ -163,6 +164,20 @@ export function AuditProgress({
         ) : (
           <Link href="/dashboard" className="mt-5 inline-block text-sm font-medium underline underline-offset-4">Back to HUI</Link>
         )}
+      </div>
+    );
+  }
+
+  if (status === "skipped") {
+    return (
+      <div role="status" className="rounded-3xl border bg-card p-6 sm:p-8">
+        <h1 className="font-heading text-2xl font-semibold break-all">HUI skipped this audit of {domain}</h1>
+        {error ? <p className="mt-3 text-sm">{error}</p> : null}
+        <p className="mt-3 text-sm">Nothing was spent on your AI key.</p>
+        <p className="mt-5 flex flex-wrap gap-4 text-sm font-medium">
+          <Link href="/pricing" className="underline underline-offset-4">See plans</Link>
+          <Link href="/dashboard" className="underline underline-offset-4">Back to HUI</Link>
+        </p>
       </div>
     );
   }

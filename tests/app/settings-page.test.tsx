@@ -95,6 +95,18 @@ describe("Settings tab", () => {
     for (const secret of [PASSWORD, secretEnc, API_KEY]) expect(html).not.toContain(secret);
   });
 
+  it("a paused site's notice says switches can still be turned off", async () => {
+    await connect();
+    await db.insert(siteSettings).values({ siteId: state.site!.id, autoTypes: ["seo_title"] });
+    state.site = { ...state.site!, pausedAt: new Date("2026-12-14T09:00:00Z") };
+    await page();
+    const notice = screen.getByText(/^Paused: over your plan's site limit\. /);
+    expect(notice.textContent).toBe(
+      "Paused: over your plan's site limit. Automatic fixes and proposals don't run, and you can't connect WordPress or turn automatic fixes on, until your plan allows this site again. You can still turn automatic fixes off or disconnect.",
+    );
+    expect(screen.getByRole("switch", { name: "SEO title" })).toBeTruthy();
+  });
+
   it("a broken connection gets no switches", async () => {
     await connect({ status: "error", lastError: "WordPress didn't accept that username and application password." });
     await page();

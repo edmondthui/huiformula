@@ -1,9 +1,10 @@
 import { AbortTaskRunError, metadata, task } from "@trigger.dev/sdk";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
 import { auditStepRecorder, resolveAuditProvider } from "@/lib/audit/paid";
-import { executeAudit, failRunMisconfigured, isRetryableError, isSupportedRunMode, markRunAbandoned, type AuditDeps } from "@/lib/audit/pipeline";
+import { endPausedAudit, executeAudit, failRunMisconfigured, isRetryableError, isSupportedRunMode, markRunAbandoned, type AuditDeps } from "@/lib/audit/pipeline";
 import { fetchCwv } from "@/lib/audit/cwv";
 import { crawlSite } from "@/lib/crawl/crawler";
+import { isSkippedRun } from "@/lib/daily/run-display";
 import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
@@ -31,6 +32,12 @@ export const auditRun = task({
       throw new AbortTaskRunError("Unsupported run mode");
     }
 
+    // A paid audit of a paused site (over the plan's site limit) ends cleanly as skipped before
+    // anything reads the owner's key: no AI calls, no retry, its budget leaves the monthly cap. The
+    // claim in executeAudit checks again, so a pause committed after this still stops the run.
+    if (isSkippedRun(run)) return { skipped: "paused" as const };
+    if (run.mode === "paid" && (await endPausedAudit(db, run.id, ctx.run.id, now()))) return { skipped: "paused" as const };
+
     // free/beta: HUI's own key. paid: only the owner's key; no key fails the run, never a fallback.
     const provider = await resolveAuditProvider(db, run);
     if (!provider.ok) {
@@ -54,7 +61,7 @@ export const auditRun = task({
       },
     };
     try {
-      await executeAudit(payload.runId, deps);
+      if ((await executeAudit(payload.runId, deps)) === "paused") return { skipped: "paused" as const };
       await notifyFreeAuditFinished(db, payload.runId); // best-effort, never throws
       // Change proposals after a beta/paid audit of a beta owner; never throws, never fails this run.
       await proposeAfterRun(db, payload.runId);

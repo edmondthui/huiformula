@@ -52,6 +52,14 @@ describe("change-item task", () => {
     expect(await run({ itemId: "i", action: "undo" })).toEqual({ result: "rolled_back" });
   });
 
+  it("a paused site's apply ends cleanly (no retry); an undo still runs", async () => {
+    h.apply.mockResolvedValue("paused");
+    h.undo.mockResolvedValue("rolled_back");
+    expect(await run({ itemId: "i", action: "apply" })).toEqual({ result: "paused" });
+    expect(await run({ itemId: "i", action: "undo" })).toEqual({ result: "rolled_back" });
+    expect(h.abandon).not.toHaveBeenCalled();
+  });
+
   it("re-throws a transient WordPress error (Trigger retries) and aborts anything else", async () => {
     const transient = new ConnectorError("502", { transient: true });
     h.apply.mockRejectedValueOnce(transient);

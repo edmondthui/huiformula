@@ -38,6 +38,8 @@ import { dbStepRecorder } from "@/lib/ai/run-ai-step";
 import { BETA_SAMPLE_SIZE, estimateAuditTokens, estimateAuditTokenSplit } from "@/lib/audit/estimate";
 import { NO_KEY_AUDIT_MESSAGE, PAID_AUDIT_TOKEN_BUDGET, auditStepRecorder } from "@/lib/audit/paid";
 import { executeAudit, isSupportedRunMode } from "@/lib/audit/pipeline";
+import { monthlyTokensCommitted } from "@/lib/ai/credentials";
+import { displayRunStatus, isSkippedRun, PAUSED_RUN_MESSAGE } from "@/lib/daily/run-display";
 import { auditRun } from "@/trigger/audit";
 
 type TaskCfg = {
@@ -173,6 +175,70 @@ describe("audit-run worker, paid mode", () => {
     expect(h.getFreeTierConfig).toHaveBeenCalled();
     expect(h.getModel).toHaveBeenCalledWith({ provider: "anthropic", apiKey: "sk-hui-free-key", model: "hui-model" });
     expect(await getRun(runId)).toMatchObject({ status: "succeeded" });
+  });
+});
+
+describe("audit-run worker, paused site (over the plan's site limit)", () => {
+  const pause = () => h.db.update(sites).set({ pausedAt: new Date("2026-12-14T09:00:00Z") }).where(eq(sites.id, siteId));
+
+  it("a paid audit queued before the pause is skipped cleanly: no crawl, no AI, no proposals, no retry, budget released", async () => {
+    await addKey(PAID_AUDIT_TOKEN_BUDGET * 3);
+    const runId = await addRun("paid");
+    expect(await monthlyTokensCommitted(h.db, "acct", new Date())).toBe(PAID_AUDIT_TOKEN_BUDGET);
+    await pause();
+    expect(await task.run({ runId }, ctx())).toEqual({ skipped: "paused" });
+    const run = await getRun(runId);
+    expect(run).toMatchObject({ status: "succeeded", error: PAUSED_RUN_MESSAGE, internalError: null, tokensUsed: 0, startedAt: null });
+    expect(run.finishedAt).not.toBeNull();
+    expect(isSkippedRun(run)).toBe(true);
+    expect(displayRunStatus(run)).toBe("skipped");
+    expect(h.crawl).not.toHaveBeenCalled();
+    expect(h.getModel).not.toHaveBeenCalled();
+    expect(h.trigger).not.toHaveBeenCalled();
+    expect(await h.db.select().from(runSteps)).toHaveLength(0);
+    // Its budget no longer counts against the owner's monthly cap.
+    expect(await monthlyTokensCommitted(h.db, "acct", new Date())).toBe(0);
+    // A second delivery does nothing.
+    expect(await task.run({ runId }, ctx())).toEqual({ skipped: "paused" });
+    expect(h.crawl).not.toHaveBeenCalled();
+  });
+
+  it("paused wins over the cap and the key checks: skipped, not failed", async () => {
+    await addKey(1);
+    const runId = await addRun("paid");
+    await pause();
+    expect(await task.run({ runId }, ctx())).toEqual({ skipped: "paused" });
+    expect(await getRun(runId)).toMatchObject({ status: "succeeded", error: PAUSED_RUN_MESSAGE });
+  });
+
+  it("a pause committed after the task's first check still stops the run at its claim", async () => {
+    const runId = await addRun("paid");
+    await pause();
+    const deps = {
+      db: h.db,
+      crawl: h.crawl,
+      fetchCwv: vi.fn(async () => []),
+      model: "m" as never,
+      recorder: dbStepRecorder(h.db),
+      pagespeedKey: null,
+      now: () => new Date("2026-12-14T10:00:00Z"),
+      claimId: "trig_1",
+    };
+    expect(await executeAudit(runId, deps)).toBe("paused");
+    expect(h.crawl).not.toHaveBeenCalled();
+    expect(await getRun(runId)).toMatchObject({ status: "succeeded", error: PAUSED_RUN_MESSAGE, claimedBy: null });
+  });
+
+  it("after unpause a new paid audit runs", async () => {
+    await addKey();
+    await pause();
+    const skipped = await addRun("paid");
+    await task.run({ runId: skipped }, ctx());
+    await h.db.update(sites).set({ pausedAt: null }).where(eq(sites.id, siteId));
+    const runId = await addRun("paid");
+    await task.run({ runId }, ctx("trig_2"));
+    expect(await getRun(runId)).toMatchObject({ status: "succeeded", error: null });
+    expect(h.crawl).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -12,6 +12,7 @@ import { NOT_READABLE_FROM_HTML, NOT_READABLE_REASON } from "@/lib/connectors/ht
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
 import { normalizeValue } from "@/lib/connectors/values";
 import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
+import { PAUSED_RUN_MESSAGE } from "@/lib/daily/run-display";
 import type { Db } from "@/lib/db/client";
 import { changeItems, runs } from "@/lib/db/schema";
 import { estimateProposalTokenSplit } from "@/lib/queue/ai-proposals";
@@ -379,12 +380,15 @@ export async function pendingCounts(db: Db, siteIds: string[]): Promise<Map<stri
 
 // ------------------------------------------------------------------ propose now (Ruling P3)
 
-/** The latest succeeded daily run or audit of the site: what a proposal run works from. */
+/** A succeeded run that really ran: not one skipped because its site was paused (no findings, no snapshots). */
+const ranForReal = sql`${runs.error} is distinct from ${PAUSED_RUN_MESSAGE}`;
+
+/** The latest succeeded daily run or audit of the site (never a paused skip): what a proposal run works from. */
 export async function latestSourceRun(db: Db, siteId: string) {
   const [run] = await db
     .select()
     .from(runs)
-    .where(and(eq(runs.siteId, siteId), eq(runs.status, "succeeded"), or(eq(runs.type, "daily"), eq(runs.type, "audit"))))
+    .where(and(eq(runs.siteId, siteId), eq(runs.status, "succeeded"), ranForReal, or(eq(runs.type, "daily"), eq(runs.type, "audit"))))
     .orderBy(desc(sql`coalesce(${runs.finishedAt}, ${runs.startedAt})`))
     .limit(1);
   return run ?? null;
@@ -418,6 +422,7 @@ export async function proposedRecently(db: Db, siteId: string, now: Date): Promi
       and(
         eq(runs.siteId, siteId),
         eq(runs.status, "succeeded"),
+        ranForReal,
         or(eq(runs.type, "daily"), and(eq(runs.type, "audit"), inArray(runs.mode, ["beta", "paid"]))),
         gte(runs.finishedAt, since),
       ),

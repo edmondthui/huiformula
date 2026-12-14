@@ -40,16 +40,22 @@ const settingsPath = (siteId: string) => `/sites/${siteId}/settings`;
 /**
  * Session, owner and paid-access re-check for every action. Non-owner: 404. Owner without paid
  * access: back to the tab. Paused site (over the plan's site limit): back with `?<pausedFlag>=paused`,
- * unless `allowPaused` (disconnecting only ever removes access, so it stays open).
+ * unless `allowPaused` (disconnecting only ever removes access, so it stays open; saving switches
+ * checks for itself that it only turns types off). `paused` tells the caller.
  */
-async function requirePaidOwner(siteId: string, pausedFlag: "wp" | "auto", allowPaused = false): Promise<{ id: string }> {
+async function requirePaidOwner(siteId: string, pausedFlag: "wp" | "auto", allowPaused = false): Promise<{ id: string; paused: boolean }> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(settingsPath(siteId))}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
   if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(settingsPath(siteId));
   if (site.pausedAt && !allowPaused) redirect(`${settingsPath(siteId)}?${pausedFlag}=paused`);
-  return user;
+  return { id: user.id, paused: site.pausedAt !== null };
+}
+
+async function storedAutoTypes(siteId: string): Promise<ChangeType[]> {
+  const [row] = await db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId));
+  return row?.autoTypes ?? [];
 }
 
 /** The types an active connection can apply; none for a manual, broken or disconnected site. */
@@ -143,11 +149,19 @@ export async function disconnectWp(siteId: string): Promise<void> {
 /**
  * Saves the automatic-fix switches. Keeps only types the active connection can apply and
  * never the always-ask types; a manual or broken site can only turn everything off.
+ * A paused site (over the plan's site limit) may only turn types off: a save that asks for any
+ * type that isn't on now goes back with `?auto=paused` and changes nothing.
  */
 export async function saveAutoTypes(siteId: string, types: string[]): Promise<void> {
-  await requirePaidOwner(siteId, "auto");
+  const { paused } = await requirePaidOwner(siteId, "auto", true);
   if (!Array.isArray(types) || types.length > MAX_AUTO_ENTRIES || !types.every((t) => typeof t === "string")) {
     redirect(`${settingsPath(siteId)}?auto=invalid`);
+  }
+  if (paused) {
+    // Judged on what the owner asked for (any real type), not on what the connection would keep,
+    // so asking to turn a type on always gets the paused message.
+    const current = await storedAutoTypes(siteId);
+    if (!allowedAuto(types, CHANGE_TYPES).every((t) => current.includes(t))) redirect(`${settingsPath(siteId)}?auto=paused`);
   }
   await writeAutoTypes(siteId, allowedAuto(types, await activeCapabilities(siteId)));
   redirect(`${settingsPath(siteId)}?auto=saved`);

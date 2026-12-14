@@ -21,7 +21,9 @@ const validPayload = (p: unknown): p is ChangeItemPayload =>
   ((p as ChangeItemPayload).action === "apply" || (p as ChangeItemPayload).action === "undo");
 
 /**
- * Applies or undoes one approved change item on the site's WordPress. Triggered with
+ * Applies or undoes one approved change item on the site's WordPress. An apply on a paused site
+ * (over the plan's site limit) is refused by applyItem: the item goes back to pending, nothing is
+ * written, no retry. An undo still runs on a paused site (it restores the owner's earlier value). Triggered with
  * `concurrencyKey: siteId`, so each site gets its own copy of the queue and one write at a time.
  */
 export const changeItem = task({

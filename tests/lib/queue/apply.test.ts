@@ -6,7 +6,7 @@ import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/c
 import { encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { changeItems, connections, sites } from "@/lib/db/schema";
-import { abandonChangeItem, applyItem, UNDO_CHANGED_MESSAGE, undoItem } from "@/lib/queue/apply";
+import { abandonChangeItem, applyItem, PAUSED_ITEM_MESSAGE, UNDO_CHANGED_MESSAGE, undoItem } from "@/lib/queue/apply";
 import { approveItem, rejectItem, requestUndo, upsertProposal, type ProposalDraft } from "@/lib/queue/items";
 import type { ChangeTarget } from "@/lib/queue/types";
 import { createTestDb } from "../../helpers/db";
@@ -346,5 +346,69 @@ describe("abandonChangeItem (retries exhausted)", () => {
     await abandonChangeItem(db, id2, "undo", now);
     expect(await item(id2)).toMatchObject({ status: "applied" });
     expect((await item(id2)).error).toMatch(/undo/i);
+  });
+});
+
+describe("paused sites (over the plan's site limit)", () => {
+  const pause = (at: Date | null) => db.update(sites).set({ pausedAt: at }).where(eq(sites.id, siteId));
+
+  it("an apply queued before the pause is refused: nothing read or written, back to pending with the reason", async () => {
+    const id = await approved();
+    await pause(new Date("2026-12-14T09:00:00Z"));
+    expect(await applyItem(db, id, c, now)).toBe("paused");
+    expect(wp.calls).toHaveLength(0);
+    expect(wp.state.meta.get(11)!.seo_title).toBe("Old title");
+    expect(await item(id)).toMatchObject({
+      status: "pending",
+      appliedAt: null,
+      approvedBy: null,
+      approvedAt: null,
+      error: PAUSED_ITEM_MESSAGE,
+    });
+    // A second delivery of the same task does nothing.
+    expect(await applyItem(db, id, c, now)).toBe("skipped");
+    expect(await applyItem(db, id, c, now, { reclaim: true })).toBe("skipped");
+    expect(wp.calls).toHaveLength(0);
+  });
+
+  it("a retry whose earlier attempt never wrote is refused too", async () => {
+    const id = await approved();
+    await pause(new Date("2026-12-14T09:00:00Z"));
+    expect(await applyItem(db, id, c, now, { reclaim: true })).toBe("paused");
+    expect(wp.writes()).toHaveLength(0);
+    expect((await item(id)).status).toBe("pending");
+  });
+
+  it("a retry whose earlier attempt may have written finishes (HUI's value may already be live)", async () => {
+    const id = await approved();
+    wp.setIntercept((call) => (call.method === "POST" ? new Response("Bad Gateway", { status: 502 }) : undefined));
+    await rejects(applyItem(db, id, c, now));
+    wp.setIntercept(null);
+    await pause(new Date("2026-12-14T09:00:00Z"));
+    expect(await applyItem(db, id, c, now, { reclaim: true })).toBe("applied");
+  });
+
+  it("after unpause, approving again applies it", async () => {
+    const id = await approved();
+    await pause(new Date("2026-12-14T09:00:00Z"));
+    expect(await applyItem(db, id, c, now)).toBe("paused");
+    await pause(null);
+    expect(await approveItem(db, id, "acct")).toBe(true);
+    expect((await item(id)).error).toBeNull();
+    expect(await applyItem(db, id, c, now)).toBe("applied");
+    expect(wp.state.meta.get(11)!.seo_title).toBe("Best burr grinders for 2026");
+  });
+
+  it("an undo still runs on a paused site (it puts the owner's earlier value back)", async () => {
+    const id = await approved();
+    expect(await applyItem(db, id, c, now)).toBe("applied");
+    await pause(new Date("2026-12-14T09:00:00Z"));
+    expect(await requestUndo(db, id)).toBe(true);
+    expect(await undoItem(db, id, c, now)).toBe("rolled_back");
+    expect(wp.state.meta.get(11)!.seo_title).toBe("Old title");
+  });
+
+  it("the reason is plain", () => {
+    expect(PAUSED_ITEM_MESSAGE).toBe("Paused: this site is over your plan's site limit. Approve it again once your plan allows it.");
   });
 });

@@ -15,3 +15,12 @@ describe("settingsFlash (one-click connect results)", () => {
     expect(settingsFlash({ wp: "connected" })).toEqual({ text: "WordPress is connected." });
   });
 });
+
+describe("settingsFlash (paused site)", () => {
+  it("a refused switch save says switches can be turned off, not on", () => {
+    expect(settingsFlash({ auto: "paused" })).toEqual({
+      text: "Paused: over your plan's site limit. You can turn automatic fixes off, but not on, until your plan allows this site again.",
+      error: true,
+    });
+  });
+});
