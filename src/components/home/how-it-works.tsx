@@ -7,10 +7,10 @@ import { TimelineRail } from "./timeline-rail";
 const STEPS: { title: string; body: string; icon: LucideIcon; when: string; chips: string[] }[] = [
   {
     title: "Audit",
-    body: "Checks your pages for what stops Google showing them, and says plainly when something can't be measured.",
+    body: "Checks your pages, and how fast they load, for what stops Google showing them. It says plainly when something can't be measured.",
     icon: ScanSearch,
     when: "Every day",
-    chips: ["Technical", "On-page", "Content"],
+    chips: ["Technical", "On-page", "Content", "Speed"],
   },
   {
     title: "Fix",

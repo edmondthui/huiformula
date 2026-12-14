@@ -14,7 +14,7 @@ import { UrlForm } from "@/components/url-form";
 import { UrlFormFromQuery } from "@/components/url-form-from-query";
 
 const POINTS = [
-  "Finds what stops Google from showing your pages",
+  "Finds what stops Google from showing your pages, including slow load times",
   "Fixes it, but only after you say OK",
   "Writes and publishes new articles for your site",
 ];

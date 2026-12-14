@@ -4,7 +4,7 @@ const ROWS: { name: string; value: number | null; bar: string }[] = [
   { name: "Technical", value: 84, bar: "bg-accent-400" },
   { name: "On-page", value: 71, bar: "bg-accent-500" },
   { name: "Content", value: 66, bar: "bg-cyan-glow" },
-  { name: "Speed", value: null, bar: "" },
+  { name: "Speed", value: 55, bar: "bg-accent-600" },
 ];
 
 const TODAY = [
@@ -32,7 +32,6 @@ export function ExampleReport() {
               <p className="text-[10px] text-fog-500">Your site</p>
               <p className="text-[15px] font-bold text-fog-100">yourwebsite.com</p>
             </div>
-            <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2.5 py-0.5 text-[10px] font-semibold text-amber-300">Partial</span>
           </div>
 
           <div className="mt-4 overflow-hidden rounded-2xl bg-gradient-to-br from-accent-500 to-accent-600 p-4 text-ink-950">
