@@ -1,0 +1,15 @@
+{
+  "id": "sub_agency",
+  "object": "subscription",
+  "customer": "cus_agency",
+  "status": "active",
+  "cancel_at_period_end": false,
+  "metadata": {},
+  "items": {
+    "object": "list",
+    "data": [
+      { "id": "si_base", "object": "subscription_item", "quantity": 1, "current_period_end": 1798761600, "price": { "id": "price_agency_annual", "object": "price", "lookup_key": "hui_agency_annual" } },
+      { "id": "si_extra", "object": "subscription_item", "quantity": 3, "current_period_end": 1798761600, "price": { "id": "price_extra_annual", "object": "price", "lookup_key": "hui_agency_extra_site_annual" } }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "id": "sub_pro",
+  "object": "subscription",
+  "customer": "cus_pro",
+  "status": "active",
+  "cancel_at_period_end": false,
+  "metadata": {},
+  "items": {
+    "object": "list",
+    "data": [
+      { "id": "si_pro", "object": "subscription_item", "quantity": 1, "current_period_end": 1767225600, "price": { "id": "price_pro_monthly", "object": "price", "lookup_key": "hui_pro_monthly" } }
+    ]
+  }
+}
