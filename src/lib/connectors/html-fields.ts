@@ -109,7 +109,13 @@ export function readHtmlField(
           ? ok(linkedForm(texts[0], target.linkHref))
           : fail("The link appears more than once with different text.");
       }
-      if (target.anchorText && phraseState(html, target.anchorText, target.linkHref, base).unlinked > 0) {
+      // Link gone: count it as fixed only when its text appears exactly once as plain text
+      // in the page body (nav, header, footer and aside ignored), so a menu item with the
+      // same words can't "verify" the fix.
+      if (
+        target.anchorText &&
+        phraseState(html, target.anchorText, target.linkHref, base, { skipChrome: true }).unlinked === 1
+      ) {
         return ok(target.anchorText);
       }
       return fail("Link not found on the page.");

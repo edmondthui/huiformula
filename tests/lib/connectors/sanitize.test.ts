@@ -28,6 +28,9 @@ describe("sanitizeSectionHtml", () => {
   it("keeps only the allowlist", () => {
     expect(sanitizeSectionHtml('<p onclick="x">Hi<script>a</script></p><img src=x>')).toBe("<p>Hi</p>");
   });
+  it("treats /\\host and //host as unsafe, not paths (review M1)", () => {
+    expect(sanitizeSectionHtml('<p><a href="/\\evil.com">a</a><a href="//evil.com">b</a></p>')).toBe("<p>ab</p>");
+  });
   it("keeps safe links and unwraps unsafe ones", () => {
     expect(
       sanitizeSectionHtml(
@@ -88,10 +91,24 @@ describe("sanitizeRobotsTxt", () => {
 });
 
 describe("sanitizeLlmsTxt", () => {
-  it("strips HTML tags but keeps Markdown and autolinks", () => {
-    expect(sanitizeLlmsTxt("# Site\r\n> About <b>us</b><script>x</script>\n- <https://x.com>")).toBe(
-      "# Site\n> About us\n- <https://x.com>",
+  it("keeps Markdown and autolinks, normalizing line endings", () => {
+    expect(sanitizeLlmsTxt("# Site\r\n> About us  \n- <https://x.com/a> and <http://y.com>\n1 < 2")).toBe(
+      "# Site\n> About us\n- <https://x.com/a> and <http://y.com>\n1 < 2",
     );
+  });
+  it("rejects any HTML-like markup, including strip-bypass tricks (review I1)", () => {
+    for (const bad of [
+      "> About <b>us</b>",
+      "<<b>script>alert(1)<</b>/script>",
+      "<x:y onmouseover=alert(1)>",
+      "text <img src=x onerror=alert(1)",
+      "<!-- hi -->",
+      "<?php x ?>",
+      "</p>",
+      "<https://x.com onclick=y>",
+    ]) {
+      expect(sanitizeLlmsTxt(bad)).toBeNull();
+    }
   });
   it("rejects over-long or empty text", () => {
     expect(sanitizeLlmsTxt("x".repeat(20_001))).toBeNull();

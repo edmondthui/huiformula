@@ -14,7 +14,7 @@ const DROP = new Set([
 ]);
 const ALLOWED = new Set(["p", "h2", "h3", "ul", "ol", "li", "strong", "em", "a"]);
 const RENAME: Record<string, string> = { b: "strong", i: "em" };
-const SAFE_HREF = /^(https?:\/\/[^\s]+|\/(?!\/)[^\s]*)$/i;
+const SAFE_HREF = /^(https?:\/\/[^\s]+|\/(?![/\\])[^\s]*)$/i;
 
 const escapeText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escapeAttr = (s: string) => escapeText(s).replace(/"/g, "&quot;");
@@ -117,16 +117,17 @@ export function sanitizeRobotsTxt(s: string): string | null {
   return text.length <= ROBOTS_MAX ? text : null;
 }
 
-const HTML_TAG = /<\/?[a-z][a-z0-9-]*(\s[^>]*)?\/?>|<!--[\s\S]*?-->/gi;
+/** `<` opening anything tag-like (`<b`, `</`, `<!`, `<?`), except a Markdown autolink `<http(s)://…>`. */
+const TAG_LIKE = /<(?!https?:\/\/[^\s<>]*>)[A-Za-z!/?]/;
 const LLMS_MAX = 20_000;
 
-/** Markdown text with HTML tags (and script/style content) removed; null when empty or too long. */
+/**
+ * Markdown text only. Any HTML-like markup is rejected (null) rather than stripped: a
+ * single-pass strip can be bypassed (`<<b>script>`), and there is no reason for tags here.
+ */
 export function sanitizeLlmsTxt(s: string): string | null {
+  if (TAG_LIKE.test(s)) return null;
   const text = lines(s)
-    .join("\n")
-    .replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, "")
-    .replace(HTML_TAG, "")
-    .split("\n")
     .map((l) => l.trimEnd())
     .join("\n")
     .trim();

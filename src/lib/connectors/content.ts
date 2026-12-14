@@ -306,15 +306,60 @@ function phraseRegex(phrase: string): RegExp {
   return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "gu");
 }
 
-/** Text nodes outside links, headings, code and HUI blocks. */
-function eligibleTextNodes(root: HNode, ranges: [number, number][]): HNode[] {
+/**
+ * True when [index, end) sits inside shortcode brackets: after an unclosed `[`, or before a `]`
+ * that comes ahead of any `[` (the shortcode may have opened in an earlier node). Conservative:
+ * text like `[1]` elsewhere in the node is fine, the phrase inside one is not.
+ */
+function inShortcode(text: string, index: number, end: number): boolean {
+  const open = text.lastIndexOf("[", index - 1) > text.lastIndexOf("]", index - 1);
+  const nextClose = text.indexOf("]", end);
+  const nextOpen = text.indexOf("[", end);
+  return open || (nextClose !== -1 && (nextOpen === -1 || nextClose < nextOpen));
+}
+
+const ENTITY = /&(#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);?/gi;
+
+/** True when a character reference straddles the edge of [index, end). */
+function cutsEntity(raw: string, index: number, end: number): boolean {
+  return [...raw.matchAll(ENTITY)].some((m) => {
+    const s = m.index ?? 0;
+    const e = s + m[0].length;
+    return s < end && e > index && (s < index || e > end);
+  });
+}
+
+/** A WordPress shortcode tag such as `[caption]`, `[/caption]` or `[gallery ids="1"]` (not `[1]`). */
+const SHORTCODE = /\[\/?[a-z_][\w-]*(\s[^\]]*)?\/?\]/i;
+
+/**
+ * Matches of `re` in `text` that are linkable: none at all when the text node contains
+ * shortcode syntax (attributes and shortcode bodies are not safe to wrap in `<a>`), and
+ * never one inside `[`…`]` brackets.
+ */
+function linkableMatches(text: string, re: RegExp): { index: number; text: string }[] {
+  if (SHORTCODE.test(text)) return [];
+  return [...text.matchAll(re)]
+    .map((m) => ({ index: m.index ?? 0, text: m[0] }))
+    .filter((m) => !inShortcode(text, m.index, m.index + m.text.length));
+}
+
+/** Page chrome skipped when reading a live page's content. */
+const CHROME = new Set(["nav", "header", "footer", "aside"]);
+
+/** Text nodes outside links, headings, code and HUI blocks (and page chrome when asked). */
+function eligibleTextNodes(root: HNode, ranges: [number, number][], skipChrome = false): HNode[] {
   const out: HNode[] = [];
   const visit = (n: HNode) => {
     for (const child of n.children ?? []) {
       if (child.type === "text") {
         const loc = child.sourceCodeLocation;
         if (loc && !inRanges(loc.startOffset, ranges)) out.push(child);
-      } else if (isElement(child) && !NON_TEXT.has(child.name ?? "")) {
+      } else if (
+        isElement(child) &&
+        !NON_TEXT.has(child.name ?? "") &&
+        !(skipChrome && CHROME.has(child.name ?? ""))
+      ) {
         visit(child);
       }
     }
@@ -329,18 +374,19 @@ export function phraseState(
   phrase: string,
   href: string,
   baseUrl?: string,
+  opts: { skipChrome?: boolean } = {},
 ): { linked: number; unlinked: number } {
   const root = parse(html);
   const wanted = collapse(phrase);
   const linked = findLinks(root, href, baseUrl).filter((a) => collapse(textOf(a)) === wanted).length;
   const re = phraseRegex(phrase);
-  const unlinked = eligibleTextNodes(root, huiRanges(root) ?? [])
-    .map((n) => (n.data ?? "").match(re)?.length ?? 0)
+  const unlinked = eligibleTextNodes(root, huiRanges(root) ?? [], opts.skipChrome)
+    .map((n) => linkableMatches(n.data ?? "", re).length)
     .reduce((a, b) => a + b, 0);
   return { linked, unlinked };
 }
 
-const SAFE_HREF = /^(https?:\/\/|\/(?!\/))/i;
+const SAFE_HREF = /^(https?:\/\/|\/(?![/\\]))/i;
 
 /** Links the phrase when it occurs exactly once in linkable text (outside links, headings, HUI blocks). */
 export function linkPhrase(html: string, phrase: string, href: string): string | null {
@@ -349,17 +395,20 @@ export function linkPhrase(html: string, phrase: string, href: string): string |
   const ranges = huiRanges(root);
   if (!ranges) return null;
   const re = phraseRegex(phrase);
-  const hits = eligibleTextNodes(root, ranges).flatMap((n) => ((n.data ?? "").match(re) ?? []).map(() => n));
+  const hits = eligibleTextNodes(root, ranges).flatMap((n) => linkableMatches(n.data ?? "", re).map(() => n));
   const node = only(hits);
   if (!node) return null;
 
-  // Locate the phrase in the source text as written (plain or entity-escaped).
+  // Locate the phrase in the source text as written (plain or entity-escaped). Every raw
+  // occurrence counts, so one inside a shortcode or cutting through an entity
+  // (`&copy;` for "copy") makes the match ambiguous and the edit is refused.
   const loc = node.sourceCodeLocation!;
   const raw = html.slice(loc.startOffset, loc.endOffset);
   const variants = [...new Set([phrase, escapeHtml(phrase)])];
-  const found = variants.flatMap((v) =>
-    [...raw.matchAll(phraseRegex(v))].map((m) => ({ index: m.index ?? 0, text: m[0] })),
-  );
+  const found = variants
+    .flatMap((v) => [...raw.matchAll(phraseRegex(v))].map((m) => ({ index: m.index ?? 0, text: m[0] })))
+    .filter((m) => !cutsEntity(raw, m.index, m.index + m.text.length));
+  if (found.some((m) => inShortcode(raw, m.index, m.index + m.text.length))) return null;
   const match = only(found);
   if (!match) return null;
   const start = loc.startOffset + match.index;

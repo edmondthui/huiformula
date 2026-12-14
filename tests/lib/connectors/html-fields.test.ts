@@ -70,6 +70,15 @@ describe("readFieldFromHtml", () => {
     expect(readHtmlField("broken_link_fix", t({ linkHref: "https://example.com/broken/" }), fixed).ok).toBe(false);
   });
 
+  it("M4: a removed link is only 'fixed' when its text appears once in the body, chrome ignored", () => {
+    const target = t({ linkHref: "https://example.com/broken/", anchorText: "Shop" });
+    const page = (body: string) =>
+      `<html><body><nav><a href="/shop/">Shop</a> Shop</nav><header>Shop</header>${body}<aside>Shop</aside><footer>Shop</footer></body></html>`;
+    expect(readHtmlField("broken_link_fix", target, page("<main><p>Nothing here.</p></main>")).ok).toBe(false);
+    expect(readFieldFromHtml("broken_link_fix", target, page("<main><p>Visit the Shop today.</p></main>"))).toBe("Shop");
+    expect(readHtmlField("broken_link_fix", target, page("<main><p>Shop and Shop.</p></main>")).ok).toBe(false);
+  });
+
   it("reads a section by heading text", () => {
     const s = readFieldFromHtml("content_edit", t({ sectionHeading: "How to brew" }), PAGE);
     expect(s).toBe("<p>Use coarse grounds.</p>\n<h3>Ratio</h3><p>1:8</p>");

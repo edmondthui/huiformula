@@ -284,3 +284,28 @@ describe("real-world edge cases", () => {
     expect(unwrapLink('<p><a href="/x">a</a> b<p>c', "/x")).toBe("<p>a b<p>c");
   });
 });
+
+describe("review round 1 regressions", () => {
+  it("I2: never links text inside shortcode attributes", () => {
+    const html = '<p>[et_pb_button button_text="Cold brew guide" url="/x"]</p>';
+    expect(linkPhrase(html, "Cold brew", "/c")).toBeNull();
+    expect(linkPhrase('<p>[caption]Cold brew[/caption]</p>', "Cold brew", "/c")).toBeNull();
+    expect(linkPhrase('<p>[gallery title="Cold brew"] Cold brew is great.</p>', "Cold brew", "/c")).toBeNull();
+    // A phrase outside any brackets is still linkable, even next to a footnote like [1].
+    expect(linkPhrase("<p>Cold brew is great [1].</p>", "Cold brew", "/c")).toBe(
+      '<p><a href="/c">Cold brew</a> is great [1].</p>',
+    );
+  });
+
+  it("M1: refuses /\\host and //host hrefs", () => {
+    expect(linkPhrase("<p>café</p>", "café", "/\\evil.com")).toBeNull();
+    expect(linkPhrase("<p>café</p>", "café", "//evil.com")).toBeNull();
+    expect(linkPhrase("<p>café</p>", "café", "/ok")).toBe('<p><a href="/ok">café</a></p>');
+  });
+
+  it("M2: never splices inside a character reference", () => {
+    expect(linkPhrase("<p>&copy; &#99;opy</p>", "copy", "/c")).toBeNull();
+    expect(linkPhrase("<p>&copy; plain copy</p>", "copy", "/c")).toBe('<p>&copy; plain <a href="/c">copy</a></p>');
+    expect(linkPhrase("<p>Tom &amp; Jerry</p>", "Tom & Jerry", "/tj")).toBe('<p><a href="/tj">Tom &amp; Jerry</a></p>');
+  });
+});
