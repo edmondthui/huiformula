@@ -51,6 +51,13 @@ describe("moveSite", () => {
     await expect(moveSite(db, siteId, "new@example.com")).rejects.toThrow();
     expect(await owners()).toEqual({ site: "u-old", gsc: "u-old" });
   });
+  it("throws when the sites update matches no row, so the GSC connection cannot move alone", async () => {
+    // A trigger that skips the row stands in for the owner changing between plan and update.
+    await db.execute(`create or replace function skip_site() returns trigger as $$ begin return null; end $$ language plpgsql`);
+    await db.execute(`create trigger skip_site before update on sites for each row execute function skip_site()`);
+    await expect(moveSite(db, siteId, "new@example.com")).rejects.toThrow(/changed owner/);
+    expect(await owners()).toEqual({ site: "u-old", gsc: "u-old" });
+  });
   it("leaves free_audit_claims alone (it records who claimed the free audit)", async () => {
     const [run] = await db.insert(runs).values({ siteId, type: "audit", mode: "free", tokenBudget: 1 }).returning();
     await db.insert(freeAuditClaims).values({ userId: "u-old", domain: "example.com", ip: "1.2.3.4", runId: run.id });

@@ -15,7 +15,7 @@ const FILTERS: { id: Filter; label: string }[] = [
 
 function Change({ row }: { row: RankingRow }) {
   const prev = row.previous;
-  if (prev === "no_previous_window") return <span className="text-muted-foreground">Not measured</span>;
+  if (prev === "no_previous_window") return <span className="text-muted-foreground">Not measured (no earlier period yet)</span>;
   if (prev === "not_in_top_1000") return <span className="text-muted-foreground">Not in top 1,000 last period</span>;
   const delta = prev.position - row.position; // positive = moved up the results
   if (Math.abs(delta) < 0.05) return <span className="text-muted-foreground">No change</span>;
@@ -73,7 +73,7 @@ export function RankingsTable({ rows, truncated = false }: { rows: RankingRow[];
           className="w-64 rounded-md border bg-background px-3 py-1.5 text-sm"
         />
       </div>
-      {truncated ? <p className="text-sm text-muted-foreground">Showing Google&apos;s top 1,000 queries.</p> : null}
+      {truncated ? <p className="text-sm text-muted-foreground">Showing Google&apos;s top 1,000 rows for this period.</p> : null}
       <div className="overflow-x-auto rounded-xl border bg-card">
         <table className="w-full text-left text-sm">
           <thead className="text-muted-foreground">

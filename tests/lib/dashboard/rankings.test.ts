@@ -59,15 +59,31 @@ describe("buildRankings", () => {
     expect(opp).toEqual({ at: true, below: false, deep: true, top: false, far: false });
   });
 
-  it("aggregates per query to the page with most clicks", async () => {
+  it("aggregates per query: summed clicks/impressions, ctr, weighted position, top-clicks page", async () => {
     await connect();
     await win("current", [
-      row("q", { page: "https://example.com/low", clicks: 2, position: 8 }),
-      row("q", { page: "https://example.com/high", clicks: 9, position: 2 }),
+      row("q", { page: "https://example.com/low", clicks: 2, impressions: 100, position: 8 }),
+      row("q", { page: "https://example.com/high", clicks: 8, impressions: 300, position: 4 }),
+      row("z", { clicks: 0, impressions: 0, position: 12 }),
     ]);
     const v = await buildRankings(db, siteId);
-    expect(v.rows).toHaveLength(1);
-    expect(v.rows[0]).toMatchObject({ page: "https://example.com/high", clicks: 9, position: 2, band: "1-3" });
+    const q = v.rows.find((r) => r.query === "q")!;
+    expect(q).toMatchObject({ page: "https://example.com/high", clicks: 10, impressions: 400, ctr: 10 / 400, band: "4-10" });
+    expect(q.position).toBeCloseTo((8 * 100 + 4 * 300) / 400);
+    expect(v.rows.find((r) => r.query === "z")).toMatchObject({ ctr: 0, impressions: 0 });
+  });
+
+  it("opportunity uses summed impressions", async () => {
+    await connect();
+    await win("current", [row("q", { impressions: 60, position: 6 }), row("q", { page: "https://example.com/b", impressions: 60, position: 6 })]);
+    expect((await buildRankings(db, siteId)).rows[0]).toMatchObject({ impressions: 120, opportunity: true });
+  });
+
+  it("aggregates the previous window the same way before matching", async () => {
+    await connect();
+    await win("current", [row("q", { clicks: 5 })]);
+    await win("previous", [row("q", { clicks: 3, impressions: 100, position: 10 }), row("q", { page: "https://example.com/b", clicks: 1, impressions: 100, position: 20 })]);
+    expect((await buildRankings(db, siteId)).rows[0].previous).toEqual({ position: 15, clicks: 4 });
   });
 
   it("matches the previous window by query, and reports absent and missing previous", async () => {

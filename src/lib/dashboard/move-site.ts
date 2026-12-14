@@ -26,7 +26,13 @@ export async function moveSite(db: Db, siteId: string, toEmail: string): Promise
   return db.transaction(async (tx) => {
     const plan = await planMoveSite(tx, siteId, toEmail);
     if (plan.fromId === plan.toId) return { moved: false, from: plan.from, to: plan.to };
-    await tx.update(sites).set({ accountId: plan.toId }).where(and(eq(sites.id, siteId), eq(sites.accountId, plan.fromId)));
+    const updated = await tx
+      .update(sites)
+      .set({ accountId: plan.toId })
+      .where(and(eq(sites.id, siteId), eq(sites.accountId, plan.fromId)))
+      .returning({ id: sites.id });
+    // The owner changed between plan and update: throw so the transaction rolls back and gsc_connections cannot move alone.
+    if (updated.length === 0) throw new Error(`Site ${siteId} changed owner during the move; nothing was changed.`);
     await tx.update(gscConnections).set({ accountId: plan.toId }).where(eq(gscConnections.siteId, siteId));
     return { moved: true, from: plan.from, to: plan.to };
   });

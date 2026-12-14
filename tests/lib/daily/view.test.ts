@@ -24,7 +24,7 @@ async function addDaily(siteId: string, localDate: string, score: number | null)
   const [r] = await db.insert(runs).values({ siteId, type: "daily", mode: "paid", tokenBudget: 0, status: "succeeded", localDate }).returning();
   await db.insert(dailyReadouts).values({ runId: r.id, siteId, data: readout(localDate, score) });
 }
-const view = (siteId: string, account = "acct", email = "owner@example.com") => buildSiteView(db, siteId, account, NOW, email);
+const view = (siteId: string, account = "acct", email = "owner@example.com", beta = true) => buildSiteView(db, siteId, account, NOW, email, beta);
 
 describe("buildSiteView", () => {
   it("returns null for a non-owner and for a malformed id", async () => {
@@ -39,6 +39,13 @@ describe("buildSiteView", () => {
     const s2 = await addSite({ lastDailySuccessAt: hoursAgo(49) });
     await db.insert(runs).values({ siteId: s2.id, type: "daily", mode: "paid", tokenBudget: 0, status: "failed", localDate: "2026-12-12", error: "HUI could not complete this run.", finishedAt: hoursAgo(5) });
     expect((await view(s2.id))?.missedRun).toEqual({ lastSuccessAt: hoursAgo(49).toISOString(), lastFailure: "HUI could not complete this run." });
+  });
+
+  it("non-beta owner with daily_enabled=true: not enabled, no missed-run warning", async () => {
+    const s = await addSite({ lastDailySuccessAt: hoursAgo(72) });
+    const v = await view(s.id, "acct", "owner@example.com", false);
+    expect(v?.dailyEnabled).toBe(false);
+    expect(v?.missedRun).toBeNull();
   });
 
   it("no success yet: warns only while daily is enabled", async () => {

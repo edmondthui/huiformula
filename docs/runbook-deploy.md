@@ -80,6 +80,15 @@ client-controlled.
 
 Later deploys: migrate first, then deploy the worker, then Vercel.
 
+### Plan 4 deploy (signed-in dashboard)
+
+No migration. Order matters:
+
+1. Set `HUI_BETA_EMAILS` (comma-separated) in Vercel AND in the shell you deploy the worker from. Unset means no daily runs for anyone.
+2. Confirm the founder's `user.email_verified = true` (daily runs and beta add-site require a verified email).
+3. Deploy the worker from the branch BEFORE merging to main. Main auto-deploys Vercel, and an old worker fails beta runs.
+4. Then merge to main.
+
 ## Pre-deploy checks (local, no external services)
 
 ```sh

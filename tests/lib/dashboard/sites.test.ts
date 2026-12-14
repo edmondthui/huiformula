@@ -35,15 +35,15 @@ describe("listSiteCards", () => {
     const a1 = await addSite({ domain: "a.com", createdAt: hoursAgo(5) });
     const a2 = await addSite({ domain: "a.com", createdAt: hoursAgo(2) });
     await addSite({ accountId: "other", domain: "a.com" });
-    const cards = await listSiteCards(db, "acct", NOW);
+    const cards = await listSiteCards(db, "acct", NOW, true);
     expect(cards.map((c) => c.siteId)).toEqual([a1.id, a2.id, cards[2].siteId]);
     expect(cards.map((c) => c.domain)).toEqual(["a.com", "a.com", "b.com"]);
-    expect(await listSiteCards(db, "nobody", NOW)).toEqual([]);
+    expect(await listSiteCards(db, "nobody", NOW, true)).toEqual([]);
   });
 
   it("never-audited site has a null score and no audit link", async () => {
     await addSite();
-    const [c] = await listSiteCards(db, "acct", NOW);
+    const [c] = await listSiteCards(db, "acct", NOW, true);
     expect(c.score).toBeNull();
     expect(c.scoreReason).toBeNull();
     expect(c.latestAuditRunId).toBeNull();
@@ -55,9 +55,25 @@ describe("listSiteCards", () => {
     const s = await addSite();
     await addAudit(s.id, 50, hoursAgo(100));
     const latest = await addAudit(s.id, 62, hoursAgo(10));
-    const [c] = await listSiteCards(db, "acct", NOW);
+    const [c] = await listSiteCards(db, "acct", NOW, true);
     expect(c.score).toEqual({ value: 62, partial: false, source: "audit", at: hoursAgo(10).toISOString() });
     expect(c.latestAuditRunId).toBe(latest.id);
+  });
+
+  it("non-beta owner with daily_enabled=true: not enabled, not missed", async () => {
+    await addSite({ dailyEnabled: true });
+    const [c] = await listSiteCards(db, "acct", NOW, false);
+    expect(c.daily.enabled).toBe(false);
+    expect(c.daily.missed).toBe(false);
+  });
+
+  it("audit-sourced null score carries the audit's first not-measured reason", async () => {
+    const s = await addSite();
+    const [r] = await db.insert(runs).values({ siteId: s.id, type: "audit", mode: "free", tokenBudget: 0, status: "succeeded", finishedAt: hoursAgo(2) }).returning();
+    await db.insert(auditReports).values({ runId: r.id, score: null, partial: false, categoryScores: {}, actionPlan: [], notMeasured: [{ what: "Site", reason: "HUI couldn't reach the site" }] });
+    const [c] = await listSiteCards(db, "acct", NOW, true);
+    expect(c.score).toMatchObject({ value: null, source: "audit" });
+    expect(c.scoreReason).toBe("HUI couldn't reach the site");
   });
 
   it("prefers the latest daily score over the audit score", async () => {
@@ -65,7 +81,7 @@ describe("listSiteCards", () => {
     await addAudit(s.id, 62, hoursAgo(10));
     await addDaily(s.id, "2026-12-12", readout("2026-12-12", 70));
     await addDaily(s.id, "2026-12-13", readout("2026-12-13", 75));
-    const [c] = await listSiteCards(db, "acct", NOW);
+    const [c] = await listSiteCards(db, "acct", NOW, true);
     expect(c.score).toEqual({ value: 75, partial: false, source: "daily", at: "2026-12-13" });
     expect(c.scoreReason).toBeNull();
     expect(c.daily).toMatchObject({ enabled: true, lastRunStatus: "succeeded", missed: false });
@@ -76,7 +92,7 @@ describe("listSiteCards", () => {
     const s = await addSite();
     await addAudit(s.id, 62, hoursAgo(10));
     await addDaily(s.id, "2026-12-13", readout("2026-12-13", null, { reachability: "blocked", notMeasured: [{ what: "Site", reason: "robots.txt disallowed HUI." }] }));
-    const [c] = await listSiteCards(db, "acct", NOW);
+    const [c] = await listSiteCards(db, "acct", NOW, true);
     expect(c.score?.value).toBeNull();
     expect(c.score?.source).toBe("daily");
     expect(c.scoreReason).toBe("robots.txt disallowed HUI.");
@@ -87,7 +103,7 @@ describe("listSiteCards", () => {
     const b = await addSite({ domain: "b.com" });
     await addDaily(a.id, "2026-12-13", readout("2026-12-13", null, { reachability: "unreachable" }));
     await addDaily(b.id, "2026-12-13", readout("2026-12-13", null, { reachability: "blocked" }));
-    const cards = await listSiteCards(db, "acct", NOW);
+    const cards = await listSiteCards(db, "acct", NOW, true);
     expect(cards[0].scoreReason).toBe("HUI couldn't reach the site");
     expect(cards[1].scoreReason).toBe("The site blocked HUI's crawler");
   });
@@ -96,7 +112,7 @@ describe("listSiteCards", () => {
     const s = await addSite({ dailyEnabled: true, lastDailySuccessAt: hoursAgo(30) });
     await addDaily(s.id, "2026-12-12", readout("2026-12-12", 70));
     await addDaily(s.id, "2026-12-13", readout("2026-12-13", null), "failed");
-    const [c] = await listSiteCards(db, "acct", NOW);
+    const [c] = await listSiteCards(db, "acct", NOW, true);
     expect(c.daily.lastRunStatus).toBe("failed");
     expect(c.daily.lastRunAt).toBe(hoursAgo(1).toISOString());
     expect(c.score?.value).toBe(70);
@@ -107,7 +123,7 @@ describe("listSiteCards", () => {
     await addSite({ domain: "b.com", dailyEnabled: true, lastDailySuccessAt: hoursAgo(49) });
     await addSite({ domain: "c.com", dailyEnabled: true });
     await addSite({ domain: "d.com", dailyEnabled: false, lastDailySuccessAt: hoursAgo(200) });
-    const cards = await listSiteCards(db, "acct", NOW);
+    const cards = await listSiteCards(db, "acct", NOW, true);
     expect(cards.map((c) => c.daily.missed)).toEqual([false, true, true, false]);
   });
 
@@ -120,7 +136,7 @@ describe("listSiteCards", () => {
     await mk("b.com", { status: "active", property: null });
     await mk("c.com", { status: "revoked", property: "sc-domain:c.com" });
     await mk("d.com", null);
-    const cards = await listSiteCards(db, "acct", NOW);
+    const cards = await listSiteCards(db, "acct", NOW, true);
     expect(cards.map((c) => c.gscConnected)).toEqual([true, false, false, false]);
   });
 });

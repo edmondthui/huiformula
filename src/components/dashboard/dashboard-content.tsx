@@ -41,7 +41,7 @@ export function DashboardView({ cards, beta, add }: { cards: SiteCardData[]; bet
 export async function DashboardContent({ add }: { add?: { reason?: string; site?: string } } = {}) {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent("/dashboard")}`);
-  const cards = await listSiteCards(db, user.id, new Date());
+  const cards = await listSiteCards(db, user.id, new Date(), isBetaUser(user.email));
   return (
     <DashboardView
       cards={cards}

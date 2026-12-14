@@ -33,6 +33,12 @@ describe("SiteCard", () => {
     expect(screen.queryByText("0")).toBeNull();
   });
 
+  it("audit-sourced null score reads No score (not today)", () => {
+    renderCard(card({ score: { value: null, partial: false, source: "audit", at: "2026-12-12" }, scoreReason: "HUI couldn't reach the site" }));
+    expect(screen.getByText("No score")).toBeTruthy();
+    expect(screen.queryByText("No score today")).toBeNull();
+  });
+
   it("says not measured when a null score has no reason", () => {
     renderCard(card({ score: { value: null, partial: false, source: "daily", at: "2026-12-12" }, scoreReason: null }));
     expect(screen.getByText("No score today")).toBeTruthy();

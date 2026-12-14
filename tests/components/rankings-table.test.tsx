@@ -22,7 +22,7 @@ describe("RankingsTable", () => {
     expect(red.getByText("Up 2.0")).toBeTruthy();
     expect(within(screen.getByRole("row", { name: /blue shoes/ })).getByText("Down 1.0")).toBeTruthy();
     expect(within(screen.getByRole("row", { name: /green hats/ })).getByText("Not in top 1,000 last period")).toBeTruthy();
-    expect(within(screen.getByRole("row", { name: /tiny/ })).getByText("Not measured")).toBeTruthy();
+    expect(within(screen.getByRole("row", { name: /tiny/ })).getByText("Not measured (no earlier period yet)")).toBeTruthy();
   });
 
   it("filters by band and opportunities", () => {
@@ -45,8 +45,8 @@ describe("RankingsTable", () => {
 
   it("shows the truncation note only when truncated", () => {
     const { rerender } = render(<RankingsTable rows={rows} truncated />);
-    expect(screen.getByText("Showing Google's top 1,000 queries.")).toBeTruthy();
+    expect(screen.getByText("Showing Google's top 1,000 rows for this period.")).toBeTruthy();
     rerender(<RankingsTable rows={rows} />);
-    expect(screen.queryByText("Showing Google's top 1,000 queries.")).toBeNull();
+    expect(screen.queryByText("Showing Google's top 1,000 rows for this period.")).toBeNull();
   });
 });

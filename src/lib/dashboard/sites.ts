@@ -31,8 +31,8 @@ function nullScoreReason(readout: DailyReadout): string | null {
   return own ?? REACHABILITY_REASON[readout.reachability];
 }
 
-/** One card per site the account owns (duplicates by domain are listed separately), ordered by domain then created. */
-export async function listSiteCards(db: Db, accountId: string, now: Date): Promise<SiteCard[]> {
+/** One card per site (daily status reflects entitlement: `beta` is the owner's beta status) the account owns (duplicates by domain are listed separately), ordered by domain then created. */
+export async function listSiteCards(db: Db, accountId: string, now: Date, beta: boolean): Promise<SiteCard[]> {
   const owned = await db
     .select()
     .from(sites)
@@ -54,7 +54,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date): Promi
       .where(and(inArray(runs.siteId, ids), eq(runs.type, "daily"), eq(runs.status, "succeeded")))
       .orderBy(runs.siteId, desc(runs.localDate)),
     db
-      .selectDistinctOn([runs.siteId], { siteId: runs.siteId, runId: runs.id, score: auditReports.score, partial: auditReports.partial, finishedAt: runs.finishedAt, createdAt: auditReports.createdAt })
+      .selectDistinctOn([runs.siteId], { siteId: runs.siteId, runId: runs.id, score: auditReports.score, partial: auditReports.partial, notMeasured: auditReports.notMeasured, finishedAt: runs.finishedAt, createdAt: auditReports.createdAt })
       .from(runs)
       .innerJoin(auditReports, eq(auditReports.runId, runs.id))
       .where(and(inArray(runs.siteId, ids), eq(runs.type, "audit"), eq(runs.status, "succeeded")))
@@ -84,8 +84,10 @@ export async function listSiteCards(db: Db, accountId: string, now: Date): Promi
       if (readout.score.score === null) scoreReason = nullScoreReason(readout);
     } else if (audit) {
       score = { value: audit.score, partial: audit.partial, source: "audit", at: (audit.finishedAt ?? audit.createdAt).toISOString() };
+      if (audit.score === null) scoreReason = (audit.notMeasured as { reason?: string }[] | null)?.find((n) => n.reason)?.reason ?? null;
     }
 
+    const effectiveEnabled = site.dailyEnabled && beta;
     const lastAt = last ? (last.finishedAt ?? last.startedAt) : null;
     return {
       siteId: site.id,
@@ -93,10 +95,10 @@ export async function listSiteCards(db: Db, accountId: string, now: Date): Promi
       score,
       scoreReason,
       daily: {
-        enabled: site.dailyEnabled,
+        enabled: effectiveEnabled,
         lastRunStatus: last?.status ?? null,
         lastRunAt: lastAt ? lastAt.toISOString() : (last?.localDate ?? null),
-        missed: isMissedRun(site, now),
+        missed: isMissedRun({ ...site, dailyEnabled: effectiveEnabled }, now),
       },
       gscConnected: gsc?.status === "active" && !!gsc.property,
       latestAuditRunId: audit?.runId ?? null,

@@ -33,14 +33,48 @@ export function bandFor(position: number): PositionBand {
   return "21+";
 }
 
-/** One row per query: the page row with the most clicks (ties: more impressions). */
-function bestPerQuery(rows: GscRow[]): Map<string, GscRow> {
-  const best = new Map<string, GscRow>();
+interface QueryAgg {
+  query: string;
+  page: string;
+  clicks: number;
+  impressions: number;
+  ctr: number;
+  position: number;
+}
+
+/**
+ * One aggregate per query across its page rows: clicks and impressions are summed, ctr = clicks / impressions
+ * (0 impressions -> 0), position is the impression-weighted average, and page is the row with the most clicks
+ * (ties: more impressions).
+ */
+function aggregateByQuery(rows: GscRow[]): Map<string, QueryAgg> {
+  const acc = new Map<string, { clicks: number; impressions: number; weighted: number; plain: number; n: number; best: GscRow }>();
   for (const r of rows) {
-    const cur = best.get(r.query);
-    if (!cur || r.clicks > cur.clicks || (r.clicks === cur.clicks && r.impressions > cur.impressions)) best.set(r.query, r);
+    const cur = acc.get(r.query);
+    if (!cur) {
+      acc.set(r.query, { clicks: r.clicks, impressions: r.impressions, weighted: r.position * r.impressions, plain: r.position, n: 1, best: r });
+      continue;
+    }
+    cur.clicks += r.clicks;
+    cur.impressions += r.impressions;
+    cur.weighted += r.position * r.impressions;
+    cur.plain += r.position;
+    cur.n += 1;
+    if (r.clicks > cur.best.clicks || (r.clicks === cur.best.clicks && r.impressions > cur.best.impressions)) cur.best = r;
   }
-  return best;
+  const out = new Map<string, QueryAgg>();
+  for (const [query, a] of acc) {
+    out.set(query, {
+      query,
+      page: a.best.page,
+      clicks: a.clicks,
+      impressions: a.impressions,
+      ctr: a.impressions > 0 ? a.clicks / a.impressions : 0,
+      // Zero total impressions leaves no weight: fall back to the plain mean.
+      position: a.impressions > 0 ? a.weighted / a.impressions : a.plain / a.n,
+    });
+  }
+  return out;
 }
 
 export async function buildRankings(db: Db, siteId: string): Promise<RankingsView> {
@@ -56,8 +90,8 @@ export async function buildRankings(db: Db, siteId: string): Promise<RankingsVie
   const [current, previous] = await Promise.all([load("current"), load("previous")]);
   if (!current || current.rows.length === 0) return { state: "no_data_yet", window: null, truncated: false, rows: [] };
 
-  const prev = previous && previous.rows.length > 0 ? bestPerQuery(previous.rows) : null;
-  const rows: RankingRow[] = [...bestPerQuery(current.rows).values()].map((r) => {
+  const prev = previous && previous.rows.length > 0 ? aggregateByQuery(previous.rows) : null;
+  const rows: RankingRow[] = [...aggregateByQuery(current.rows).values()].map((r) => {
     const band = bandFor(r.position);
     const p = prev?.get(r.query);
     return {

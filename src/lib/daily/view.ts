@@ -33,9 +33,10 @@ export interface SiteView {
 
 /**
  * Everything the site page shows, or null when the site does not exist or is not owned by
- * `accountId` (the page answers 404). `email` is the signed-in user's email (Search Console beta gate).
+ * `accountId` (the page answers 404). `email` is the signed-in user's email (Search Console beta gate); `beta` is whether the owner is on the HUI beta list
+ * (daily checks only run for them, so a non-beta owner's site is never "enabled" or "missed").
  */
-export async function buildSiteView(db: Db, siteId: string, accountId: string, now: Date, email: string): Promise<SiteView | null> {
+export async function buildSiteView(db: Db, siteId: string, accountId: string, now: Date, email: string, beta: boolean): Promise<SiteView | null> {
   if (!UUID.test(siteId)) return null;
   const [site] = await db.select().from(sites).where(and(eq(sites.id, siteId), eq(sites.accountId, accountId)));
   if (!site) return null;
@@ -50,7 +51,8 @@ export async function buildSiteView(db: Db, siteId: string, accountId: string, n
   const readouts = rows.map((r) => ({ localDate: r.localDate ?? (r.data as DailyReadout).localDate, data: r.data as DailyReadout }));
 
   const last = site.lastDailySuccessAt;
-  const stale = isMissedRun(site, now);
+  const effectiveEnabled = site.dailyEnabled && beta;
+  const stale = isMissedRun({ ...site, dailyEnabled: effectiveEnabled }, now);
   let missedRun: SiteView["missedRun"] = null;
   if (stale) {
     const [failed] = await db
@@ -72,7 +74,7 @@ export async function buildSiteView(db: Db, siteId: string, accountId: string, n
     siteId,
     url: site.url,
     domain: site.domain,
-    dailyEnabled: site.dailyEnabled,
+    dailyEnabled: effectiveEnabled,
     latestReadout: readouts[0]?.data ?? null,
     scoreTrend: readouts
       .map((r) => ({ localDate: r.localDate, score: r.data.score.score, partial: r.data.score.partial }))

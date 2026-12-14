@@ -1,13 +1,14 @@
 import { DailyReadoutView, MissedRunBanner, ScoreTrend } from "@/components/site/readout";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView } from "@/lib/daily/view";
+import { isBetaUser } from "@/lib/beta";
 import { db } from "@/lib/db/client";
 import { notFound } from "next/navigation";
 
 export async function OverviewContent({ params }: { params: Promise<{ siteId: string }> }) {
   const { siteId } = await params;
   const { user } = await requireSiteContext(siteId, `/sites/${siteId}`);
-  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email);
+  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, isBetaUser(user.email));
   if (!view) notFound();
   return (
     <div className="space-y-6">

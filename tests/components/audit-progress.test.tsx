@@ -35,6 +35,16 @@ describe("AuditProgress failed state", () => {
     expect(link).toHaveAttribute("href", "/?url=https%3A%2F%2Fexample.com%2F");
   });
 
+  it("beta run: Back to HUI goes to the dashboard", () => {
+    render(<AuditProgress {...props} mode="beta" initialStatus="failed" realtime={null} />);
+    expect(within(screen.getByRole("alert")).getByRole("link", { name: "Back to HUI" })).toHaveAttribute("href", "/dashboard");
+  });
+
+  it("paid run: Back to HUI keeps /", () => {
+    render(<AuditProgress {...props} mode="paid" initialStatus="failed" realtime={null} />);
+    expect(within(screen.getByRole("alert")).getByRole("link", { name: "Back to HUI" })).toHaveAttribute("href", "/");
+  });
+
   it("paid run: no free-audit offer", () => {
     render(<AuditProgress {...props} mode="paid" initialStatus="failed" realtime={null} />);
     expect(within(screen.getByRole("alert")).queryByRole("link", { name: /free audit/i })).toBeNull();

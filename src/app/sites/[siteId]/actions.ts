@@ -14,7 +14,7 @@ export async function selectGscProperty(formData: FormData): Promise<void> {
   const siteId = String(formData.get("siteId") ?? "");
   const property = String(formData.get("property") ?? "");
   const user = await getSessionUser(await headers());
-  if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/sites/${siteId}`)}`);
+  if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/sites/${siteId}/settings`)}`);
 
   let allowed: string[] | null = null;
   try {
