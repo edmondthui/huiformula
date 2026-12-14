@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { setupCatalog, type CatalogStripe } from "@/lib/billing/catalog-setup";
 
 type P = { id: string; metadata: Record<string, string>; name: string; active?: boolean };
-type Pr = { id: string; lookup_key: string; unit_amount: number; product: string; recurring: { interval: string }; tax_behavior: string; transfer_lookup_key?: boolean; currency: string };
+type Pr = { id: string; active?: boolean; currency: string; lookup_key: string | null; unit_amount: number; product: string; recurring: { interval: string }; tax_behavior: string; transfer_lookup_key?: boolean };
 
 function fake() {
   const products: P[] = [];
@@ -20,12 +20,26 @@ function fake() {
         products.push(p);
         return p as never;
       },
+      update: async (id, params) => {
+        const p = products.find((x) => x.id === id)!;
+        p.active = params.active;
+        return p as never;
+      },
     },
     prices: {
-      list: async ({ lookup_keys }) => ({ data: prices.filter((p) => lookup_keys.includes(p.lookup_key)) as never }),
+      // Like Stripe: no `active` filter, so inactive prices come back too.
+      list: async ({ lookup_keys }) => ({ data: prices.filter((p) => p.lookup_key && lookup_keys.includes(p.lookup_key)) as never }),
       create: async (params) => {
-        const p = { id: `price_${++n}`, ...params } as unknown as Pr;
+        const holder = prices.find((x) => x.lookup_key === params.lookup_key);
+        if (holder && !params.transfer_lookup_key) throw new Error(`The price lookup_key ${params.lookup_key} is already in use`);
+        if (holder) holder.lookup_key = null;
+        const p = { id: `price_${++n}`, active: true, ...params } as unknown as Pr;
         prices.push(p);
+        return p as never;
+      },
+      update: async (id, params) => {
+        const p = prices.find((x) => x.id === id)!;
+        p.active = params.active;
         return p as never;
       },
     },
@@ -84,5 +98,70 @@ describe("setupCatalog", () => {
     expect(f.prices.find((p) => p.lookup_key === "hui_starter_monthly")!.product).toBe("prod_old");
     expect(f.prices.find((p) => p.lookup_key === "hui_pro_monthly")!.product).toBe("prod_pro");
     expect(r.created).toBe(2 + 8 + 1);
+  });
+
+  const seed = (f: ReturnType<typeof fake>, over: Partial<Pr>) => {
+    f.products.push({ id: "prod_s", name: "Starter", metadata: { hui_product: "starter" } });
+    f.prices.push({ id: "price_old", active: true, currency: "usd", lookup_key: "hui_starter_monthly", unit_amount: 4900, product: "prod_s", recurring: { interval: "month" }, tax_behavior: "exclusive", ...over });
+  };
+
+  it("does not reuse a price whose amount differs: creates the right one, moves the key, says so once", async () => {
+    const f = fake();
+    seed(f, { unit_amount: 3900 });
+    const log: string[] = [];
+    const r = await setupCatalog(f.client, (l) => log.push(l));
+    const fresh = f.prices.find((p) => p.lookup_key === "hui_starter_monthly")!;
+    expect(fresh.id).not.toBe("price_old");
+    expect(fresh.unit_amount).toBe(4900);
+    expect(fresh.transfer_lookup_key).toBe(true);
+    expect(r.priceIds.hui_starter_monthly).toBe(fresh.id);
+    expect(f.prices.find((p) => p.id === "price_old")!.lookup_key).toBeNull();
+    expect(log).toEqual(["Price hui_starter_monthly moved off price_old: $39 USD/month -> $49 USD/month."]);
+    // Fixed catalog: a second run is a no-op.
+    const again: string[] = [];
+    expect((await setupCatalog(f.client, (l) => again.push(l))).created).toBe(0);
+    expect(again).toEqual([]);
+  });
+
+  it("replaces a price with the wrong currency or interval", async () => {
+    for (const over of [{ currency: "eur" }, { recurring: { interval: "year" } }]) {
+      const f = fake();
+      seed(f, over);
+      const log: string[] = [];
+      await setupCatalog(f.client, (l) => log.push(l));
+      expect(f.prices.find((p) => p.lookup_key === "hui_starter_monthly")!.id).not.toBe("price_old");
+      expect(log).toHaveLength(1);
+      expect(log[0]).toMatch(/^Price hui_starter_monthly moved off price_old: /);
+    }
+  });
+
+  it("reactivates an inactive price that is otherwise right, instead of failing on its lookup key", async () => {
+    const f = fake();
+    seed(f, { active: false });
+    const log: string[] = [];
+    const r = await setupCatalog(f.client, (l) => log.push(l));
+    expect(f.prices.find((p) => p.id === "price_old")!.active).toBe(true);
+    expect(r.priceIds.hui_starter_monthly).toBe("price_old");
+    expect(f.prices.filter((p) => p.lookup_key === "hui_starter_monthly")).toHaveLength(1);
+    expect(log).toEqual(["Price hui_starter_monthly (price_old) was inactive: reactivated."]);
+  });
+
+  it("replaces an inactive price with the wrong amount", async () => {
+    const f = fake();
+    seed(f, { active: false, unit_amount: 100 });
+    await setupCatalog(f.client, () => {});
+    const holders = f.prices.filter((p) => p.lookup_key === "hui_starter_monthly");
+    expect(holders).toHaveLength(1);
+    expect(holders[0].unit_amount).toBe(4900);
+    expect(holders[0].active).toBe(true);
+  });
+
+  it("reactivates an archived product it reuses", async () => {
+    const f = fake();
+    f.products.push({ id: "prod_old", name: "Starter", metadata: { hui_product: "starter" }, active: false });
+    const log: string[] = [];
+    await setupCatalog(f.client, (l) => log.push(l));
+    expect(f.products.find((p) => p.id === "prod_old")!.active).toBe(true);
+    expect(log).toEqual(["Product starter (prod_old) was archived: reactivated."]);
   });
 });
