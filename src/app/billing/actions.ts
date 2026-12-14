@@ -13,6 +13,7 @@ import {
   foundingCouponValid,
   getOrCreateCustomer,
   hasAccessSubscription,
+  isCouponRejected,
 } from "@/lib/billing/checkout";
 import { lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
 import { getPriceIdsByLookupKey, getStripe, isBillingConfigured } from "@/lib/billing/stripe";
@@ -59,20 +60,30 @@ export async function startCheckout(formData: FormData): Promise<void> {
     getPriceIdsByLookupKey(keys),
     planId === "agency" && intervalId === "year" ? foundingCouponValid(stripe) : Promise.resolve(false),
   ]);
-  const result = await createExclusiveCheckoutSession(db, stripe, user.id, {
-    ...buildCheckoutParams({
-      customerId,
-      accountId: user.id,
-      plan: planId,
-      interval: intervalId,
-      activeSites,
-      priceIds,
-      foundingValid,
-      baseUrl: billingBaseUrl(),
-      identifier: checkoutIdentifier(),
-    }),
-    customer: customerId,
-  });
+  const create = (withFounding: boolean) =>
+    createExclusiveCheckoutSession(db, stripe, user.id, {
+      ...buildCheckoutParams({
+        customerId,
+        accountId: user.id,
+        plan: planId,
+        interval: intervalId,
+        activeSites,
+        priceIds,
+        foundingValid: withFounding,
+        baseUrl: billingBaseUrl(),
+        identifier: checkoutIdentifier(),
+      }),
+      customer: customerId,
+    });
+  let result;
+  try {
+    result = await create(foundingValid);
+  } catch (err) {
+    // The founding coupon ran out between the validity check and the create: once more without it
+    // (promotion codes offered instead), rather than an error page.
+    if (!foundingValid || !isCouponRejected(err)) throw err;
+    result = await create(false);
+  }
   // Paid in another tab, or Stripe already has a live subscription the mirror hasn't caught up with:
   // the success page waits for the webhook instead of opening a second, payable Checkout.
   if (result.kind === "already_subscribed") redirect("/billing/success");

@@ -109,6 +109,31 @@ describe("startCheckout", () => {
     expect(params.allow_promotion_codes).toBe(true);
   });
 
+  it("founding coupon used up between the check and session create: retries once without it, offering promotion codes", async () => {
+    const couponGone = Object.assign(new Error("This coupon has expired."), { type: "StripeInvalidRequestError", code: "coupon_expired", param: "discounts[0][coupon]" });
+    stripe.checkout.sessions.create.mockRejectedValueOnce(couponGone);
+    await expect(startCheckout(form("agency", "year"))).rejects.toThrow("REDIRECT:https://checkout.stripe.com/c/pay/cs_1");
+    expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(2);
+    const [first, second] = stripe.checkout.sessions.create.mock.calls.map((c) => c[0]);
+    expect(first.discounts).toEqual([{ coupon: "founding-agency" }]);
+    expect(second).not.toHaveProperty("discounts");
+    expect(second.allow_promotion_codes).toBe(true);
+    expect(second.line_items).toEqual(first.line_items);
+  });
+
+  it("a coupon error on the retry, or any other Stripe error, is not retried", async () => {
+    const other = Object.assign(new Error("No such price"), { type: "StripeInvalidRequestError", code: "resource_missing", param: "line_items[0][price]" });
+    stripe.checkout.sessions.create.mockRejectedValueOnce(other);
+    await expect(startCheckout(form("agency", "year"))).rejects.toThrow("No such price");
+    expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
+
+    stripe.checkout.sessions.create.mockClear();
+    const couponGone = Object.assign(new Error("This coupon has expired."), { type: "StripeInvalidRequestError", code: "coupon_expired", param: "discounts[0][coupon]" });
+    stripe.checkout.sessions.create.mockRejectedValueOnce(couponGone).mockRejectedValueOnce(couponGone);
+    await expect(startCheckout(form("agency", "year"))).rejects.toThrow("This coupon has expired.");
+    expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(2);
+  });
+
   it("an account with an access-status subscription opens the Portal, never a second Checkout", async () => {
     await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_old" });
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "past_due", plan: "pro", interval: "month" });

@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
 import { billingCustomers, sites, subscriptions } from "@/lib/db/schema";
 import {
+  isCouponRejected,
   activeSiteCount,
   buildCheckoutParams,
   checkoutIdentifier,
@@ -293,5 +294,18 @@ describe("createExclusiveCheckoutSession", () => {
     f.api.checkout.sessions.expire.mockRejectedValueOnce(Object.assign(new Error("api down"), { type: "StripeAPIError" }));
     await expect(createExclusiveCheckoutSession(db, f.stripe, "acct_1", params)).rejects.toThrow("api down");
     expect(f.api.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("isCouponRejected", () => {
+  const stripeErr = (code: string, param?: string) => Object.assign(new Error("x"), { type: "StripeInvalidRequestError", code, param });
+  it("matches an expired coupon or a discounts param error", () => {
+    expect(isCouponRejected(stripeErr("coupon_expired"))).toBe(true);
+    expect(isCouponRejected(stripeErr("parameter_invalid_string", "discounts[0][coupon]"))).toBe(true);
+  });
+  it("ignores other Stripe errors and non-Stripe errors", () => {
+    expect(isCouponRejected(stripeErr("resource_missing", "line_items[0][price]"))).toBe(false);
+    expect(isCouponRejected(Object.assign(new Error("x"), { code: "coupon_expired" }))).toBe(false);
+    expect(isCouponRejected(null)).toBe(false);
   });
 });

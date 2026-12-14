@@ -70,6 +70,13 @@ export async function foundingCouponValid(stripe: Stripe): Promise<boolean> {
   }
 }
 
+/** Stripe refused a Checkout session because of its coupon (e.g. the founding coupon hit its redemption limit after `foundingCouponValid`). */
+export function isCouponRejected(err: unknown): boolean {
+  const e = err as { type?: unknown; code?: unknown; param?: unknown } | null;
+  if (e?.type !== "StripeInvalidRequestError") return false;
+  return e.code === "coupon_expired" || (typeof e.param === "string" && e.param.startsWith("discounts"));
+}
+
 export type CheckoutArgs = {
   customerId: string;
   accountId: string;
