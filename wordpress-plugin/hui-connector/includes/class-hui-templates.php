@@ -146,9 +146,10 @@ class HUI_Templates {
 	/**
 	 * POST /hui/v1/templates { post?, page? }
 	 *
-	 * Both fields are validated before anything is written. The response is
-	 * the templates read back, which may differ from what was sent if the
-	 * SEO plugin cleans its own settings on save.
+	 * Both fields are validated before anything is written. The templates
+	 * are read back afterwards; if one is not what was sent (for example
+	 * because the SEO plugin changed it while saving), the answer is a 500
+	 * with what is stored now, never a success.
 	 *
 	 * @param WP_REST_Request $request Request.
 	 * @return WP_REST_Response|WP_Error
@@ -168,6 +169,7 @@ class HUI_Templates {
 
 		$params  = HUI_Meta::request_params( $request );
 		$changes = array();
+		$sent    = array();
 		foreach ( array( 'post', 'page' ) as $which ) {
 			if ( array_key_exists( $which, $params ) ) {
 				$value = self::clean_template( $params[ $which ], $which );
@@ -175,6 +177,7 @@ class HUI_Templates {
 					return $value;
 				}
 				$changes[ $location[ $which ] ] = $value;
+				$sent[ $which ]                 = $value;
 			}
 		}
 		if ( empty( $changes ) ) {
@@ -204,6 +207,22 @@ class HUI_Templates {
 			update_option( $location['option'], $options );
 		}
 
-		return rest_ensure_response( self::state() );
+		$state = self::state();
+		foreach ( $sent as $which => $value ) {
+			if ( ( '' === $value ? null : $value ) !== $state[ $which ] ) {
+				return new WP_Error(
+					'hui_write_failed',
+					'The ' . $which . ' title template was not saved as sent.',
+					array(
+						'status' => 500,
+						'stored' => array(
+							'post' => $state['post'],
+							'page' => $state['page'],
+						),
+					)
+				);
+			}
+		}
+		return rest_ensure_response( $state );
 	}
 }

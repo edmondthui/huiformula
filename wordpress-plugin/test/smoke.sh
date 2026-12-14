@@ -306,6 +306,18 @@ site_level() {
   expect_json '.' '[]' "redirects list is empty again"
   [ "$(wp_last eval 'echo false === get_option( "hui_redirects" ) ? "gone" : "there";')" = "gone" ] || fail "hui_redirects option still exists with no redirects"
 
+  # a stored redirect never takes over a page that exists (as after an undone slug change):
+  # put one in the option directly, past the write check, and the page must still be served
+  wp eval "update_option( 'hui_redirects', array( '${target_path%/}' => array( 'to' => home_url( '/' ), 'created' => '2026-01-01T00:00:00Z' ) ), false );" >/dev/null
+  api GET /hui/v1/redirects
+  expect_json '[length, .[0].from]' "[1,\"${target_path%/}\"]" "redirect for a live page is in the option"
+  front GET "$target_path"
+  expect_code 200 "a live page with a stored redirect is still served"
+  [ -z "$(hdr Location)" ] || fail "a live page was redirected to '$(hdr Location)'"
+  front GET "${target_path%/}"
+  [ "$(hdr X-Redirect-By)" != "HUI Connector" ] || fail "a live page (no trailing slash) was redirected by HUI Connector"
+  wp option delete hui_redirects >/dev/null
+
   # cap: 500 entries
   wp eval '$m = array(); for ( $i = 0; $i < 500; $i++ ) { $m[ "/hui-cap-" . $i ] = array( "to" => home_url( "/" ), "created" => "2026-01-01T00:00:00Z" ); } update_option( "hui_redirects", $m, false );' >/dev/null
   api POST /hui/v1/redirects "{\"from\":\"/hui-cap-new\",\"to\":\"$target_url\"}"
@@ -554,11 +566,16 @@ $bad")"
   html_lacks 'HUITPL' "the template is gone from the post's title after restoring"
 
   # clear: null = the SEO plugin's built-in default applies; then put the original back
+  api POST /hui/v1/templates "$(jq -cn --arg p "$tpl_post" '{post:$p}')"
+  expect_code 200 "post template write before clear"
+  fetch_html "$post_id"
+  html_has "<title>[^<]*HUITPL-$MODE</title>" "the post's title uses the HUI template before the clear"
   api POST /hui/v1/templates '{"post":null}'
   expect_code 200 "post template clear"
   expect_json '{post:.post,page:.page}' "$(printf '%s' "$original" | jq -c '.post = null')" "post template clear (page untouched)"
   fetch_html "$post_id"
   html_has '<title>[^<]+</title>' "the post still has a title with the template cleared"
+  html_lacks "HUITPL-$MODE" "the HUI template text is gone from the post's title after the clear"
   api POST /hui/v1/templates "$original"
   expect_code 200 "templates restore after clear"
   expect_json '{post:.post,page:.page}' "$original" "templates restore after clear"
