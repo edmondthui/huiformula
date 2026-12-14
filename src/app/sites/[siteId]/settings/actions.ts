@@ -1,0 +1,105 @@
+"use server";
+
+import { eq } from "drizzle-orm";
+import { headers } from "next/headers";
+import { notFound, redirect } from "next/navigation";
+import { sanitizeError } from "@/lib/ai/providers";
+import { getSessionUser } from "@/lib/auth/auth";
+import { isBetaUser } from "@/lib/beta";
+import { connectWordPress, disconnectWordPress } from "@/lib/connectors/connections";
+import { getOwnedSite } from "@/lib/dashboard/owned-site";
+import { db } from "@/lib/db/client";
+import { connections, siteSettings } from "@/lib/db/schema";
+import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
+
+/** What the connect form shows after a refused connect. Never holds the password. */
+export interface ConnectWpState {
+  error?: string;
+}
+
+const MAX_URL = 300;
+const MAX_USER = 200;
+const MAX_PASSWORD = 200;
+/** More entries than there are types is not a real submission. */
+const MAX_AUTO_ENTRIES = CHANGE_TYPES.length * 2;
+
+const settingsPath = (siteId: string) => `/sites/${siteId}/settings`;
+
+/** Session, owner and beta re-check for every action. Non-owner: 404. Non-beta owner: back to the tab. */
+async function requireBetaOwner(siteId: string): Promise<void> {
+  const user = await getSessionUser(await headers());
+  if (!user) redirect(`/sign-in?next=${encodeURIComponent(settingsPath(siteId))}`);
+  const site = await getOwnedSite(db, siteId, user.id);
+  if (!site) notFound();
+  if (!isBetaUser(user.email)) redirect(settingsPath(siteId));
+}
+
+/** The types an active connection can apply; none for a manual, broken or disconnected site. */
+async function activeCapabilities(siteId: string): Promise<ChangeType[]> {
+  const [row] = await db
+    .select({ status: connections.status, capabilities: connections.capabilities })
+    .from(connections)
+    .where(eq(connections.siteId, siteId));
+  return row?.status === "active" ? row.capabilities : [];
+}
+
+async function writeAutoTypes(siteId: string, autoTypes: ChangeType[]): Promise<void> {
+  await db
+    .insert(siteSettings)
+    .values({ siteId, autoTypes })
+    .onConflictDoUpdate({ target: siteSettings.siteId, set: { autoTypes, updatedAt: new Date() } });
+}
+
+/** Stored automatic types, cut to what `allowed` holds (and never an always-ask type). */
+function allowedAuto(types: readonly string[], allowed: readonly ChangeType[]): ChangeType[] {
+  return CHANGE_TYPES.filter((t) => types.includes(t) && allowed.includes(t) && !NEVER_AUTO.includes(t));
+}
+
+/**
+ * useActionState action (bind `siteId`). The Application Password goes straight to
+ * `connectWordPress` (which encrypts it) and is never returned, logged or put in a URL.
+ * Refusals come back as state; success goes back to Settings.
+ */
+export async function connectWp(siteId: string, _prev: ConnectWpState, formData: FormData): Promise<ConnectWpState> {
+  await requireBetaOwner(siteId);
+  const wpUrl = formData.get("wpUrl");
+  const wpUser = formData.get("wpUser");
+  const appPassword = formData.get("appPassword");
+  if (typeof wpUrl !== "string" || typeof wpUser !== "string" || typeof appPassword !== "string") {
+    return { error: "Enter your WordPress address, username and application password." };
+  }
+  if (wpUrl.length > MAX_URL) return { error: "That WordPress address is too long." };
+  if (wpUser.length > MAX_USER) return { error: "That username is too long." };
+  if (appPassword.length > MAX_PASSWORD) return { error: "That application password is too long." };
+
+  const result = await connectWordPress(db, siteId, { wpUrl, wpUser, appPassword });
+  if (!result.ok) return { error: sanitizeError(result.error, [appPassword, appPassword.trim()]) };
+
+  // A new login may apply fewer types than the last one: keep only what it can still apply.
+  const [settings] = await db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId));
+  if (settings && settings.autoTypes.length > 0) {
+    await writeAutoTypes(siteId, allowedAuto(settings.autoTypes, await activeCapabilities(siteId)));
+  }
+  redirect(`${settingsPath(siteId)}?wp=connected`);
+}
+
+/** Destroys the stored password and turns every automatic fix off. */
+export async function disconnectWp(siteId: string): Promise<void> {
+  await requireBetaOwner(siteId);
+  await disconnectWordPress(db, siteId);
+  await db.update(siteSettings).set({ autoTypes: [], updatedAt: new Date() }).where(eq(siteSettings.siteId, siteId));
+  redirect(`${settingsPath(siteId)}?wp=disconnected`);
+}
+
+/**
+ * Saves the automatic-fix switches. Keeps only types the active connection can apply and
+ * never the always-ask types; a manual or broken site can only turn everything off.
+ */
+export async function saveAutoTypes(siteId: string, types: string[]): Promise<void> {
+  await requireBetaOwner(siteId);
+  if (!Array.isArray(types) || types.length > MAX_AUTO_ENTRIES || !types.every((t) => typeof t === "string")) {
+    redirect(`${settingsPath(siteId)}?auto=invalid`);
+  }
+  await writeAutoTypes(siteId, allowedAuto(types, await activeCapabilities(siteId)));
+  redirect(`${settingsPath(siteId)}?auto=saved`);
+}

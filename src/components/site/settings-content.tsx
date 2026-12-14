@@ -1,22 +1,61 @@
+import { eq } from "drizzle-orm";
 import { notFound } from "next/navigation";
+import { AiKeySummary } from "@/components/site/ai-key-summary";
+import { AutoSwitches } from "@/components/site/auto-switches";
+import { ConnectionCard } from "@/components/site/connection-card";
 import { GscCard, parseGscFlash } from "@/components/site/gsc-card";
+import { LOCKED_COPY } from "@/components/site/locked-tab";
+import { getCredentialSummary } from "@/lib/ai/credentials";
+import { getConnectionSummary } from "@/lib/connectors/connections";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView } from "@/lib/daily/view";
 import { isBetaUser } from "@/lib/beta";
 import { db } from "@/lib/db/client";
+import { siteSettings } from "@/lib/db/schema";
 import { listVerifiedProperties } from "@/lib/gsc/properties";
 import { selectGscProperty } from "@/app/sites/[siteId]/actions";
+
+type Query = { [key: string]: string | string[] | undefined };
+
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
+/** One message per `?wp=` / `?auto=` result from the settings actions. */
+export function settingsFlash(query: Query): { text: string; error?: boolean } | null {
+  switch (first(query.wp)) {
+    case "connected":
+      return { text: "WordPress is connected." };
+    case "disconnected":
+      return { text: "WordPress is disconnected. HUI deleted its application password and turned automatic fixes off." };
+  }
+  switch (first(query.auto)) {
+    case "saved":
+      return { text: "Automatic fixes saved." };
+    case "invalid":
+      return { text: "Those settings were not valid, so nothing was saved.", error: true };
+  }
+  return null;
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section aria-label={title} className="space-y-2">
+      <h2 className="font-heading text-xl font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
+}
 
 export async function SettingsContent({
   params,
   searchParams,
 }: {
   params: Promise<{ siteId: string }>;
-  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+  searchParams: Promise<Query>;
 }) {
   const [{ siteId }, query] = await Promise.all([params, searchParams]);
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/settings`);
-  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, isBetaUser(user.email));
+  const beta = isBetaUser(user.email);
+  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, beta);
   if (!view) notFound();
 
   let properties: string[] | null = null;
@@ -29,12 +68,45 @@ export async function SettingsContent({
     }
   }
 
+  // Beta-only sections. Every value passed down is secret-free (summaries and masks only).
+  const [connection, credential, settings] = beta
+    ? await Promise.all([
+        getConnectionSummary(db, siteId),
+        getCredentialSummary(db, user.id),
+        db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId)),
+      ])
+    : [null, null, []];
+  const capabilities = connection?.status === "active" ? connection.capabilities : [];
+  const flash = beta ? settingsFlash(query) : null;
+
   return (
     <div className="space-y-6">
+      {flash ? (
+        <p role={flash.error ? "alert" : "status"} className="rounded-xl border bg-card px-5 py-3 text-sm">{flash.text}</p>
+      ) : null}
       <section className="space-y-1">
         <h2 className="font-heading text-xl font-semibold">Site</h2>
         <p className="break-all text-sm text-muted-foreground">{site.url}</p>
       </section>
+      {beta ? (
+        <>
+          <Section title="Connection">
+            <ConnectionCard siteId={siteId} siteUrl={site.url} summary={connection} />
+          </Section>
+          <Section title="AI key">
+            <AiKeySummary
+              summary={credential ? { provider: credential.provider, model: credential.model, keyMask: credential.keyMask } : null}
+            />
+          </Section>
+          <Section title="Automatic fixes">
+            <AutoSwitches siteId={siteId} capabilities={capabilities} autoTypes={settings[0]?.autoTypes ?? []} />
+          </Section>
+        </>
+      ) : (
+        <Section title="Connection">
+          <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">{LOCKED_COPY}</p>
+        </Section>
+      )}
       <GscCard
         siteId={siteId}
         domain={view.domain}
