@@ -116,7 +116,8 @@ describe("audit-run worker, paid mode", () => {
     await task.run({ runId }, ctx());
     expect(h.getFreeTierConfig).not.toHaveBeenCalled();
     expect(h.getModel).toHaveBeenCalledTimes(1);
-    expect(h.getModel).toHaveBeenCalledWith({ provider: "anthropic", apiKey: OWNER_KEY, model: "claude-sonnet-5-5" });
+    // An owner's key is always marked for the guarded fetch (final review I3).
+    expect(h.getModel).toHaveBeenCalledWith({ provider: "anthropic", apiKey: OWNER_KEY, model: "claude-sonnet-5-5", guardBaseUrl: true });
     expect(await getRun(runId)).toMatchObject({ status: "succeeded", spendReserved: false, spendDay: null });
     expect(h.crawl).toHaveBeenCalledWith(`${O}/`, expect.objectContaining({ maxPages: 100 }));
     expect(h.trigger).toHaveBeenCalledWith("propose-changes", { siteId, sourceRunId: runId }, { idempotencyKey: `idem:propose:${runId}` });
