@@ -183,7 +183,47 @@ describe("syncAgencyExtraSites", () => {
   });
 });
 
+describe("syncAgencyExtraSites after leaving Agency", () => {
+  const withExtras = (n: number) => db.update(subscriptions).set({ extraSites: n }).where(eq(subscriptions.id, "sub_1"));
+
+  it("a pro subscription still carrying an extra-site item gets it deleted (prorated)", async () => {
+    await setSub("pro");
+    await withExtras(3);
+    await addSites(5);
+    const f = fakeStripeSubscription("sub_1", "hui_pro_monthly", 3);
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(f.api.subscriptionItems.del).toHaveBeenCalledWith("si_extra0", { proration_behavior: "create_prorations" });
+    expect(f.extraSites()).toBe(0);
+    expect(f.api.subscriptionItems.create).not.toHaveBeenCalled();
+    expect(f.api.subscriptionItems.update).not.toHaveBeenCalled();
+  });
+
+  it("a pro subscription without one makes no Stripe write", async () => {
+    await setSub("pro");
+    await addSites(5);
+    const f = fakeStripeSubscription("sub_1", "hui_pro_monthly");
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    // Mirror says no extras, so Stripe is not even read.
+    expect(f.api.subscriptions.retrieve).not.toHaveBeenCalled();
+    await withExtras(1); // stale mirror: Stripe has no item after all
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(f.api.subscriptions.retrieve).toHaveBeenCalledTimes(1);
+    expect(f.api.subscriptionItems.del).not.toHaveBeenCalled();
+    expect(f.api.subscriptionItems.create).not.toHaveBeenCalled();
+    expect(f.api.subscriptionItems.update).not.toHaveBeenCalled();
+  });
+});
+
 describe("sweepAgencyExtraSites", () => {
+  it("also covers non-agency accounts whose mirror still shows extra sites", async () => {
+    await setSub("pro");
+    await db.update(subscriptions).set({ extraSites: 2 }).where(eq(subscriptions.id, "sub_1"));
+    await setSub("starter", "active", "month", "beta", "sub_9");
+    const f = fakeStripeSubscription("sub_1", "hui_pro_annual", 2);
+    expect(await sweepAgencyExtraSites(db, { stripe: f.stripe })).toEqual({ synced: 1, failed: 0 });
+    expect(f.extraSites()).toBe(0);
+  });
+
   it("syncs every agency account and isolates one account's Stripe failure", async () => {
     await db.insert(user).values({ id: "acct2", name: "C", email: "c@x.com", emailVerified: true });
     await setSub("agency", "active", "month", "acct", "sub_1");

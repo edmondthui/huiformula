@@ -7,4 +7,9 @@ describe("worker env", () => {
       expect(WORKER_ENV).toContain(name);
     }
   });
+
+  it("syncs the Stripe key the nightly Agency extra-site sweep needs, and never the webhook secret", () => {
+    expect(WORKER_ENV).toContain("STRIPE_SECRET_KEY");
+    expect(WORKER_ENV).not.toContain("STRIPE_WEBHOOK_SECRET");
+  });
 });

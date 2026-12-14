@@ -23,6 +23,8 @@ export const WORKER_ENV = [
   "GSC_GOOGLE_CLIENT_SECRET",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
+  // sweepAgencyExtraSites() (src/lib/billing/site-limit.ts) syncs Agency extra-site quantities nightly from daily-loop-dispatch.
+  "STRIPE_SECRET_KEY",
 ] as const;
 
 export default defineConfig({
