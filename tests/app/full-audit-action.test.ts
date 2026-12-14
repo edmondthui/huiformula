@@ -107,6 +107,28 @@ describe("runFullAudit", () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
+  it("back-to-back clicks across sites never commit more than the cap (queued runs count)", async () => {
+    const estimate = estimateAuditTokens(BETA_SAMPLE_SIZE);
+    await addKey(Math.floor(estimate * 2.5));
+    const ids = [siteId];
+    for (const d of ["b.example", "c.example"]) {
+      const [s] = await db.insert(sites).values({ accountId: "acct", url: `https://${d}/`, domain: d }).returning();
+      ids.push(s.id);
+    }
+    const outcomes: string[] = [];
+    for (const id of ids) outcomes.push(await runFullAudit(id).then(() => "resolved", (e: Error) => e.message));
+    expect(outcomes.filter((m) => m.startsWith("REDIRECT:/audits/"))).toHaveLength(2);
+    expect(outcomes[2]).toBe(`REDIRECT:/sites/${ids[2]}/loop?audit=over_cap`);
+    expect(await allRuns()).toHaveLength(2);
+  });
+
+  it("a stored key that can't be decrypted counts as no key: refused, no run", async () => {
+    await db.insert(aiCredentials).values({ accountId: "acct", provider: "anthropic", model: "m", keyEnc: "garbage", keyLast4: "abcd", validatedAt: new Date() });
+    await expect(runFullAudit(siteId)).rejects.toThrow(loop("no_key"));
+    expect(await allRuns()).toHaveLength(0);
+    expect((await buildFullAuditState(db, siteId, new Date())).hasKey).toBe(false);
+  });
+
   it("allowed right at the cap", async () => {
     const estimate = estimateAuditTokens(BETA_SAMPLE_SIZE);
     await addKey(estimate + 1_000);

@@ -4,7 +4,8 @@
  * snapshots, and `proposeChanges` re-reads each draft's live value, decides its mode and stores it.
  *
  * - Runs only when the owner has a key (`ai_credentials`) and, with a monthly cap set,
- *   `monthlyTokensUsed + estimateProposalTokens(ctx) <= monthlyTokenCap`. HUI's own key is never used.
+ *   `monthlyTokensCommitted + estimateProposalTokens(ctx) <= monthlyTokenCap` (committed = used this month
+ *   plus other in-flight paid runs' unspent budgets). HUI's own key is never used.
  * - Every call goes through `runAiStep` against the run's token budget; the first call the
  *   budget can't cover stops the run (`budget_hit`) and keeps the drafts made so far.
  * - AI output is untrusted: every value passes its Task 4 sanitizer and its length limits; a
@@ -17,7 +18,7 @@ import * as cheerio from "cheerio";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import type { TokenBudget } from "@/lib/ai/budget";
-import { monthlyTokensUsed } from "@/lib/ai/credentials";
+import { monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { dbStepRecorder, fixedErrorRecorder, runAiStep, type StepRecorder } from "@/lib/ai/run-ai-step";
 import { estimateTokens } from "@/lib/ai/tokens";
 import { escapeHtml } from "@/lib/connectors/content";
@@ -479,7 +480,8 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
       const faq = await faqTargets(db, ctx);
       const estimate = estimateProposalTokens(ctx, { faqPages: faq.length });
       if (estimate === 0) return none("nothing_to_do");
-      if (cred.cap !== null && (await monthlyTokensUsed(db, opts.accountId, now())) + estimate > cred.cap) return none("over_cap");
+      // Other queued/running paid runs' unspent budgets count too (not this run's own: the estimate stands for it).
+      if (cred.cap !== null && (await monthlyTokensCommitted(db, opts.accountId, now(), { excludeRunId: opts.runId })) + estimate > cred.cap) return none("over_cap");
 
       const p = plan(ctx);
       const pc: P.PromptContext = { businessType: await lastBusinessType(db, ctx.siteId) };

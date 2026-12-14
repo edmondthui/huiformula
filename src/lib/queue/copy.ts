@@ -44,3 +44,6 @@ export const MARKED_DONE_BY_YOU = "Marked as done by you.";
 export const MARKED_DONE_LABEL = "Marked as done";
 export const CANT_CHECK = "HUI can't check this on your live page.";
 export const NO_AI_WORK = "No AI work needed. HUI proposes only the fixes that need no AI.";
+
+/** A proposal run that failed or was found stuck. */
+export const PROPOSAL_FAILED_MESSAGE = "HUI couldn't finish proposing changes for this site.";

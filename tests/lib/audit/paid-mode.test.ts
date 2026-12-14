@@ -146,6 +146,25 @@ describe("audit-run worker, paid mode", () => {
     expect(h.getFreeTierConfig).not.toHaveBeenCalled();
   });
 
+  it("re-checks the monthly cap before any work: over it, the run fails with fixed copy", async () => {
+    await addKey(PAID_AUDIT_TOKEN_BUDGET + 500);
+    // Another paid run is in flight with 1,000 tokens left to spend.
+    await h.db.insert(runs).values({ siteId, type: "proposal", mode: "paid", status: "running", tokenBudget: 1_000, startedAt: new Date() });
+    const runId = await addRun("paid");
+    await expect(task.run({ runId }, ctx())).rejects.toBeInstanceOf(h.Abort);
+    expect(await getRun(runId)).toMatchObject({ status: "failed", error: "This audit would go over your monthly token limit." });
+    expect(h.crawl).not.toHaveBeenCalled();
+    expect(h.getModel).not.toHaveBeenCalled();
+  });
+
+  it("at the cap (its own budget counted once) it runs", async () => {
+    await addKey(PAID_AUDIT_TOKEN_BUDGET + 1_000);
+    await h.db.insert(runs).values({ siteId, type: "proposal", mode: "paid", status: "running", tokenBudget: 1_000, startedAt: new Date() });
+    const runId = await addRun("paid");
+    await task.run({ runId }, ctx());
+    expect(await getRun(runId)).toMatchObject({ status: "succeeded" });
+  });
+
   it("beta runs keep HUI's own key even when the owner has one", async () => {
     await addKey();
     const runId = await addRun("beta");

@@ -7,7 +7,7 @@
  * reserved runs.
  */
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { monthlyTokensUsed } from "@/lib/ai/credentials";
+import { loadProviderConfig, monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { estimateCostUsd } from "@/lib/ai/prices";
 import { BETA_SAMPLE_SIZE, estimateAuditTokenSplit } from "@/lib/audit/estimate";
 import { PAID_AUDIT_TOKEN_BUDGET } from "@/lib/audit/paid";
@@ -40,16 +40,27 @@ export async function auditInProgress(db: Db, siteId: string): Promise<{ runId: 
   return row ? { runId: row.id } : null;
 }
 
-async function credentialOf(db: Db, accountId: string) {
-  const [row] = await db
-    .select({ model: aiCredentials.model, cap: aiCredentials.monthlyTokenCap })
-    .from(aiCredentials)
-    .where(eq(aiCredentials.accountId, accountId));
-  return row ?? null;
+/**
+ * The owner's key as the worker will see it: a stored key that can't be decrypted counts as no
+ * key, so the page shows the no-key copy instead of starting a run that fails. The key itself
+ * never leaves this function.
+ */
+async function credentialOf(db: Db, accountId: string): Promise<{ model: string; cap: number | null } | null> {
+  let model: string;
+  try {
+    const cfg = await loadProviderConfig(db, accountId, "default");
+    if (!cfg) return null;
+    model = cfg.model;
+  } catch {
+    return null;
+  }
+  const [row] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, accountId));
+  return row ? { model, cap: row.cap } : null;
 }
 
+/** This month's usage plus in-flight paid runs' unspent budgets plus this audit's budget, over the cap. */
 async function overCap(db: Db, accountId: string, cap: number | null, now: Date): Promise<boolean> {
-  return cap !== null && (await monthlyTokensUsed(db, accountId, now)) + PAID_AUDIT_TOKEN_BUDGET > cap;
+  return cap !== null && (await monthlyTokensCommitted(db, accountId, now)) + PAID_AUDIT_TOKEN_BUDGET > cap;
 }
 
 export async function buildFullAuditState(db: Db, siteId: string, now: Date): Promise<FullAuditState> {

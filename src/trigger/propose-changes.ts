@@ -9,11 +9,12 @@ import { connectorForSite, livePageFetcher } from "@/lib/connectors/registry";
 import { db } from "@/lib/db/client";
 import { runs, sites } from "@/lib/db/schema";
 import { createAiProposer } from "@/lib/queue/ai-proposals";
+import { PROPOSAL_FAILED_MESSAGE } from "@/lib/queue/copy";
 import { proposeChanges, type AiProposer } from "@/lib/queue/propose";
 
 const MAX_ATTEMPTS = 2;
 export const PROPOSAL_TOKEN_BUDGET = 120_000;
-export const PROPOSAL_FAILED_MESSAGE = "HUI couldn't finish proposing changes for this site.";
+export { PROPOSAL_FAILED_MESSAGE };
 
 export interface ProposeChangesPayload {
   siteId: string;

@@ -243,6 +243,17 @@ describe("owner key, monthly cap and run budget", () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
+  it("another paid run in flight counts with its unspent budget (not this run's own)", async () => {
+    await db.update(aiCredentials).set({ monthlyTokenCap: 1_000_000 });
+    const { page, findings } = pageFixPage();
+    const { generate } = fakeGenerate(() => ({ seoTitle: TITLE_OK, metaDescription: null, alts: null, excerpt: null }));
+    // This run's own 120k budget is not counted against it.
+    expect((await proposer(generate).propose(ctxFor(findings, [page]))).outcome).toBe("ran");
+    await db.insert(runs).values({ siteId, type: "audit", mode: "paid", status: "queued", tokenBudget: 999_900 });
+    const res = await proposer(generate).propose(ctxFor(findings, [page]));
+    expect(res.outcome).toBe("over_cap");
+  });
+
   it("under the cap it runs", async () => {
     await db.update(aiCredentials).set({ monthlyTokenCap: 1_000_000 });
     const { page, findings } = pageFixPage();

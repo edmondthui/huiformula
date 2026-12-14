@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { and, desc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import { estimateCostUsd } from "@/lib/ai/prices";
 import { validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
 import { isTestedModel } from "@/lib/ai/tested-models";
@@ -156,6 +156,32 @@ export async function monthlyTokensUsed(db: Db, accountId: string, now: Date): P
       and(eq(sites.accountId, accountId), eq(runs.mode, "paid"), gte(runs.startedAt, start), lt(runs.startedAt, end)),
     );
   return row?.total ?? 0;
+}
+
+/**
+ * Tokens committed on the owner's key this month: `monthlyTokensUsed` plus the unspent budget
+ * (token_budget - tokens_used) of the account's queued or running paid runs, which may still
+ * spend it (a queued run has no started_at, so monthlyTokensUsed counts it as 0). Cap checks use
+ * this so runs started back to back cannot together pass the cap. `excludeRunId`: the run doing
+ * the check, whose own remaining budget the caller adds (or estimates) itself.
+ */
+export async function monthlyTokensCommitted(db: Db, accountId: string, now: Date, opts: { excludeRunId?: string } = {}): Promise<number> {
+  const [used, [inFlight]] = await Promise.all([
+    monthlyTokensUsed(db, accountId, now),
+    db
+      .select({ total: sql<number>`coalesce(sum(greatest(${runs.tokenBudget} - ${runs.tokensUsed}, 0)), 0)::int` })
+      .from(runs)
+      .innerJoin(sites, eq(sites.id, runs.siteId))
+      .where(
+        and(
+          eq(sites.accountId, accountId),
+          eq(runs.mode, "paid"),
+          inArray(runs.status, ["queued", "running"]),
+          opts.excludeRunId ? ne(runs.id, opts.excludeRunId) : undefined,
+        ),
+      ),
+  ]);
+  return used + (inFlight?.total ?? 0);
 }
 
 export interface KeyRun {
