@@ -13,6 +13,7 @@ import { createSafeFetch } from "@/lib/crawl/safe-fetch";
 import { decryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, sites } from "@/lib/db/schema";
+import { AUTH_MESSAGE, FIREWALL_MESSAGE } from "@/lib/connectors/wp-client";
 import { createTestDb } from "../../helpers/db";
 import { fakeWordPress } from "../../helpers/fake-wp";
 
@@ -197,6 +198,15 @@ describe("connectWordPress", () => {
     expect(await row()).toBeUndefined();
   });
 
+  it("a firewall's 403 at connect says a firewall may be blocking HUI, not that the password is wrong (M3)", async () => {
+    const wp = fakeWordPress();
+    wp.setIntercept(() => new Response("<html>Sorry, you have been blocked</html>", { status: 403, headers: { "content-type": "text/html" } }));
+    const res = await connectWordPress(db, siteId, input(wp), wp.fetch);
+    expect(res).toEqual({ ok: false, error: FIREWALL_MESSAGE });
+    expect(FIREWALL_MESSAGE).not.toBe(AUTH_MESSAGE);
+    expect(await row()).toBeUndefined();
+  });
+
   it("keeps a working connection when a later attempt fails", async () => {
     const wp = fakeWordPress();
     await connectWordPress(db, siteId, input(wp), wp.fetch);
@@ -274,6 +284,8 @@ describe("connectorForSite", () => {
   it("is manual without a connection, reading the live page", async () => {
     const page = vi.fn(async () => new Response("<html><head><title>Live</title></head></html>", { status: 200 }));
     const c = await connectorForSite(db, siteId, page);
+    await c.read("seo_title", { url: "https://shop.example/a/", objectType: null, objectId: null });
+    expect((page.mock.calls[0] as unknown as [string, { headers: Record<string, string> }])[1].headers["User-Agent"]).toBe("HUI-Connector/1.1 (+https://huiformula.com)");
     expect(c.platform).toBe("manual");
     expect(c.write).toBeUndefined();
     expect(await c.read("seo_title", { url: "https://shop.example/a/", objectType: null, objectId: null })).toEqual({
@@ -385,6 +397,18 @@ describe("site-level capabilities and refreshConnection", () => {
       status: "error",
       lastError: "WordPress didn't accept that username and application password.",
     });
+  });
+
+  it("refresh keeps a working connection when a firewall answers 403 (M3)", async () => {
+    const wp = fakeWordPress();
+    await connectWordPress(db, siteId, input(wp), wp.fetch);
+    const before = await row();
+    wp.setIntercept(() => new Response("<html>Blocked</html>", { status: 403 }));
+    expect(await refreshConnection(db, siteId, wp.fetch)).toMatchObject({ status: "active", lastError: null });
+    expect((await row()).capabilities).toEqual(before.capabilities);
+    // A WordPress login refusal still marks it.
+    wp.setIntercept(() => wp.wpError(403, "rest_cannot_access", "Only authenticated users can access the REST API."));
+    expect(await refreshConnection(db, siteId, wp.fetch)).toMatchObject({ status: "error", lastError: AUTH_MESSAGE });
   });
 
   it("refresh keeps the stored connection as it is when WordPress is unreachable", async () => {

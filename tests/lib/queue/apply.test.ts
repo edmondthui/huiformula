@@ -163,6 +163,16 @@ describe("applyItem", () => {
     expect((await connection()).lastError).toContain("WordPress didn't accept");
   });
 
+  it("a firewall's 403 block page fails the item with the firewall copy and leaves the connection working (M3)", async () => {
+    const id = await approved();
+    wp.setIntercept(() => new Response("<html><title>Access denied</title></html>", { status: 403, headers: { "content-type": "text/html" } }));
+    expect(await applyItem(db, id, c, now)).toBe("failed");
+    const row = await item(id);
+    expect(row.error).toContain("A firewall or security plugin may be blocking HUI.");
+    expect(await connection()).toMatchObject({ status: "active", lastError: null });
+    expect(wp.state.meta.get(11)!.seo_title).toBe("Old title");
+  });
+
   it("a read that is not ok (e.g. the section is gone) fails the item with that reason", async () => {
     const post = wp.state.posts.get(11)!;
     post.content = "<!-- wp:paragraph -->\n<p>Intro only.</p>\n<!-- /wp:paragraph -->";

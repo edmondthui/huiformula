@@ -16,13 +16,20 @@ export const ADVANCED_FORBIDDEN_MESSAGE =
   "That WordPress user can't change canonical or noindex settings. Use an Administrator or Editor account.";
 
 export const FORBIDDEN_MESSAGE = "WordPress didn't let that user do this.";
+/** A 403 that isn't WordPress's own (no REST error code: an HTML block page, an empty body). */
+export const FIREWALL_MESSAGE =
+  "Your site refused HUI's request (HTTP 403). A firewall or security plugin may be blocking HUI. Allow requests from HUI-Connector to /wp-json/ and try again.";
+
+/** Sent on every request HUI makes for a connected site, so a firewall rule or a log line can name it. */
+export const CONNECTOR_USER_AGENT = "HUI-Connector/1.1 (+https://huiformula.com)";
 
 /**
  * 403 codes that mean the login itself was rejected (WordPress core's application-password
- * errors). Any other coded 403 is a permission refusal for one request, which must not mark
- * a working connection as broken.
+ * errors). Any other coded 403 is a permission refusal for one request, and a 403 with no REST
+ * code at all comes from something in front of WordPress (a firewall, a security plugin's block
+ * page): neither says the password is wrong, so neither may mark a working connection as broken.
  */
-const AUTH_CODES = new Set([
+export const AUTH_CODES = new Set([
   "rest_not_logged_in",
   // Security plugins send this when REST is blocked for the request's user (for example the
   // Authorization header was stripped): every request fails, not one item.
@@ -106,7 +113,8 @@ function plain(message: unknown, secrets: string[]): string {
 /**
  * `route` is a REST route such as `/wp/v2/posts/12` or `/hui/v1/status`.
  * Throws `ConnectorError`: transient for 5xx/429/network/timeout; `authFailed` for 401 and
- * for a 403 that rejects the login (see `AUTH_CODES`).
+ * for a 403 that rejects the login (see `AUTH_CODES`). A 403 without a REST error code is a
+ * firewall's: not `authFailed`, not transient, with `FIREWALL_MESSAGE`.
  */
 export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpClient {
   const parsedOrigin = wpOrigin(conn.wpUrl);
@@ -138,6 +146,7 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
         headers: {
           Authorization: `Basic ${token}`,
           Accept: "application/json",
+          "User-Agent": CONNECTOR_USER_AGENT,
           ...(body ? { "Content-Type": "application/json" } : {}),
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
@@ -172,8 +181,10 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
     }
     if (status === 401) throw new WpError(AUTH_MESSAGE, status, code, { authFailed: true });
     if (status === 403) {
-      // No REST error code (a firewall page, say) or a login code: the login isn't working.
-      const authFailed = code === null || AUTH_CODES.has(code);
+      // WordPress always answers a REST refusal with a JSON error code. Without one, the reply
+      // came from a firewall or security plugin in front of it: the login may be fine.
+      if (code === null) throw new WpError(FIREWALL_MESSAGE, status, null);
+      const authFailed = AUTH_CODES.has(code);
       throw new WpError(authFailed ? AUTH_MESSAGE : FORBIDDEN_MESSAGE, status, code, { authFailed });
     }
     if (status === 429 || status >= 500) {
@@ -205,7 +216,7 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
         method: "GET",
         redirect: "manual",
         signal: AbortSignal.timeout(WP_TIMEOUT_MS),
-        headers: { Accept: "text/plain" },
+        headers: { Accept: "text/plain", "User-Agent": CONNECTOR_USER_AGENT },
       });
       const text = res.status >= 300 && res.status < 400 ? "" : (await res.text()).slice(0, PUBLIC_MAX_CHARS);
       return { status: res.status, text };

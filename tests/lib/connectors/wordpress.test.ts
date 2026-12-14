@@ -3,8 +3,8 @@ import { linkedForm } from "@/lib/connectors/html-fields";
 import { ConnectorError } from "@/lib/connectors/types";
 import { normalizeValue } from "@/lib/connectors/values";
 import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/connectors/wordpress";
-import { wpClient } from "@/lib/connectors/wp-client";
-import { createSafeFetch } from "@/lib/crawl/safe-fetch";
+import { CONNECTOR_USER_AGENT, FIREWALL_MESSAGE, wpClient } from "@/lib/connectors/wp-client";
+import { createSafeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { CHANGE_TYPES, type ChangeTarget, type ChangeType } from "@/lib/queue/types";
 import { fakeWordPress, type FakeWordPress } from "../../helpers/fake-wp";
 
@@ -100,16 +100,51 @@ describe("wpClient", () => {
     }
   });
 
-  it("treats a 403 that rejects the login, or has no REST error, as authFailed", async () => {
+  it("treats a 403 that rejects the login as authFailed", async () => {
     const { wp, conn } = setup();
     for (const code of ["rest_not_logged_in", "rest_cannot_access", "incorrect_password", "invalid_username", "application_passwords_disabled"]) {
       wp.setIntercept(() => wp.wpError(403, code, "no"));
       expect((await failure(wpClient(conn, wp.fetch).get("/wp/v2/posts"))).authFailed).toBe(true);
     }
-    wp.setIntercept(() => new Response("<html>Access denied</html>", { status: 403 }));
-    expect((await failure(wpClient(conn, wp.fetch).get("/wp/v2/posts"))).authFailed).toBe(true);
     wp.setIntercept(() => wp.wpError(401, "rest_forbidden", "no"));
     expect((await failure(wpClient(conn, wp.fetch).get("/wp/v2/posts"))).authFailed).toBe(true);
+  });
+
+  it("a firewall's 403 (no WordPress REST code) is not a wrong password: not authFailed, not transient, firewall copy (M3)", async () => {
+    const { wp, conn } = setup();
+    const blocks = [
+      () => new Response("<html><title>Attention Required! | Cloudflare</title></html>", { status: 403, headers: { "content-type": "text/html" } }),
+      () => new Response("", { status: 403 }),
+      () => new Response("Forbidden", { status: 403, headers: { "content-type": "text/plain" } }),
+      () => new Response(JSON.stringify({ message: "blocked by policy" }), { status: 403, headers: { "content-type": "application/json" } }),
+      () => new Response(JSON.stringify({ code: 1020 }), { status: 403, headers: { "content-type": "application/json" } }),
+    ];
+    for (const block of blocks) {
+      wp.setIntercept(block);
+      for (const call of [() => wpClient(conn, wp.fetch).get("/wp/v2/users/me"), () => wpClient(conn, wp.fetch).post("/hui/v1/meta/1", { seo_title: "x" })]) {
+        const err = await failure(call());
+        expect(err.authFailed).toBe(false);
+        expect(err.transient).toBe(false);
+        expect(err.message).toBe(FIREWALL_MESSAGE);
+      }
+    }
+    expect(FIREWALL_MESSAGE).toContain("A firewall or security plugin may be blocking HUI.");
+  });
+
+  it("every request names HUI in its User-Agent, public files included (M3)", async () => {
+    const seen: (string | undefined)[] = [];
+    const fetch: FetchLike = async (_url, init) => {
+      seen.push(init?.headers?.["User-Agent"]);
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const { conn } = setup();
+    const client = wpClient(conn, fetch);
+    await client.get("/wp/v2/posts");
+    await client.post("/hui/v1/meta/1", { seo_title: "x" });
+    await client.del("/hui/v1/redirects");
+    await client.getPublic("/robots.txt");
+    expect(seen).toEqual(Array(4).fill("HUI-Connector/1.1 (+https://huiformula.com)"));
+    expect(CONNECTOR_USER_AGENT).toBe("HUI-Connector/1.1 (+https://huiformula.com)");
   });
 
   it("maps a rejected password to authFailed with the exact copy", async () => {

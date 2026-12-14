@@ -10,6 +10,7 @@ import { markConnectionError } from "./connections";
 import { manualConnector } from "./manual";
 import type { Connector } from "./types";
 import { wordpressConnector } from "./wordpress";
+import { CONNECTOR_USER_AGENT } from "./wp-client";
 
 const PAGE_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 5;
@@ -23,7 +24,11 @@ export function livePageFetcher(fetch: FetchLike = safeFetch): (url: string) => 
   return async (url) => {
     let current = url;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const res = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(PAGE_TIMEOUT_MS) });
+      const res = await fetch(current, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
+        headers: { "User-Agent": CONNECTOR_USER_AGENT, Accept: "text/html,application/xhtml+xml,*/*;q=0.5" },
+      });
       if (res.status >= 300 && res.status < 400) {
         const next = canonicalizeLink(res.headers.get("location") ?? "", current);
         if (next === null || !isSameSite(next, url)) throw new Error("redirected off-site");
