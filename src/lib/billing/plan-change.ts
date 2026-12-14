@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
-import { IN_LOCK_STRIPE_OPTIONS, priceFor } from "@/lib/billing/checkout";
+import { FOUNDING_COUPON_ID, IN_LOCK_STRIPE_OPTIONS, priceFor } from "@/lib/billing/checkout";
 import { lookupKey, planFromPrice, SUBSCRIPTION_RETRIEVE_PARAMS, type Interval, type PlanId } from "@/lib/billing/plans";
 
 export type PlanTarget = { plan: PlanId; interval: Interval };
@@ -55,6 +55,40 @@ export function paidChangeRequestOptions(subscriptionId: string, items: Stripe.S
   return { timeout: 15_000, maxNetworkRetries: 2, idempotencyKey: `plan-change:${subscriptionId}:${digest}:${bucket}` };
 }
 
+/** The plan change's read: item products (for `planFromPrice`) and the subscription's discounts (for the founding coupon). */
+const PLAN_CHANGE_RETRIEVE_PARAMS = { expand: [...SUBSCRIPTION_RETRIEVE_PARAMS.expand, "discounts"] };
+
+const couponOf = (d: string | Stripe.Discount): string | null => (typeof d === "string" ? null : idOf(d.source?.coupon ?? null));
+
+/** True when the subscription carries the Founding Agency discount (needs `discounts` expanded). */
+export function hasFoundingDiscount(sub: Pick<Stripe.Subscription, "discounts">): boolean {
+  return (sub.discounts ?? []).some((d) => couponOf(d) === FOUNDING_COUPON_ID);
+}
+
+/**
+ * The `discounts` param that drops the Founding Agency discount ("30% off for life, annual only")
+ * and keeps any other discount, or undefined when there is nothing to drop. An empty string
+ * clears all discounts (Stripe reads an empty array as "leave unchanged").
+ */
+export function discountsWithoutFounding(sub: Pick<Stripe.Subscription, "discounts">): Stripe.SubscriptionUpdateParams["discounts"] | undefined {
+  if (!hasFoundingDiscount(sub)) return undefined;
+  const keep = (sub.discounts ?? []).filter((d) => couponOf(d) !== FOUNDING_COUPON_ID).map((d) => ({ discount: typeof d === "string" ? d : d.id }));
+  return keep.length > 0 ? keep : "";
+}
+
+/**
+ * For the owner's billing page: whether their subscription has the founding discount, so the
+ * Change plan form can warn that monthly ends it. One bounded read; false when Stripe is slow.
+ */
+export async function subscriptionHasFoundingDiscount(stripe: Stripe, subscriptionId: string): Promise<boolean> {
+  try {
+    return hasFoundingDiscount(await stripe.subscriptions.retrieve(subscriptionId, { expand: ["discounts"] }, IN_LOCK_STRIPE_OPTIONS));
+  } catch (err) {
+    console.warn(`billing: could not read discounts for ${subscriptionId}: ${err instanceof Error ? err.name : "unknown"}`);
+    return false;
+  }
+}
+
 /** Lookup keys whose prices a change to `target` may need. */
 export function planChangeLookupKeys(target: PlanTarget): string[] {
   return [lookupKey(target.plan, target.interval), lookupKey("agency_extra_site", target.interval)];
@@ -94,7 +128,7 @@ const idOf = (ref: string | { id: string } | null | undefined): string | null =>
 /**
  * Moves the account's subscription to `target` in place (never a second subscription). Proration
  * is `always_invoice`: an upgrade is invoiced and charged now, a downgrade becomes credit on the
- * next invoice. Discounts (the founding coupon) are left as they are.
+ * next invoice. Other discounts are left as they are.
  *
  * A change that is charged now (`isPaidChange`) uses `payment_behavior: "pending_if_incomplete"`:
  * Stripe applies it only once the invoice is paid, so a declined card leaves the old plan in place
@@ -106,6 +140,11 @@ const idOf = (ref: string | { id: string } | null | undefined): string | null =>
  * If the paid update then fails, the owner stays on their old plan without the extra-site items:
  * the webhook's extra-site sync adds them back (and enforceSiteLimit settles the sites). A downgrade
  * is one update with Stripe's default payment behavior, deletions included.
+ *
+ * The Founding Agency discount is annual only: a change to a monthly target removes it (other
+ * discounts stay), in the same update for an unpaid change. Pending updates can't change discounts,
+ * so for a paid change it is removed in a follow-up update once the change applied; a declined
+ * change keeps it. Annual targets leave every discount as it is.
  *
  * The paid update gets its own idempotency key, a longer timeout and retries
  * (`paidChangeRequestOptions`). If it still times out or loses its connection, the result is
@@ -126,14 +165,19 @@ export async function changeSubscriptionPlan(
   const now = args.now ?? Date.now;
   return db.transaction(async (tx): Promise<PlanChangeResult> => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`agency-extra-sites:${args.accountId}`}))`);
-    const live = await stripe.subscriptions.retrieve(args.subscriptionId, SUBSCRIPTION_RETRIEVE_PARAMS, IN_LOCK_STRIPE_OPTIONS);
+    const live = await stripe.subscriptions.retrieve(args.subscriptionId, PLAN_CHANGE_RETRIEVE_PARAMS, IN_LOCK_STRIPE_OPTIONS);
     if (idOf(live.customer) !== args.customerId) throw new Error("Subscription does not belong to this account");
     if (live.status !== "active" && live.status !== "trialing") return "fix_payment";
     const items = planChangeItems(live, args.target, args.priceIds);
     if (!items) return "unchanged";
+    const discounts = args.target.interval === "month" ? discountsWithoutFounding(live) : undefined;
 
     if (!isPaidChange(livePlan(live), args.target)) {
-      await stripe.subscriptions.update(args.subscriptionId, { items, proration_behavior: "always_invoice" }, IN_LOCK_STRIPE_OPTIONS);
+      await stripe.subscriptions.update(
+        args.subscriptionId,
+        { items, proration_behavior: "always_invoice", ...(discounts !== undefined ? { discounts } : {}) },
+        IN_LOCK_STRIPE_OPTIONS,
+      );
       return "changed";
     }
 
@@ -157,6 +201,14 @@ export async function changeSubscriptionPlan(
       }
       throw err;
     }
-    return updated.pending_update ? "payment_failed" : "changed";
+    if (updated.pending_update) return "payment_failed";
+    if (discounts !== undefined) {
+      try {
+        await stripe.subscriptions.update(args.subscriptionId, { discounts, proration_behavior: "none" }, IN_LOCK_STRIPE_OPTIONS);
+      } catch (err) {
+        console.error(`billing: removing the founding discount after a change to monthly failed for ${args.subscriptionId}: ${err instanceof Error ? err.name : "unknown"}`);
+      }
+    }
+    return "changed";
   });
 }

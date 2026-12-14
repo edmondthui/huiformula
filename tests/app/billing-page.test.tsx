@@ -11,6 +11,8 @@ vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); } }));
 vi.mock("@/app/billing/actions", () => ({ openBillingPortal: async () => {}, changePlan: async () => {} }));
+const stripe = vi.hoisted(() => ({ subscriptions: { retrieve: vi.fn() } }));
+vi.mock("@/lib/billing/stripe", () => ({ getStripe: () => stripe, isBillingConfigured: () => true }));
 
 import { BillingOverview } from "@/components/billing/overview";
 
@@ -20,6 +22,7 @@ beforeEach(async () => {
   state.db = db;
   state.user = { id: "acct", email: "me@example.com", emailVerified: true };
   vi.stubEnv("HUI_BETA_EMAILS", "beta@example.com");
+  stripe.subscriptions.retrieve.mockReset().mockResolvedValue({ id: "sub_1", discounts: [] });
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -115,6 +118,38 @@ describe("/dashboard/billing", () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "past_due", plan: "pro", interval: "month" });
     render(await BillingOverview());
     expect(screen.queryByRole("button", { name: "Change plan" })).toBeNull();
+  });
+
+  describe("founding discount notice", () => {
+    const FOUNDING_LINE = "Switching to monthly ends your Founding 30% discount.";
+    it("shows for an annual owner whose subscription has the founding discount", async () => {
+      stripe.subscriptions.retrieve.mockResolvedValue({ id: "sub_1", discounts: [{ id: "di_1", source: { type: "coupon", coupon: "founding-agency" } }] });
+      await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "year" });
+      render(await BillingOverview());
+      expect(screen.getByText(FOUNDING_LINE)).toBeTruthy();
+      expect(stripe.subscriptions.retrieve).toHaveBeenCalledWith("sub_1", { expand: ["discounts"] }, { timeout: 5_000, maxNetworkRetries: 0 });
+    });
+    it("does not show without the founding discount (another coupon, or none)", async () => {
+      stripe.subscriptions.retrieve.mockResolvedValue({ id: "sub_1", discounts: [{ id: "di_2", source: { type: "coupon", coupon: "promo-10" } }] });
+      await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "year" });
+      render(await BillingOverview());
+      expect(screen.queryByText(FOUNDING_LINE)).toBeNull();
+    });
+    it("monthly owners are never asked (no Stripe read)", async () => {
+      await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "month" });
+      render(await BillingOverview());
+      expect(screen.queryByText(FOUNDING_LINE)).toBeNull();
+      expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
+    });
+    it("a failed Stripe read hides the line instead of breaking the page", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      stripe.subscriptions.retrieve.mockRejectedValue(Object.assign(new Error("timeout"), { name: "StripeConnectionError" }));
+      await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "year" });
+      render(await BillingOverview());
+      expect(screen.queryByText(FOUNDING_LINE)).toBeNull();
+      expect(screen.getByRole("button", { name: "Change plan" })).toBeTruthy();
+      warn.mockRestore();
+    });
   });
 
   it.each([

@@ -15,8 +15,9 @@ function planDetail(plan: PlanId): string {
 /**
  * "Change plan" on /dashboard/billing: a plain server-action form (works without JS). The current
  * plan and interval are preselected and marked. Plan changes happen here, not in the Stripe Portal.
+ * `founding`: the subscription has the Founding Agency discount, which a monthly plan ends.
  */
-export function ChangePlanForm({ plan, interval }: { plan: PlanId; interval: Interval }) {
+export function ChangePlanForm({ plan, interval, founding = false }: { plan: PlanId; interval: Interval; founding?: boolean }) {
   return (
     <form action={changePlan} className="mt-8 border-t pt-6">
       <h2 className="font-heading text-lg font-semibold">Change plan</h2>
@@ -46,6 +47,7 @@ export function ChangePlanForm({ plan, interval }: { plan: PlanId; interval: Int
       <p className="mt-4 text-sm text-muted-foreground">
         Upgrades are charged now, prorated. Downgrades become credit on your next invoice. Sites over the new plan&apos;s limit are paused, not deleted. Moving to Agency resumes paused sites, and each site past {PLANS.agency.includedSites} is charged now, prorated.
       </p>
+      {founding ? <p className="mt-2 text-sm font-medium">Switching to monthly ends your Founding 30% discount.</p> : null}
       <button type="submit" className="mt-4 inline-flex h-10 items-center rounded-full border px-5 text-sm font-semibold hover:bg-muted">
         Change plan
       </button>

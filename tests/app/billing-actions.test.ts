@@ -25,7 +25,7 @@ vi.mock("@/lib/billing/stripe", () => ({
 import { changePlan, openBillingPortal, startCheckout } from "@/app/billing/actions";
 
 const LOCKED = { timeout: 5_000, maxNetworkRetries: 0 };
-const EXPAND = { expand: ["items.data.price.product"] };
+const EXPAND = { expand: ["items.data.price.product", "discounts"] };
 /** The charged update's own options: longer timeout, retries, and an idempotency key. */
 const PAID = { timeout: 15_000, maxNetworkRetries: 2, idempotencyKey: expect.stringMatching(/^plan-change:sub_1:[0-9a-f]{32}:\d+$/) };
 let db: Db;
@@ -381,6 +381,57 @@ describe("changePlan", () => {
     await expect(changePlan(form("agency", "month"))).rejects.toThrow("plan=payment_failed");
     vi.restoreAllMocks();
     expect((stripe.subscriptions.update.mock.calls[0]![2] as { idempotencyKey: string }).idempotencyKey).not.toBe(keys[0]);
+  });
+
+  describe("the Founding Agency discount is annual only", () => {
+    const founding = { id: "di_founding", object: "discount", source: { type: "coupon", coupon: "founding-agency" } };
+    const other = { id: "di_other", object: "discount", source: { type: "coupon", coupon: "promo-10" } };
+    const withDiscounts = (items: LiveItem[], discounts: unknown[]) => ({ ...live("active", items), discounts });
+
+    it("agency annual -> agency monthly removes it in the same update", async () => {
+      await subscribe("agency", "year", "active", 3);
+      stripe.subscriptions.retrieve.mockResolvedValue(
+        withDiscounts([{ id: "si_base", key: "hui_agency_annual" }, { id: "si_extra", key: "hui_agency_extra_site_annual", quantity: 3 }], [founding]),
+      );
+      await expect(changePlan(form("agency", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+      expect(stripe.subscriptions.update).toHaveBeenCalledTimes(1);
+      const params = stripe.subscriptions.update.mock.calls[0]![1];
+      expect(params.discounts).toBe("");
+      expect(params.items).toEqual([
+        { id: "si_base", price: "price_hui_agency_monthly" },
+        { id: "si_extra", price: "price_hui_agency_extra_site_monthly" },
+      ]);
+    });
+
+    it("annual -> monthly keeps any other discount", async () => {
+      await subscribe("agency", "year");
+      stripe.subscriptions.retrieve.mockResolvedValue(withDiscounts([{ id: "si_base", key: "hui_agency_annual" }], [founding, other]));
+      await expect(changePlan(form("pro", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+      expect(stripe.subscriptions.update.mock.calls[0]![1].discounts).toEqual([{ discount: "di_other" }]);
+    });
+
+    it("agency annual -> pro annual keeps it (no discounts param)", async () => {
+      await subscribe("agency", "year");
+      stripe.subscriptions.retrieve.mockResolvedValue(withDiscounts([{ id: "si_base", key: "hui_agency_annual" }], [founding]));
+      await expect(changePlan(form("pro", "year"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+      expect(updateCall()).toEqual([{ id: "si_base", price: "price_hui_pro_annual" }]);
+    });
+
+    it("a paid change to monthly removes it in a follow-up update once applied; a declined one keeps it", async () => {
+      await subscribe("pro", "year");
+      stripe.subscriptions.retrieve.mockResolvedValue(withDiscounts([{ id: "si_base", key: "hui_pro_annual" }], [founding]));
+      stripe.subscriptions.update.mockResolvedValue({ id: "sub_1", pending_update: null });
+      await expect(changePlan(form("agency", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+      const calls = stripe.subscriptions.update.mock.calls as [string, Record<string, unknown>, unknown][];
+      expect(calls).toHaveLength(2);
+      expect(calls[0]![1]).not.toHaveProperty("discounts");
+      expect(calls[0]![1].payment_behavior).toBe("pending_if_incomplete");
+      expect(calls[1]![1]).toEqual({ discounts: "", proration_behavior: "none" });
+
+      stripe.subscriptions.update.mockReset().mockResolvedValue({ id: "sub_1", pending_update: { expires_at: 1 } });
+      await expect(changePlan(form("agency", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=payment_failed");
+      expect(stripe.subscriptions.update).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("a subscription on an old price that lost its lookup key still maps through its product (legacy price)", async () => {

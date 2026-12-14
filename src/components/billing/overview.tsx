@@ -6,6 +6,8 @@ import { getSessionUser } from "@/lib/auth/auth";
 import { activeSiteCount } from "@/lib/billing/checkout";
 import { currentAccessSubscription, getAccountEntitlement } from "@/lib/billing/entitlement";
 import { extraSitesFor, PLANS, type PlanId } from "@/lib/billing/plans";
+import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
+import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { db } from "@/lib/db/client";
 import { ChangePlanForm } from "@/components/billing/change-plan-form";
 
@@ -77,7 +79,13 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
     );
   }
 
-  const [activeSites, params] = await Promise.all([activeSiteCount(db, user.id), searchParams ?? Promise.resolve({ plan: undefined })]);
+  const canChange = sub.status === "active" || sub.status === "trialing";
+  const [activeSites, params, founding] = await Promise.all([
+    activeSiteCount(db, user.id),
+    searchParams ?? Promise.resolve({ plan: undefined }),
+    // The founding discount is annual only, so only an annual owner can lose it by switching.
+    canChange && sub.interval === "year" && isBillingConfigured() ? subscriptionHasFoundingDiscount(getStripe(), sub.id) : Promise.resolve(false),
+  ]);
   const notice = params.plan ? PLAN_NOTICE[params.plan] : undefined;
   const paymentFailed = params.plan === "payment_failed";
   // A scheduled cancellation can end before the period does.
@@ -118,7 +126,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
           Manage billing
         </button>
       </form>
-      {sub.status === "active" || sub.status === "trialing" ? <ChangePlanForm plan={sub.plan} interval={sub.interval} /> : null}
+      {canChange ? <ChangePlanForm plan={sub.plan} interval={sub.interval} founding={founding} /> : null}
     </section>
   );
 }
