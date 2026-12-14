@@ -23,7 +23,7 @@ No real values belong in this file or in the repo. Set them in each platform's d
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | not used | Both set = "Continue with Google" button shown and Google sign-in enabled. Redirect URI: `https://huiformula.com/api/auth/callback/google`. |
 | `RESEND_API_KEY` | required | required | Vercel: verification emails. Worker: "audit ready / could not be completed" emails. |
 | `EMAIL_FROM` | required | required | e.g. `HUI <hello@huiformula.com>`; domain verified in Resend. |
-| `EMAIL_REPLY_TO` | optional | optional | Reply-to address on every email (e.g. `hello@postearthholdings.com`); omitted when unset. |
+| `EMAIL_REPLY_TO` | optional | optional | Reply-to address on every email (e.g. `hello@huiformula.com`); omitted when unset. |
 | `HUI_MASTER_KEY` | required | required (listed in `WORKER_ENV`) | base64 of 32 bytes. Vercel encrypts BYOK keys and Search Console refresh tokens (in `/api/gsc/callback`) with it; the worker decrypts them. The values **must be identical**: a mismatch makes every daily run report "Search Console was unavailable today". Generate once, never rotate casually. |
 | `HUI_FREE_PROVIDER` | not used | required | `anthropic`, `google`, `openai` or `openai_compatible`. |
 | `HUI_FREE_MODEL` | not used | required | HUI's cheap model id for free audits. |

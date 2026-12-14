@@ -15,7 +15,7 @@
 - Read `node_modules/next/dist/docs/` guides before writing pages, layouts, server actions, `notFound`, dynamic params and Suspense (AGENTS.md). Session and DB reads go inside `<Suspense>`; no `"use cache"` on anything user-specific.
 - Owner-only: every page and action under `/sites/[siteId]` and `/dashboard` resolves the session user and the site's `account_id`; a non-owner or missing site gets `notFound()` (never 403, never data).
 - **Beta gate:** `HUI_BETA_EMAILS` — comma-separated, trimmed, case-insensitive, exactly like `isGscBetaUser` in `src/lib/gsc/oauth.ts`. Beta-only: daily checks, Rankings, Run now, Add a site (beta path), Review queue, Articles. Non-beta signed-in users still see `/dashboard`, their sites, Overview and audit reports.
-- Locked tab copy (exact): `This is part of the HUI beta. Ask hello@postearthholdings.com to join.`
+- Locked tab copy (exact): `This is part of the HUI beta. Ask hello@huiformula.com to join.`
 - Data honesty: unmeasured values render "Not measured" (with a reason where one exists), never 0. Search positions are labelled "average position". A query absent from the current window is "not in top 1,000", never 0.
 - No new paid API calls. Rankings read only `gsc_windows` / `gsc_daily_totals`.
 - Beta add-site audit: HUI's key (free-tier config), **100 pages**, sample size 8, platform daily spend cap applies, **max 10 sites per beta account**, no one-free-audit-per-account limit, no free-audit claim row.

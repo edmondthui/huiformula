@@ -36,10 +36,10 @@ export function FinalCta() {
               <p className="text-xs text-fog-500">
                 Questions first? Email{" "}
                 <a
-                  href="mailto:hello@postearthholdings.com"
+                  href="mailto:hello@huiformula.com"
                   className="text-fog-300 underline decoration-accent-500/40 underline-offset-4 transition-colors hover:text-accent-400"
                 >
-                  hello@postearthholdings.com
+                  hello@huiformula.com
                 </a>
               </p>
             </div>

@@ -1,4 +1,4 @@
-export const LOCKED_COPY = "This is part of the HUI beta. Ask hello@postearthholdings.com to join.";
+export const LOCKED_COPY = "This is part of the HUI beta. Ask hello@huiformula.com to join.";
 
 /** Shown in place of a beta-only tab to a signed-in user who is not on the beta list. Reused by every gated tab. */
 export function LockedTab({ title }: { title: string }) {

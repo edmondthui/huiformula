@@ -126,7 +126,7 @@ describe("gated tabs", () => {
   });
 
   it("locked copy is exact", () => {
-    expect(LOCKED_COPY).toBe("This is part of the HUI beta. Ask hello@postearthholdings.com to join.");
+    expect(LOCKED_COPY).toBe("This is part of the HUI beta. Ask hello@huiformula.com to join.");
   });
 
   it("a beta user sees the tab body instead", async () => {

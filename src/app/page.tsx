@@ -14,7 +14,7 @@ import { UrlForm } from "@/components/url-form";
 import { UrlFormFromQuery } from "@/components/url-form-from-query";
 
 const POINTS = [
-  "Finds what stops Google from showing your pages, including slow load times",
+  "Finds what keeps search engines and AI assistants from showing your pages, including slow load times",
   "Fixes it, but only after you say OK",
   "Writes and publishes new articles for your site",
 ];
@@ -44,16 +44,16 @@ export default function Home() {
                 <Eyebrow>Free SEO audit · No card, no AI key</Eyebrow>
               </Reveal>
               <h1 id="hero-heading" className="max-w-2xl text-[2.5rem] font-bold leading-[1.03] tracking-[-0.04em] sm:text-6xl lg:max-w-3xl lg:text-[length:min(4.5rem,6.4svh,4.2vw)] squat:text-[2.125rem]">
-                Get found on Google <span className="text-gradient-accent">without doing the SEO</span> yourself.
+                Get found <span className="text-gradient-accent">without doing the SEO</span> yourself.
               </h1>
               <Reveal y={16} delay={80}>
                 <p className="max-w-xl text-lg font-medium leading-relaxed text-fog-300 sm:text-xl short:text-base xl:short:text-lg tiny:text-base squat:text-base">
-                  Every day, HUI finds what&apos;s stopping Google from showing your pages, fixes it, and writes new articles for your
+                  Every day, HUI finds what&apos;s stopping search engines and AI assistants from showing your pages, fixes it, and writes new articles for your
                   site.{" "}
                   <span className="font-semibold text-fog-100">You approve each change, or let it run on autopilot.</span>
                 </p>
               </Reveal>
-              <Reveal as="ul" className="flex flex-col gap-2.5 short:gap-1.5 squat:hidden" delay={140}>
+              <Reveal as="ul" className="flex flex-col gap-2.5 short:gap-1.5 tiny:hidden squat:hidden" delay={140}>
                 {POINTS.map((p) => (
                   <li key={p} className="flex items-center gap-2.5 text-[15px] font-semibold text-fog-200">
                     <CircleCheck aria-hidden className="size-[18px] shrink-0 text-accent-400" />

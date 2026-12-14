@@ -5,7 +5,7 @@ import { PingDot } from "@/components/ui/eyebrow";
 
 const COLUMN = "text-xs font-semibold uppercase tracking-[0.14em] text-fog-500";
 const LINK = "w-fit text-sm text-fog-300 transition-colors hover:text-accent-400";
-const CONTACT = "hello@postearthholdings.com";
+const CONTACT = "hello@huiformula.com";
 
 const PAGES = [
   { href: "/", label: "Home" },

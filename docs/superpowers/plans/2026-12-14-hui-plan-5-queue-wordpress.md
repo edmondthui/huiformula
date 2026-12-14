@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Read `node_modules/next/dist/docs/` before writing pages, layouts, server actions, forms (AGENTS.md). Session and DB reads inside `<Suspense>`; no `"use cache"` on user data.
-- Owner-only and beta-only, as Plan 4: every page/action resolves the session user, owns the site (`getOwnedSite`) else `notFound()`, and `isBetaUser(user.email)` else the locked tab copy `This is part of the HUI beta. Ask hello@postearthholdings.com to join.`
+- Owner-only and beta-only, as Plan 4: every page/action resolves the session user, owns the site (`getOwnedSite`) else `notFound()`, and `isBetaUser(user.email)` else the locked tab copy `This is part of the HUI beta. Ask hello@huiformula.com to join.`
 - **Change types in this plan (exact strings):** `seo_title`, `meta_description`, `image_alt`, `broken_link_fix`, `canonical`, `content_edit`.
 - **Statuses (exact strings):** `pending`, `approved`, `rejected`, `applied`, `failed`, `stale`, `rolled_back`.
 - **Nothing goes live without approval while that type's auto switch is off. All auto switches default off.**
