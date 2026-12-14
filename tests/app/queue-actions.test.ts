@@ -1,0 +1,198 @@
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Connector } from "@/lib/connectors/types";
+import type { Db } from "@/lib/db/client";
+import { changeItems, sites } from "@/lib/db/schema";
+import { upsertProposal, type ProposalDraft } from "@/lib/queue/items";
+import { createTestDb } from "../helpers/db";
+
+const state = vi.hoisted(() => ({
+  db: null as unknown,
+  user: null as { id: string; email: string } | null,
+  connector: null as unknown,
+}));
+const trigger = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
+  notFound: () => { throw new Error("NOT_FOUND"); },
+}));
+vi.mock("@trigger.dev/sdk", () => ({
+  idempotencyKeys: { create: async (k: string) => `key(${k})` },
+  tasks: { trigger },
+}));
+vi.mock("@/lib/connectors/registry", () => ({ connectorForSite: async () => state.connector }));
+
+import { approve, bulkApproveType, markItemDone, refresh, reject, undo } from "@/app/sites/[siteId]/queue/actions";
+
+let db: Db;
+let siteId: string;
+let otherSiteId: string;
+const row = async (id: string) => (await db.select().from(changeItems).where(eq(changeItems.id, id)))[0];
+const queue = (q: string, filters = "") => `REDIRECT:/sites/${siteId}/queue?${filters}q=${q}`;
+
+async function make(over: Partial<ProposalDraft> = {}): Promise<string> {
+  const res = await upsertProposal(db, {
+    siteId,
+    type: "seo_title",
+    target: { url: "https://example.com/a/", objectType: "post", objectId: 1 },
+    currentValue: "Old",
+    proposedValue: "New title here",
+    reason: "r",
+    mode: "wordpress",
+    ...over,
+  });
+  if (!("id" in res)) throw new Error("skipped");
+  return res.id;
+}
+
+beforeEach(async () => {
+  process.env.HUI_BETA_EMAILS = "beta@example.com";
+  trigger.mockReset();
+  trigger.mockResolvedValue({ id: "run_1" });
+  db = await createTestDb();
+  state.db = db;
+  state.user = { id: "acct", email: "beta@example.com" };
+  state.connector = null;
+  const [s, o] = await db
+    .insert(sites)
+    .values([
+      { accountId: "acct", url: "https://example.com", domain: "example.com" },
+      { accountId: "intruder", url: "https://other.example", domain: "other.example" },
+    ])
+    .returning();
+  siteId = s.id;
+  otherSiteId = o.id;
+});
+
+describe("approve", () => {
+  it("approves a WordPress item and enqueues its apply with the item's key, one at a time per site", async () => {
+    const id = await make();
+    await expect(approve(siteId, id)).rejects.toThrow(queue("applying"));
+    const r = await row(id);
+    expect(r.status).toBe("approved");
+    expect(trigger).toHaveBeenCalledWith(
+      "change-item",
+      { itemId: id, action: "apply" },
+      { idempotencyKey: `key(change:${id}:apply:${r.updatedAt.getTime()})`, concurrencyKey: siteId },
+    );
+  });
+
+  it("keeps the queue's filters in the redirect", async () => {
+    const id = await make();
+    await expect(approve(siteId, id, undefined, { type: "seo_title", status: "pending" })).rejects.toThrow(
+      queue("applying", "type=seo_title&status=pending&"),
+    );
+    // Unknown filter values are dropped.
+    const id2 = await make({ target: { url: "https://example.com/b/", objectType: "post", objectId: 2 } });
+    await expect(approve(siteId, id2, undefined, { type: "<x>", status: "nope" })).rejects.toThrow(queue("applying"));
+  });
+
+  it("approves a manual item without enqueueing anything", async () => {
+    const id = await make({ mode: "manual" });
+    await expect(approve(siteId, id)).rejects.toThrow(queue("approved"));
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("an edited value is sanitized; one the sanitizer refuses approves nothing", async () => {
+    const id = await make();
+    await expect(approve(siteId, id, "<b>Edited</b> title")).rejects.toThrow(queue("applying"));
+    expect((await row(id)).proposedValue).toBe("Edited title");
+    const id2 = await make({ target: { url: "https://example.com/b/", objectType: "post", objectId: 2 } });
+    await expect(approve(siteId, id2, "x".repeat(500))).rejects.toThrow(queue("invalid"));
+    await expect(approve(siteId, id2, 42 as unknown as string)).rejects.toThrow(queue("invalid"));
+    expect((await row(id2)).status).toBe("pending");
+  });
+
+  it("a second approval changes nothing and enqueues nothing", async () => {
+    const id = await make();
+    await expect(approve(siteId, id)).rejects.toThrow(queue("applying"));
+    await expect(approve(siteId, id)).rejects.toThrow(queue("unchanged"));
+    expect(trigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts the item back to pending when the hand-off fails", async () => {
+    const id = await make();
+    trigger.mockRejectedValueOnce(new Error("trigger down"));
+    await expect(approve(siteId, id)).rejects.toThrow(queue("not_started"));
+    expect(await row(id)).toMatchObject({ status: "pending", approvedAt: null, approvedBy: null });
+  });
+
+  it("another account's item → 404, nothing changes", async () => {
+    const theirs = await make({ siteId: otherSiteId, target: { url: "https://other.example/a/", objectType: "post", objectId: 1 } });
+    // Their site id with my session.
+    await expect(approve(otherSiteId, theirs)).rejects.toThrow("NOT_FOUND");
+    // My site id with their item.
+    await expect(approve(siteId, theirs)).rejects.toThrow("NOT_FOUND");
+    await expect(approve(siteId, "not-a-uuid")).rejects.toThrow("NOT_FOUND");
+    expect((await row(theirs)).status).toBe("pending");
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("non-beta owner goes back to the locked tab; signed-out goes to sign-in", async () => {
+    const id = await make();
+    state.user = { id: "acct", email: "other@example.com" };
+    await expect(approve(siteId, id)).rejects.toThrow(`REDIRECT:/sites/${siteId}/queue`);
+    state.user = null;
+    await expect(approve(siteId, id)).rejects.toThrow("REDIRECT:/sign-in");
+    expect((await row(id)).status).toBe("pending");
+  });
+});
+
+describe("reject / bulkApproveType / markItemDone / refresh / undo", () => {
+  it("reject", async () => {
+    const id = await make();
+    await expect(reject(siteId, id)).rejects.toThrow(queue("rejected"));
+    expect((await row(id)).status).toBe("rejected");
+    await expect(approve(siteId, id)).rejects.toThrow(queue("unchanged"));
+  });
+
+  it("bulk approve enqueues every WordPress item it approved", async () => {
+    const a = await make();
+    const b = await make({ target: { url: "https://example.com/b/", objectType: "post", objectId: 2 } });
+    await make({ type: "meta_description" });
+    await expect(bulkApproveType(siteId, "seo_title")).rejects.toThrow(queue("bulk_approved&n=2"));
+    expect(trigger).toHaveBeenCalledTimes(2);
+    expect(trigger.mock.calls.map((call) => call[1].itemId).sort()).toEqual([a, b].sort());
+    await expect(bulkApproveType(siteId, "bogus" as never)).rejects.toThrow(queue("invalid"));
+  });
+
+  it("mark as done for a manual item", async () => {
+    const id = await make({ mode: "manual" });
+    await expect(markItemDone(siteId, id)).rejects.toThrow(queue("done"));
+    expect((await row(id)).markedDoneAt).toBeInstanceOf(Date);
+  });
+
+  it("refresh re-reads a stale item through the site's connector", async () => {
+    const id = await make();
+    await db.update(changeItems).set({ status: "stale" }).where(eq(changeItems.id, id));
+    const connector: Connector = {
+      platform: "wordpress",
+      supports: () => true,
+      resolve: vi.fn(),
+      read: async () => ({ ok: true, value: "Owner title" }),
+    };
+    state.connector = connector;
+    await expect(refresh(siteId, id)).rejects.toThrow(queue("refreshed"));
+    expect(await row(id)).toMatchObject({ status: "pending", currentValue: "Owner title" });
+  });
+
+  it("undo enqueues an undo for an applied WordPress item", async () => {
+    const id = await make();
+    await db.update(changeItems).set({ status: "applied", appliedAt: new Date() }).where(eq(changeItems.id, id));
+    await expect(undo(siteId, id)).rejects.toThrow(queue("undoing"));
+    const r = await row(id);
+    expect(trigger).toHaveBeenCalledWith(
+      "change-item",
+      { itemId: id, action: "undo" },
+      { idempotencyKey: `key(change:${id}:undo:${r.updatedAt.getTime()})`, concurrencyKey: siteId },
+    );
+    trigger.mockClear();
+    await expect(undo(siteId, await make({ target: { url: "https://example.com/c/", objectType: "post", objectId: 3 } }))).rejects.toThrow(
+      queue("unchanged"),
+    );
+    expect(trigger).not.toHaveBeenCalled();
+  });
+});

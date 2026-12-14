@@ -1,0 +1,325 @@
+import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ConnectorError, type Connector, type ReadResult } from "@/lib/connectors/types";
+import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/connectors/wordpress";
+import { encryptSecret } from "@/lib/crypto/secrets";
+import type { Db } from "@/lib/db/client";
+import { changeItems, connections, sites } from "@/lib/db/schema";
+import { abandonChangeItem, applyItem, UNDO_CHANGED_MESSAGE, undoItem } from "@/lib/queue/apply";
+import { approveItem, requestUndo, upsertProposal, type ProposalDraft } from "@/lib/queue/items";
+import type { ChangeTarget } from "@/lib/queue/types";
+import { createTestDb } from "../../helpers/db";
+import { fakeWordPress, type FakeWordPress } from "../../helpers/fake-wp";
+
+let db: Db;
+let siteId: string;
+let wp: FakeWordPress;
+let c: Connector;
+const now = () => new Date("2026-12-14T10:00:00Z");
+
+const item = async (id: string) => (await db.select().from(changeItems).where(eq(changeItems.id, id)))[0];
+const connection = async () => (await db.select().from(connections))[0];
+const target = (id: number): ChangeTarget => {
+  const post = wp.state.posts.get(id)!;
+  return { url: wp.linkOf(post), objectType: post.type, objectId: id };
+};
+
+async function approved(over: Partial<ProposalDraft> = {}): Promise<string> {
+  const res = await upsertProposal(db, {
+    siteId,
+    type: "seo_title",
+    target: target(11),
+    currentValue: "Old title",
+    proposedValue: "Best burr grinders for 2026",
+    reason: "Too short.",
+    mode: "wordpress",
+    ...over,
+  });
+  if (!("id" in res)) throw new Error(`skipped: ${res.skipped}`);
+  expect(await approveItem(db, res.id, "acct")).toBe(true);
+  return res.id;
+}
+
+async function rejects(p: Promise<unknown>): Promise<ConnectorError> {
+  try {
+    await p;
+  } catch (err) {
+    expect(err).toBeInstanceOf(ConnectorError);
+    return err as ConnectorError;
+  }
+  throw new Error("expected a ConnectorError");
+}
+
+beforeEach(async () => {
+  vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
+  db = await createTestDb();
+  const [site] = await db
+    .insert(sites)
+    .values({ accountId: "acct", url: "https://shop.example/", domain: "shop.example" })
+    .returning();
+  siteId = site.id;
+  wp = fakeWordPress();
+  wp.addPost({ id: 11, slug: "old-grinders" });
+  wp.state.meta.set(11, { seo_title: "Old title", meta_description: null, canonical: null, noindex: null, jsonld: null });
+  const status = { pluginVersion: "1.1.0", seoPlugin: "yoast" as const, canManageOptions: true };
+  const conn: WordPressConn = { wpUrl: wp.origin, wpUser: wp.user, password: wp.password, ...status, capabilities: capabilitiesFor(status) };
+  await db.insert(connections).values({
+    siteId,
+    platform: "wordpress",
+    status: "active",
+    wpUrl: wp.origin,
+    wpUser: wp.user,
+    secretEnc: encryptSecret(wp.password),
+    pluginVersion: "1.1.0",
+    seoPlugin: "yoast",
+    capabilities: conn.capabilities,
+  });
+  c = wordpressConnector(conn, wp.fetch);
+});
+
+describe("applyItem", () => {
+  it("writes the approved value, reads it back and records the before and after values", async () => {
+    const id = await approved();
+    expect(await applyItem(db, id, c, now)).toBe("applied");
+    expect(wp.state.meta.get(11)!.seo_title).toBe("Best burr grinders for 2026");
+    expect(await item(id)).toMatchObject({
+      status: "applied",
+      preChangeValue: "Old title",
+      appliedValue: "Best burr grinders for 2026",
+      appliedAt: now(),
+      error: null,
+    });
+  });
+
+  it("approving twice applies once", async () => {
+    const id = await approved();
+    expect(await approveItem(db, id, "acct")).toBe(false);
+    const results = await Promise.all([applyItem(db, id, c, now), applyItem(db, id, c, now)]);
+    expect(results.sort()).toEqual(["applied", "skipped"]);
+    expect(await applyItem(db, id, c, now)).toBe("skipped");
+    expect(wp.writes()).toHaveLength(1);
+  });
+
+  it("Review Focus 1: the owner edited the post after HUI proposed → stale, nothing written", async () => {
+    const id = await approved();
+    wp.state.meta.get(11)!.seo_title = "Owner's own title";
+    expect(await applyItem(db, id, c, now)).toBe("stale");
+    expect(wp.writes()).toHaveLength(0);
+    expect(wp.state.meta.get(11)!.seo_title).toBe("Owner's own title");
+    expect(await item(id)).toMatchObject({ status: "stale", appliedAt: null, preChangeValue: null });
+  });
+
+  it("only applies approved WordPress items", async () => {
+    const pending = await upsertProposal(db, {
+      siteId,
+      type: "seo_title",
+      target: target(11),
+      currentValue: "Old title",
+      proposedValue: "X title",
+      reason: "r",
+      mode: "manual",
+    });
+    if (!("id" in pending)) throw new Error("skipped");
+    expect(await applyItem(db, pending.id, c, now)).toBe("skipped");
+    await approveItem(db, pending.id, "acct");
+    expect(await applyItem(db, pending.id, c, now)).toBe("skipped");
+    expect(wp.writes()).toHaveLength(0);
+  });
+
+  it("Review Focus 5: a WordPress 502 is re-thrown for a retry and leaves the item claimable", async () => {
+    const id = await approved();
+    wp.setIntercept((call) => (call.method === "POST" ? new Response("Bad Gateway", { status: 502 }) : undefined));
+    const err = await rejects(applyItem(db, id, c, now));
+    expect(err.transient).toBe(true);
+    expect(await item(id)).toMatchObject({ status: "approved", appliedAt: null });
+    // The retry goes through.
+    wp.setIntercept(null);
+    expect(await applyItem(db, id, c, now)).toBe("applied");
+  });
+
+  it("Review Focus 5: a revoked password → failed with plain copy, connection marked error, no throw", async () => {
+    const id = await approved();
+    wp.setIntercept(() => wp.wpError(401, "incorrect_password", "The provided password is an invalid application password."));
+    expect(await applyItem(db, id, c, now)).toBe("failed");
+    const row = await item(id);
+    expect(row.status).toBe("failed");
+    expect(row.error).toBe("WordPress stopped accepting HUI's password. Connect WordPress again in Settings, then Refresh this item.");
+    expect(row.error).not.toContain(wp.password);
+    expect(await connection()).toMatchObject({ status: "error" });
+    expect((await connection()).lastError).toContain("WordPress didn't accept");
+  });
+
+  it("a read that is not ok (e.g. the section is gone) fails the item with that reason", async () => {
+    const post = wp.state.posts.get(11)!;
+    post.content = "<!-- wp:paragraph -->\n<p>Intro only.</p>\n<!-- /wp:paragraph -->";
+    const id = await approved({
+      type: "content_edit",
+      target: { ...target(11), sectionHeading: "Care" },
+      currentValue: "<p>Clean it weekly.</p>",
+      proposedValue: "<p>Brush the burrs.</p>",
+    });
+    expect(await applyItem(db, id, c, now)).toBe("failed");
+    const row = await item(id);
+    expect(row.status).toBe("failed");
+    expect(row.error).toMatch(/\S/);
+    expect(wp.writes()).toHaveLength(0);
+  });
+
+  it("fails without writing when WordPress is no longer connected (manual connector)", async () => {
+    const id = await approved();
+    const manual: Connector = { platform: "manual", supports: () => true, resolve: vi.fn(), read: vi.fn() };
+    expect(await applyItem(db, id, manual, now)).toBe("failed");
+    expect((await item(id)).error).toBe("WordPress isn't connected any more. Connect it in Settings, then Refresh this item.");
+    expect(manual.read).not.toHaveBeenCalled();
+  });
+});
+
+/** A scripted connector for write outcomes the fake WordPress doesn't produce. */
+function scripted(opts: {
+  reads: (ReadResult | Error)[];
+  write?: (value: string | null) => Promise<{ note: string | null } | void>;
+}): Connector & { writes: (string | null)[] } {
+  const writes: (string | null)[] = [];
+  return {
+    platform: "wordpress",
+    writes,
+    supports: () => true,
+    resolve: async (url) => ({ url, objectType: null, objectId: null }),
+    read: async () => {
+      const next = opts.reads.shift();
+      if (!next) throw new Error("unexpected read");
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    write: async (_type, _target, value) => {
+      writes.push(value);
+      return opts.write?.(value);
+    },
+  };
+}
+const ok = (value: string | null): ReadResult => ({ ok: true, value });
+
+describe("applyItem with scripted outcomes", () => {
+  it("stores the connector's note on the applied item", async () => {
+    const id = await approved({ type: "robots_txt", target: { url: "https://shop.example/", objectType: "site", objectId: null }, currentValue: null, proposedValue: "User-agent: *\nAllow: /" });
+    const note = "Saved, but WordPress isn't serving it yet. Check robots.txt on your site.";
+    const conn = scripted({ reads: [ok(null), ok("User-agent: *\nAllow: /")], write: async () => ({ note }) });
+    expect(await applyItem(db, id, conn, now)).toBe("applied");
+    expect(await item(id)).toMatchObject({ status: "applied", error: note, preChangeValue: null });
+  });
+
+  it("a failed write that left a known value says what is live now", async () => {
+    const id = await approved({ type: "slug_change", currentValue: "old-grinders", proposedValue: "best-burr-grinders" });
+    const conn = scripted({
+      reads: [ok("old-grinders")],
+      write: async () => {
+        throw new ConnectorError("HUI changed the address but could not save the redirect.", { liveValue: "best-burr-grinders" });
+      },
+    });
+    expect(await applyItem(db, id, conn, now)).toBe("failed");
+    const row = await item(id);
+    expect(row.status).toBe("failed");
+    expect(row.error).toBe("HUI changed the address but could not save the redirect. Live on your site now: best-burr-grinders");
+    expect(row.preChangeValue).toBe("old-grinders");
+  });
+
+  it("a read-back that differs from what was sent fails the item", async () => {
+    const id = await approved();
+    const conn = scripted({ reads: [ok("Old title"), ok("Something else")] });
+    expect(await applyItem(db, id, conn, now)).toBe("failed");
+    expect((await item(id)).error).toBe(
+      "WordPress saved something different from what HUI sent. Live on your site now: Something else",
+    );
+  });
+
+  it("a retry after the write landed (read-back timed out) finds the value live and marks it applied", async () => {
+    const id = await approved();
+    const conn = scripted({
+      reads: [ok("Old title"), new ConnectorError("timeout", { transient: true }), ok("Best burr grinders for 2026")],
+    });
+    await rejects(applyItem(db, id, conn, now));
+    expect(await applyItem(db, id, conn, now)).toBe("applied");
+    expect(conn.writes).toHaveLength(1);
+    expect(await item(id)).toMatchObject({ status: "applied", preChangeValue: "Old title", appliedValue: "Best burr grinders for 2026" });
+  });
+
+  it("a later attempt reclaims an item a crashed attempt had claimed", async () => {
+    const id = await approved();
+    await db.update(changeItems).set({ appliedAt: new Date("2026-12-14T09:59:00Z") }).where(eq(changeItems.id, id));
+    const conn = scripted({ reads: [ok("Old title"), ok("Best burr grinders for 2026")] });
+    expect(await applyItem(db, id, conn, now)).toBe("skipped");
+    expect(await applyItem(db, id, conn, now, { reclaim: true })).toBe("applied");
+  });
+});
+
+describe("undoItem", () => {
+  it("writes the pre-change value back → rolled_back", async () => {
+    const id = await approved();
+    await applyItem(db, id, c, now);
+    expect(await requestUndo(db, id)).toBe(true);
+    expect(await undoItem(db, id, c, now)).toBe("rolled_back");
+    expect(wp.state.meta.get(11)!.seo_title).toBe("Old title");
+    expect(await item(id)).toMatchObject({ status: "rolled_back", rolledBackAt: now() });
+    expect(await undoItem(db, id, c, now)).toBe("skipped");
+  });
+
+  it("restores null (nothing set) when that was the value before", async () => {
+    wp.state.meta.get(11)!.meta_description = null;
+    const id = await approved({ type: "meta_description", currentValue: null, proposedValue: "A clear description of the best burr grinders." });
+    expect(await applyItem(db, id, c, now)).toBe("applied");
+    expect(await undoItem(db, id, c, now)).toBe("rolled_back");
+    expect(wp.state.meta.get(11)!.meta_description).toBeNull();
+  });
+
+  it("Review Focus 1: the owner edited it after HUI applied → not undone, stays applied with the copy", async () => {
+    const id = await approved();
+    await applyItem(db, id, c, now);
+    const writes = wp.writes().length;
+    wp.state.meta.get(11)!.seo_title = "Owner changed it again";
+    expect(await undoItem(db, id, c, now)).toBe("changed");
+    expect(wp.writes()).toHaveLength(writes);
+    expect(wp.state.meta.get(11)!.seo_title).toBe("Owner changed it again");
+    expect(await item(id)).toMatchObject({ status: "applied", error: UNDO_CHANGED_MESSAGE });
+    expect(UNDO_CHANGED_MESSAGE).toBe("Changed since HUI applied it; not undone.");
+  });
+
+  it("slug_change undo restores the slug and removes the redirect", async () => {
+    wp.state.redirects.set("/other", "https://shop.example/somewhere/");
+    const id = await approved({ type: "slug_change", currentValue: "old-grinders", proposedValue: "best-burr-grinders" });
+    expect(await applyItem(db, id, c, now)).toBe("applied");
+    expect(wp.state.posts.get(11)!.slug).toBe("best-burr-grinders");
+    expect(wp.state.redirects.get("/old-grinders")).toBe("https://shop.example/best-burr-grinders/");
+    expect(await undoItem(db, id, c, now)).toBe("rolled_back");
+    expect(wp.state.posts.get(11)!.slug).toBe("old-grinders");
+    expect([...wp.state.redirects.keys()]).toEqual(["/other"]);
+  });
+
+  it("a 502 during undo is re-thrown; a revoked password keeps it applied and marks the connection", async () => {
+    const id = await approved();
+    await applyItem(db, id, c, now);
+    wp.setIntercept((call) => (call.method === "POST" ? new Response("Bad Gateway", { status: 502 }) : undefined));
+    expect((await rejects(undoItem(db, id, c, now))).transient).toBe(true);
+    expect((await item(id)).status).toBe("applied");
+    wp.setIntercept(() => wp.wpError(401, "incorrect_password", "no"));
+    expect(await undoItem(db, id, c, now)).toBe("failed");
+    expect(await item(id)).toMatchObject({ status: "applied" });
+    expect((await item(id)).error).toContain("Connect WordPress again");
+    expect((await connection()).status).toBe("error");
+  });
+});
+
+describe("abandonChangeItem (retries exhausted)", () => {
+  it("fails an apply that never finished, and notes an undo that never finished", async () => {
+    const id = await approved();
+    await abandonChangeItem(db, id, "apply", now);
+    expect(await item(id)).toMatchObject({ status: "failed", appliedAt: null });
+    expect((await item(id)).error).toMatch(/Refresh/);
+
+    const id2 = await approved({ target: { ...target(11), url: target(11).url }, type: "meta_description", currentValue: null, proposedValue: "A description long enough." });
+    await applyItem(db, id2, c, now);
+    await abandonChangeItem(db, id2, "undo", now);
+    expect(await item(id2)).toMatchObject({ status: "applied" });
+    expect((await item(id2)).error).toMatch(/undo/i);
+  });
+});

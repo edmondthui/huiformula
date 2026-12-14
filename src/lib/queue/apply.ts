@@ -1,0 +1,258 @@
+/**
+ * Applies and undoes approved change items on a WordPress site through its connector. Runs only
+ * inside the `change-item` task (one item per site at a time).
+ *
+ * Every write is preceded by a stale check: the live value is read through the connector and
+ * compared (`normalizeValue`) with the value HUI expects there (`current_value` for apply,
+ * `applied_value` for undo). A mismatch writes nothing.
+ *
+ * Errors: a transient `ConnectorError` (WordPress 5xx/429, timeout) is re-thrown so Trigger
+ * retries; the apply claim is released first so the retry can take it again. A rejected login
+ * fails the item with plain copy and marks the connection broken (no retry). Any other
+ * `ConnectorError` fails the item with its (scrubbed) message; when the connector knows what a
+ * failed write left on the site (`liveValue`), the message says what is live now.
+ */
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { sanitizeError } from "@/lib/ai/providers";
+import { markConnectionError } from "@/lib/connectors/connections";
+import { ConnectorError, type Connector } from "@/lib/connectors/types";
+import { normalizeValue } from "@/lib/connectors/values";
+import { AUTH_MESSAGE } from "@/lib/connectors/wp-client";
+import { decryptSecret } from "@/lib/crypto/secrets";
+import type { Db } from "@/lib/db/client";
+import { changeItems, connections } from "@/lib/db/schema";
+
+export const UNDO_CHANGED_MESSAGE = "Changed since HUI applied it; not undone.";
+export const AUTH_FAILED_ITEM_MESSAGE =
+  "WordPress stopped accepting HUI's password. Connect WordPress again in Settings, then Refresh this item.";
+export const NOT_CONNECTED_MESSAGE = "WordPress isn't connected any more. Connect it in Settings, then Refresh this item.";
+export const DIFFERENT_MESSAGE = "WordPress saved something different from what HUI sent.";
+const UNDO_DIFFERENT_MESSAGE = "WordPress saved something different from the old value, so this wasn't undone.";
+const APPLY_ABANDONED_MESSAGE = "HUI couldn't finish making this change. Refresh to try again.";
+const UNDO_ABANDONED_MESSAGE = "HUI couldn't finish the undo. Try Undo again later.";
+const GENERIC_MESSAGE = "HUI couldn't make this change on WordPress.";
+const MAX_ERROR = 500;
+const MAX_LIVE_SHOWN = 200;
+
+export type ApplyResult = "applied" | "stale" | "failed" | "skipped";
+export type UndoResult = "rolled_back" | "changed" | "failed" | "skipped";
+type Item = typeof changeItems.$inferSelect;
+
+/** The site's WordPress password (and its Basic-auth form), for scrubbing stored errors. */
+async function secretsFor(db: Db, siteId: string): Promise<string[]> {
+  const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
+  if (!row || !row.secretEnc) return [];
+  try {
+    const password = decryptSecret(row.secretEnc);
+    return [password, Buffer.from(`${row.wpUser}:${password}`, "utf8").toString("base64")];
+  } catch {
+    return [];
+  }
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const liveText = (v: string | null) => (v === null || v.trim() === "" ? "nothing set" : clip(v.replace(/\s+/g, " ").trim(), MAX_LIVE_SHOWN));
+
+/** User-facing error copy: scrubbed of the password, one line, bounded. */
+async function itemError(db: Db, siteId: string, message: string, live?: string | null): Promise<string> {
+  const text = live === undefined ? message : `${message} Live on your site now: ${liveText(live)}`;
+  const clean = sanitizeError(text, await secretsFor(db, siteId)).replace(/\s+/g, " ").trim();
+  return clip(clean || GENERIC_MESSAGE, MAX_ERROR);
+}
+
+const same = (item: Item, a: string | null, b: string | null) => normalizeValue(item.type, a) === normalizeValue(item.type, b);
+
+function canWrite(connector: Connector, item: Item): connector is Connector & { write: NonNullable<Connector["write"]> } {
+  return connector.platform === "wordpress" && typeof connector.write === "function" && connector.supports(item.type, item.target);
+}
+
+/**
+ * Applies one approved WordPress item. The claim (`applied_at` set while `status` is still
+ * `approved`) makes a second concurrent call a no-op. `reclaim` lets a later attempt of the
+ * same task take an item whose earlier attempt died mid-way (the task queue runs one item per
+ * site at a time, so nothing else can hold the claim).
+ */
+export async function applyItem(
+  db: Db,
+  itemId: string,
+  connector: Connector,
+  now: () => Date = () => new Date(),
+  opts: { reclaim?: boolean } = {},
+): Promise<ApplyResult> {
+  const claimedAt = now();
+  const [item] = await db
+    .update(changeItems)
+    .set({ appliedAt: claimedAt, updatedAt: claimedAt })
+    .where(
+      and(
+        eq(changeItems.id, itemId),
+        eq(changeItems.status, "approved"),
+        eq(changeItems.mode, "wordpress"),
+        opts.reclaim ? undefined : isNull(changeItems.appliedAt),
+      ),
+    )
+    .returning();
+  if (!item) return "skipped";
+
+  /** Final state for a claimed item; only while it is still ours (approved + claimed). */
+  const finish = async (set: Partial<typeof changeItems.$inferInsert>) => {
+    await db
+      .update(changeItems)
+      .set({ ...set, updatedAt: now() })
+      .where(and(eq(changeItems.id, itemId), eq(changeItems.status, "approved")));
+  };
+  const fail = async (message: string, live?: string | null, extra: Partial<typeof changeItems.$inferInsert> = {}) => {
+    await finish({ status: "failed", appliedAt: null, error: await itemError(db, item.siteId, message, live), ...extra });
+    return "failed" as const;
+  };
+
+  if (!canWrite(connector, item)) return fail(NOT_CONNECTED_MESSAGE);
+
+  let before: string | null | undefined;
+  try {
+    const read = await connector.read(item.type, item.target);
+    if (!read.ok) {
+      if (read.transient) throw new ConnectorError(read.reason, { transient: true });
+      return await fail(read.reason);
+    }
+    before = read.value;
+    if (!same(item, before, item.currentValue)) {
+      if (same(item, before, item.proposedValue)) {
+        // Already live: an earlier attempt's write landed but its read-back never came back.
+        await finish({ status: "applied", appliedAt: claimedAt, preChangeValue: item.currentValue, appliedValue: before, error: null });
+        return "applied";
+      }
+      // Changed on the site since HUI proposed it: write nothing.
+      await finish({ status: "stale", appliedAt: null });
+      return "stale";
+    }
+
+    const written = await connector.write(item.type, item.target, item.proposedValue);
+    const after = await connector.read(item.type, item.target);
+    if (!after.ok) {
+      if (after.transient) throw new ConnectorError(after.reason, { transient: true });
+      return await fail(after.reason, undefined, { preChangeValue: before });
+    }
+    if (!same(item, after.value, item.proposedValue)) {
+      return await fail(DIFFERENT_MESSAGE, after.value, { preChangeValue: before });
+    }
+    await finish({
+      status: "applied",
+      appliedAt: claimedAt,
+      preChangeValue: before,
+      appliedValue: after.value,
+      error: written?.note ?? null,
+    });
+    return "applied";
+  } catch (err) {
+    if (err instanceof ConnectorError && !err.transient) {
+      if (err.authFailed) {
+        await markConnectionError(db, item.siteId, AUTH_MESSAGE);
+        return fail(AUTH_FAILED_ITEM_MESSAGE);
+      }
+      const extra = before !== undefined ? { preChangeValue: before } : {};
+      return fail(err.message, err.liveValue, extra);
+    }
+    // Transient or unexpected: release the claim so the retry can take it, then re-throw.
+    await db
+      .update(changeItems)
+      .set({ appliedAt: null, updatedAt: now() })
+      .where(and(eq(changeItems.id, itemId), eq(changeItems.status, "approved")));
+    throw err;
+  }
+}
+
+/**
+ * Undoes one applied WordPress item: when the live value is still what HUI applied, writes the
+ * stored pre-change value back (null clears the field) → `rolled_back`. Anything else leaves
+ * it `applied` with an error the owner can read.
+ */
+export async function undoItem(
+  db: Db,
+  itemId: string,
+  connector: Connector,
+  now: () => Date = () => new Date(),
+): Promise<UndoResult> {
+  const [item] = await db
+    .select()
+    .from(changeItems)
+    .where(
+      and(
+        eq(changeItems.id, itemId),
+        eq(changeItems.status, "applied"),
+        eq(changeItems.mode, "wordpress"),
+        sql`${changeItems.appliedAt} is not null`,
+      ),
+    );
+  if (!item) return "skipped";
+
+  const whileApplied = and(eq(changeItems.id, itemId), eq(changeItems.status, "applied"));
+  const keep = async (result: "changed" | "failed", message: string, live?: string | null) => {
+    await db
+      .update(changeItems)
+      .set({ error: await itemError(db, item.siteId, message, live), updatedAt: now() })
+      .where(whileApplied);
+    return result;
+  };
+  const rolledBack = async (note: string | null) => {
+    const at = now();
+    await db.update(changeItems).set({ status: "rolled_back", rolledBackAt: at, error: note, updatedAt: at }).where(whileApplied);
+    return "rolled_back" as const;
+  };
+
+  if (!canWrite(connector, item)) return keep("failed", NOT_CONNECTED_MESSAGE);
+
+  try {
+    const read = await connector.read(item.type, item.target);
+    if (!read.ok) {
+      if (read.transient) throw new ConnectorError(read.reason, { transient: true });
+      return await keep("failed", read.reason);
+    }
+    if (!same(item, read.value, item.appliedValue)) {
+      // Already back (an earlier attempt's write landed): nothing to write.
+      if (same(item, read.value, item.preChangeValue)) return await rolledBack(null);
+      return await keep("changed", UNDO_CHANGED_MESSAGE);
+    }
+    const written = await connector.write(item.type, item.target, item.preChangeValue);
+    const after = await connector.read(item.type, item.target);
+    if (!after.ok) {
+      if (after.transient) throw new ConnectorError(after.reason, { transient: true });
+      return await keep("failed", after.reason);
+    }
+    if (!same(item, after.value, item.preChangeValue)) return await keep("failed", UNDO_DIFFERENT_MESSAGE, after.value);
+    return await rolledBack(written?.note ?? null);
+  } catch (err) {
+    if (err instanceof ConnectorError && !err.transient) {
+      if (err.authFailed) {
+        await markConnectionError(db, item.siteId, AUTH_MESSAGE);
+        return keep("failed", AUTH_FAILED_ITEM_MESSAGE);
+      }
+      return keep("failed", err.message, err.liveValue);
+    }
+    throw err;
+  }
+}
+
+/**
+ * The task gave up (retries exhausted, aborted or crashed): never leave an item looking like
+ * HUI is still working on it. An unfinished apply becomes `failed` (Refresh re-reads the live
+ * value, whatever happened); an unfinished undo stays `applied` with a note.
+ */
+export async function abandonChangeItem(
+  db: Db,
+  itemId: string,
+  action: "apply" | "undo",
+  now: () => Date = () => new Date(),
+): Promise<void> {
+  if (action === "apply") {
+    await db
+      .update(changeItems)
+      .set({ status: "failed", appliedAt: null, error: APPLY_ABANDONED_MESSAGE, updatedAt: now() })
+      .where(and(eq(changeItems.id, itemId), eq(changeItems.status, "approved"), eq(changeItems.mode, "wordpress")));
+    return;
+  }
+  await db
+    .update(changeItems)
+    .set({ error: UNDO_ABANDONED_MESSAGE, updatedAt: now() })
+    .where(and(eq(changeItems.id, itemId), eq(changeItems.status, "applied"), eq(changeItems.mode, "wordpress")));
+}
