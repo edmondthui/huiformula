@@ -24,6 +24,9 @@ export default defineConfig({
         test: {
           name: "jsdom",
           environment: "jsdom",
+          // Page tests boot PGlite too (billing page, payment success).
+          testTimeout: 30_000,
+          hookTimeout: 30_000,
           setupFiles: ["./tests/setup-dom.ts"],
           include: ["src/**/*.test.tsx", "tests/**/*.test.tsx"],
         },
