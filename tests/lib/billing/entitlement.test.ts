@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { subscriptions, user } from "@/lib/db/schema";
-import { ACCESS_STATUSES, getAccountEntitlement, getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
+import { ACCESS_STATUSES, getAccountEntitlement, getAccountEntitlementById, getPaidState, hasPaidAccess, latestSubscription } from "@/lib/billing/entitlement";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import { createTestDb } from "../../helpers/db";
 
@@ -74,5 +74,23 @@ describe("getAccountEntitlement", () => {
   });
   it("ACCESS_STATUSES", () => {
     expect([...ACCESS_STATUSES]).toEqual(["active", "trialing", "past_due"]);
+  });
+});
+
+describe("getPaidState", () => {
+  const plain = { id: "plain", email: "plain@x.com", emailVerified: true };
+  it("a canceled plan is inactive (Reactivate)", async () => {
+    await sub("s1", "plain", "canceled", "pro");
+    expect(await getPaidState(db, plain)).toEqual({ paid: false, inactive: true });
+  });
+  it.each(["incomplete", "incomplete_expired"])("an abandoned or processing first payment (%s) is not inactive", async (status) => {
+    await sub("s1", "plain", status, "pro");
+    expect(await getPaidState(db, plain)).toEqual({ paid: false, inactive: false });
+    expect(await latestSubscription(db, "plain")).toBeNull();
+  });
+  it("an older canceled plan still counts after a newer incomplete one", async () => {
+    await sub("s1", "plain", "canceled", "pro", new Date("2026-01-01"));
+    await sub("s2", "plain", "incomplete_expired", "pro", new Date("2026-06-01"));
+    expect(await getPaidState(db, plain)).toEqual({ paid: false, inactive: true });
   });
 });

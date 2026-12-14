@@ -1,4 +1,4 @@
-import { desc, eq, inArray, and } from "drizzle-orm";
+import { and, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { isBetaUser } from "@/lib/beta";
 import type { Db } from "@/lib/db/client";
 import { subscriptions, user } from "@/lib/db/schema";
@@ -32,9 +32,20 @@ export async function currentAccessSubscription(db: Db, accountId: string): Prom
   return row ?? null;
 }
 
-/** The account's most recently updated subscription in any status (the webhook mirror), or null if it never had one. */
+/** A first payment that never completed (abandoned, or still processing): the account never had a plan. */
+const NEVER_STARTED_STATUSES = ["incomplete", "incomplete_expired"];
+
+/**
+ * The account's most recently updated subscription that actually started (any status except
+ * `incomplete`/`incomplete_expired`), from the webhook mirror; null if it never had a plan.
+ */
 export async function latestSubscription(db: Db, accountId: string): Promise<SubscriptionRow | null> {
-  const [row] = await db.select().from(subscriptions).where(eq(subscriptions.accountId, accountId)).orderBy(desc(subscriptions.updatedAt)).limit(1);
+  const [row] = await db
+    .select()
+    .from(subscriptions)
+    .where(and(eq(subscriptions.accountId, accountId), notInArray(subscriptions.status, NEVER_STARTED_STATUSES)))
+    .orderBy(desc(subscriptions.updatedAt))
+    .limit(1);
   return row ?? null;
 }
 
