@@ -71,6 +71,13 @@
       "when": 1797184017844,
       "tag": "0009_daily_loop",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797211852244,
+      "tag": "0010_queue_connectors",
+      "breakpoints": true
     }
   ]
 }
