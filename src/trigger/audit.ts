@@ -1,6 +1,6 @@
 import { AbortTaskRunError, metadata, task } from "@trigger.dev/sdk";
 import { dbStepRecorder } from "@/lib/ai/run-ai-step";
-import { getFreeTierConfig, getModel } from "@/lib/ai/providers";
+import { auditStepRecorder, resolveAuditProvider } from "@/lib/audit/paid";
 import { executeAudit, failRunMisconfigured, isRetryableError, isSupportedRunMode, markRunAbandoned, type AuditDeps } from "@/lib/audit/pipeline";
 import { fetchCwv } from "@/lib/audit/cwv";
 import { crawlSite } from "@/lib/crawl/crawler";
@@ -8,6 +8,7 @@ import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { notifyFreeAuditFinished } from "@/lib/free-audit/notify";
+import { proposeAfterRun } from "@/lib/queue/enqueue";
 
 const MAX_ATTEMPTS = 3;
 
@@ -25,28 +26,24 @@ export const auditRun = task({
     const [run] = await db.select().from(runs).where(eq(runs.id, payload.runId));
     if (!run) throw new AbortTaskRunError(`run ${payload.runId} not found`);
     const now = () => new Date();
-    // free and beta both run on HUI's own key (free-tier config); paid (BYOK) is not supported yet.
     if (!isSupportedRunMode(run.mode)) {
-      await failRunMisconfigured(db, run.id, now, "BYOK not yet supported");
-      throw new AbortTaskRunError("BYOK not yet supported");
+      await failRunMisconfigured(db, run.id, now);
+      throw new AbortTaskRunError("Unsupported run mode");
     }
 
-    let cfg: ReturnType<typeof getFreeTierConfig>;
-    let model: ReturnType<typeof getModel>;
-    try {
-      cfg = getFreeTierConfig();
-      model = getModel(cfg);
-    } catch {
-      // Never surface the error text: it may name env vars or values.
-      await failRunMisconfigured(db, run.id, now);
-      throw new AbortTaskRunError("Audit service misconfigured");
+    // free/beta: HUI's own key. paid: only the owner's key; no key fails the run, never a fallback.
+    const provider = await resolveAuditProvider(db, run);
+    if (!provider.ok) {
+      await failRunMisconfigured(db, run.id, now, provider.message);
+      throw new AbortTaskRunError(provider.message);
     }
+    const { cfg, model } = provider;
     const deps: AuditDeps = {
       db,
       crawl: crawlSite,
       fetchCwv,
       model,
-      recorder: dbStepRecorder(db),
+      recorder: auditStepRecorder(dbStepRecorder(db), run.mode),
       pagespeedKey: process.env.PAGESPEED_API_KEY || null,
       now,
       secrets: [cfg.apiKey],
@@ -59,6 +56,8 @@ export const auditRun = task({
     try {
       await executeAudit(payload.runId, deps);
       await notifyFreeAuditFinished(db, payload.runId); // best-effort, never throws
+      // Change proposals after a beta/paid audit of a beta owner; never throws, never fails this run.
+      await proposeAfterRun(db, payload.runId);
     } catch (err) {
       // executeAudit recorded the sanitized error (status failed unless a retry is coming).
       if (isRetryableError(err)) throw err; // Trigger retries; the run stays running meanwhile.

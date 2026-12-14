@@ -52,3 +52,14 @@ export function estimateAuditTokens(sampleSize: number): number {
   const m = maxStepEstimates(sampleSize);
   return m.businessType + m.contentQuality + m.aiReadiness + m.actionPlan;
 }
+
+/** estimateAuditTokens split into input and output tokens, for pricing (sums to estimateAuditTokens). */
+export function estimateAuditTokenSplit(sampleSize: number): { input: number; output: number } {
+  const n = Math.max(0, sampleSize);
+  const output =
+    STEP_OUTPUT_TOKENS.businessType +
+    n * STEP_OUTPUT_TOKENS.contentQualityPerPage +
+    n * STEP_OUTPUT_TOKENS.aiReadinessPerPage +
+    STEP_OUTPUT_TOKENS.actionPlan;
+  return { input: estimateAuditTokens(n) - output, output };
+}

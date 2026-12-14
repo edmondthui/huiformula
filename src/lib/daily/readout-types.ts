@@ -1,6 +1,7 @@
 import type { Finding } from "@/lib/audit/types";
 import type { RunUsage } from "@/lib/db/schema";
 import type { GscInsights } from "@/lib/gsc/analyze";
+import type { ChangeType } from "@/lib/queue/types";
 import type { PageChange } from "./diff";
 import type { dailyScore } from "./score";
 
@@ -37,4 +38,6 @@ export interface DailyReadout {
   score: ReturnType<typeof dailyScore>;
   notMeasured: { what: string; reason: string }[];
   stats: RunUsage;
+  /** Change items HUI applied automatically (owner's auto switches) since the previous readout; absent when none. */
+  autoApplied?: { id: string; type: ChangeType; url: string }[];
 }

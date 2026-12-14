@@ -8,6 +8,7 @@ import { notifyDailyOutcome } from "@/lib/daily/notify";
 import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { fetchGscData, refreshAccessToken } from "@/lib/gsc/client";
+import { proposeAfterRun } from "@/lib/queue/enqueue";
 
 const MAX_ATTEMPTS = 3;
 
@@ -47,8 +48,12 @@ export const dailyRun = task({
       isFinalAttempt: ctx.attempt.number >= MAX_ATTEMPTS,
     };
     try {
-      // A run refused because its site is paused ended cleanly: no email, no retry.
-      if ((await executeDailyRun(payload.runId, deps)) === "done") await notifyBestEffort(payload.runId);
+      // A run refused because its site is paused ended cleanly: no email, no retry, no proposals.
+      if ((await executeDailyRun(payload.runId, deps)) === "done") {
+        await notifyBestEffort(payload.runId);
+        // Change proposals for paid owners; never throws, never fails this run.
+        await proposeAfterRun(db, payload.runId);
+      }
     } catch (err) {
       // executeDailyRun recorded the sanitized error (status failed unless a retry is coming).
       if (isRetryableError(err)) throw err; // Trigger retries; the run stays running meanwhile.

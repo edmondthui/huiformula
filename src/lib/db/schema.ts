@@ -14,11 +14,13 @@ import {
 import { relations, sql } from "drizzle-orm";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Interval, PlanId } from "@/lib/billing/plans";
+import type { ProviderId } from "@/lib/ai/providers";
+import type { ChangeStatus, ChangeTarget, ChangeType } from "@/lib/queue/types";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
-export type RunType = "audit" | "daily";
+export type RunType = "audit" | "daily" | "proposal";
 export type RunMode = "free" | "beta" | "paid";
 export type RunStatus = "queued" | "running" | "succeeded" | "failed";
 export type RunStepStatus = "ok" | "failed" | "skipped_budget";
@@ -432,3 +434,85 @@ export const gscWindows = pgTable(
   },
   (t) => [uniqueIndex("gsc_windows_site_window_uq").on(t.siteId, t.window)],
 );
+
+export const aiCredentials = pgTable("ai_credentials", {
+  id: id(),
+  accountId: text("account_id").notNull().unique(),
+  provider: text("provider").$type<ProviderId>().notNull(),
+  model: text("model").notNull(),
+  writerModel: text("writer_model"),
+  baseUrl: text("base_url"),
+  /** API key encrypted with encryptSecret; never returned to the client. */
+  keyEnc: text("key_enc").notNull(),
+  keyLast4: text("key_last4").notNull(),
+  monthlyTokenCap: integer("monthly_token_cap"),
+  validatedAt: timestamp("validated_at", { withTimezone: true }).notNull(),
+  createdAt: createdAt(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const connections = pgTable("connections", {
+  id: id(),
+  siteId: uuid("site_id")
+    .notNull()
+    .unique()
+    .references(() => sites.id),
+  platform: text("platform").$type<"wordpress">().notNull(),
+  status: text("status").$type<"active" | "error" | "disconnected">().notNull(),
+  wpUrl: text("wp_url").notNull(),
+  wpUser: text("wp_user").notNull(),
+  /** Application Password encrypted with encryptSecret; never returned to the client. */
+  secretEnc: text("secret_enc").notNull(),
+  pluginVersion: text("plugin_version"),
+  seoPlugin: text("seo_plugin").$type<"yoast" | "rankmath" | "aioseo" | "none">(),
+  capabilities: jsonb("capabilities").$type<ChangeType[]>().notNull(),
+  lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  createdAt: createdAt(),
+});
+
+export const changeItems = pgTable(
+  "change_items",
+  {
+    id: id(),
+    siteId: uuid("site_id")
+      .notNull()
+      .references(() => sites.id),
+    type: text("type").$type<ChangeType>().notNull(),
+    target: jsonb("target").$type<ChangeTarget>().notNull(),
+    targetKey: text("target_key").notNull(),
+    currentValue: text("current_value"),
+    proposedValue: text("proposed_value").notNull(),
+    reason: text("reason").notNull(),
+    findingCode: text("finding_code"),
+    sourceRunId: uuid("source_run_id").references(() => runs.id),
+    status: text("status").$type<ChangeStatus>().notNull().default("pending"),
+    mode: text("mode").$type<"wordpress" | "manual">().notNull(),
+    auto: boolean("auto").notNull().default(false),
+    preChangeValue: text("pre_change_value"),
+    appliedValue: text("applied_value"),
+    error: text("error"),
+    approvedBy: text("approved_by"),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    markedDoneAt: timestamp("marked_done_at", { withTimezone: true }),
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    rolledBackAt: timestamp("rolled_back_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // At most one open proposal per site, target and change type.
+    uniqueIndex("change_items_pending_uq")
+      .on(t.siteId, t.targetKey, t.type)
+      .where(sql`${t.status} = 'pending'`),
+    index("change_items_site_status_idx").on(t.siteId, t.status),
+  ],
+);
+
+export const siteSettings = pgTable("site_settings", {
+  siteId: uuid("site_id")
+    .primaryKey()
+    .references(() => sites.id),
+  autoTypes: jsonb("auto_types").$type<ChangeType[]>().notNull().default([]),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

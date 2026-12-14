@@ -1,6 +1,7 @@
-import { and, eq, isNotNull, isNull, lt, or } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
+import { PROPOSAL_FAILED_MESSAGE } from "@/lib/queue/copy";
 import { releaseFreeAuditClaim } from "./claim";
 import { releaseSpend, utcDay } from "./spend";
 
@@ -45,12 +46,13 @@ export async function reapStuckRuns(args: {
   const { db, now, retrieveTriggerRun, enqueue, notify } = args;
   const cutoff = new Date(now.getTime() - MIN_AGE_MS);
   const candidates = await db
-    .select({ id: runs.id, triggerRunId: runs.triggerRunId, requeueCount: runs.requeueCount, budget: runs.tokenBudget, spendDay: runs.spendDay, enqueuedAt: runs.enqueuedAt, mode: runs.mode })
+    .select({ id: runs.id, triggerRunId: runs.triggerRunId, requeueCount: runs.requeueCount, budget: runs.tokenBudget, spendDay: runs.spendDay, enqueuedAt: runs.enqueuedAt, mode: runs.mode, spendReserved: runs.spendReserved })
     .from(runs)
     .where(
       and(
         eq(runs.status, "queued"),
-        eq(runs.spendReserved, true),
+        // Free/beta runs hold a platform reservation; paid audits (owner's key) never do.
+        or(eq(runs.spendReserved, true), and(eq(runs.mode, "paid"), eq(runs.type, "audit"), eq(runs.spendReserved, false))),
         isNull(runs.claimedBy),
         or(
           lt(runs.enqueuedAt, cutoff),
@@ -63,28 +65,17 @@ export async function reapStuckRuns(args: {
   const requeued: string[] = [];
   const failed: string[] = [];
   for (const run of candidates) {
-    let reason: string | null = null; // null = healthy (executing, or just slow)
-    if (!run.triggerRunId) {
-      reason = "no trigger run recorded";
-    } else {
-      let info: TriggerRunInfo | null;
-      try {
-        info = await retrieveTriggerRun(run.triggerRunId);
-      } catch {
-        // Transient Trigger error: not evidence of a stuck run. Leave it for the next pass.
-        console.warn(`reaper: could not read Trigger state for run ${run.id}; skipping`);
-        continue;
-      }
-      if (!info) reason = "trigger run not found";
-      else if (RUNNING.has(info.status)) reason = null;
-      else if (BACKLOGGED.has(info.status)) {
-        const since = run.enqueuedAt ?? info.createdAt;
-        if (now.getTime() - since.getTime() >= BACKLOG_LIMIT_MS) reason = `trigger run still ${info.status} after 2 hours`;
-      } else reason = `trigger run status ${info.status}`;
+    let reason: string | null;
+    try {
+      reason = await stuckReason(run, retrieveTriggerRun, now);
+    } catch {
+      // Transient Trigger error: not evidence of a stuck run. Leave it for the next pass.
+      console.warn(`reaper: could not read Trigger state for run ${run.id}; skipping`);
+      continue;
     }
     if (reason === null) continue;
 
-    const unclaimed = and(eq(runs.id, run.id), eq(runs.status, "queued"), isNull(runs.claimedBy), eq(runs.spendReserved, true));
+    const unclaimed = and(eq(runs.id, run.id), eq(runs.status, "queued"), isNull(runs.claimedBy), eq(runs.spendReserved, run.spendReserved));
     if (run.requeueCount === 0) {
       const bumped = await db
         .update(runs)
@@ -109,6 +100,8 @@ export async function reapStuckRuns(args: {
         .where(unclaimed)
         .returning({ id: runs.id });
       if (done.length === 0) return false;
+      // A paid audit (owner's key) never held a free-audit claim or platform spend.
+      if (!run.spendReserved) return true;
       await releaseFreeAuditClaim(tx as unknown as Db, run.id, now);
       // Only give tokens back to the day row they were taken from; otherwise (other day, legacy
       // NULL) leave the totals alone: failing closed on money beats guessing.
@@ -120,5 +113,69 @@ export async function reapStuckRuns(args: {
     failed.push(run.id);
     await notify(run.id);
   }
+  failed.push(...(await reapStuckProposals(db, now, retrieveTriggerRun)));
   return { requeued, failed };
+}
+
+/** null = healthy (executing, or waiting for capacity for less than 2 hours); else why it is stuck. Throws on a transient Trigger error. */
+async function stuckReason(
+  run: { triggerRunId: string | null; enqueuedAt: Date | null },
+  retrieveTriggerRun: (triggerRunId: string) => Promise<TriggerRunInfo | null>,
+  now: Date,
+): Promise<string | null> {
+  if (!run.triggerRunId) return "no trigger run recorded";
+  const info = await retrieveTriggerRun(run.triggerRunId);
+  if (!info) return "trigger run not found";
+  if (RUNNING.has(info.status)) return null;
+  if (BACKLOGGED.has(info.status)) {
+    const since = run.enqueuedAt ?? info.createdAt;
+    return now.getTime() - since.getTime() >= BACKLOG_LIMIT_MS ? `trigger run still ${info.status} after 2 hours` : null;
+  }
+  return `trigger run status ${info.status}`;
+}
+
+/**
+ * Proposal runs (owner's key) are created by the propose-changes task itself, so a row exists
+ * only once its Trigger run has started. One left queued/running whose Trigger run has ended
+ * (crash without onFailure), is gone, or never got capacity blocks "Propose fixes now" for the
+ * site: fail it with fixed copy. Not re-triggered: the row does not record its source run. No
+ * claim or spend to release. The update is guarded on the row still being queued/running.
+ */
+async function reapStuckProposals(
+  db: Db,
+  now: Date,
+  retrieveTriggerRun: (triggerRunId: string) => Promise<TriggerRunInfo | null>,
+): Promise<string[]> {
+  const cutoff = new Date(now.getTime() - MIN_AGE_MS);
+  const candidates = await db
+    .select({ id: runs.id, triggerRunId: runs.triggerRunId, enqueuedAt: runs.enqueuedAt })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.type, "proposal"),
+        eq(runs.mode, "paid"),
+        inArray(runs.status, ["queued", "running"]),
+        or(lt(runs.enqueuedAt, cutoff), and(isNull(runs.enqueuedAt), lt(runs.startedAt, cutoff))),
+      ),
+    );
+  const failed: string[] = [];
+  for (const run of candidates) {
+    let reason: string | null;
+    try {
+      reason = await stuckReason(run, retrieveTriggerRun, now);
+    } catch {
+      console.warn(`reaper: could not read Trigger state for run ${run.id}; skipping`);
+      continue;
+    }
+    if (reason === null) continue;
+    const done = await db
+      .update(runs)
+      .set({ status: "failed", error: PROPOSAL_FAILED_MESSAGE, internalError: `reaper: ${reason}`, finishedAt: now })
+      .where(and(eq(runs.id, run.id), inArray(runs.status, ["queued", "running"])))
+      .returning({ id: runs.id });
+    if (done.length === 0) continue;
+    console.warn(`reaper: failed stuck run ${run.id}`);
+    failed.push(run.id);
+  }
+  return failed;
 }

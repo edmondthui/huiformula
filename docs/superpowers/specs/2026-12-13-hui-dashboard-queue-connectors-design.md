@@ -99,6 +99,33 @@ Common interface (builder names it): `describe()` (platform, capabilities by cha
 
 **URL → object mapping:** both connectors map crawled URLs to platform objects (WordPress by permalink/REST lookup; Shopify by handle per resource type) so findings on a URL become items on the right object; unmapped URLs fall back to manual.
 
+### 5a. Expanded WordPress changes (Edmond, 2026-12-14)
+
+Edmond asked for a connector "more like Novamira": more control over WordPress and more kinds of changes than titles and descriptions. Decision (approved): HUI gets a **broad set of typed changes**, each one a specific action the connector can read, apply, read back and undo, all going through the review queue and the stale check. HUI does **not** get open-ended control: no installing, updating or removing plugins or themes, no theme-file edits, no arbitrary PHP, no filesystem access, no WP-CLI. Why: HUI would hold credentials for many customer sites; an open-ended login turns one breach or one bad AI output into many broken sites, and open-ended changes cannot be reliably undone. Edmond keeps using Novamira directly for that kind of work on his own sites.
+
+Change types added to §4 (existing six unchanged):
+
+| Type | What it changes | Value (current / proposed) |
+|---|---|---|
+| `faq_section` | Adds or replaces a HUI-marked FAQ section at the end of a post/page | section HTML |
+| `summary_block` | Adds or replaces a HUI-marked short summary / key facts block at the top | block HTML |
+| `internal_link` | Links an exact phrase already in a post to another page on the site | the phrase / the phrase linked |
+| `excerpt` | Post excerpt | text |
+| `post_terms` | Categories and tags of a post (existing categories only; tags may be new) | JSON `{categories, tags}` |
+| `slug_change` | A post/page URL slug, plus a 301 from the old URL | slug |
+| `redirect` | A 301 from a broken or removed path to an existing page | destination URL |
+| `noindex` | Page indexing | `index` / `noindex` |
+| `schema_jsonld` | HUI-managed JSON-LD for a page (Article, FAQPage, Product, Organization, WebSite, BreadcrumbList, LocalBusiness) | JSON |
+| `robots_txt` | The site's robots.txt (when WordPress serves it, i.e. no physical file) | full text |
+| `llms_txt` | The site's /llms.txt | full text |
+| `site_tagline` | WordPress tagline | text |
+| `seo_template` | The SEO plugin's title template for posts or pages (Yoast, Rank Math) | template string |
+
+- **Never automatic:** `noindex`, `slug_change`, `robots_txt` and `seo_template` always need approval; they have no auto switch.
+- Site-wide types (`robots_txt`, `llms_txt`, `site_tagline`, `seo_template`) need a WordPress user that can manage options (Administrator); without it they are manual.
+- Every type has a manual fallback (copy this value / follow these steps), so non-WordPress sites get the same proposals.
+- The companion plugin grows accordingly (redirects, robots.txt, llms.txt, JSON-LD output, templates); it still makes no outbound requests and offers no endpoints beyond these typed ones.
+
 ### 6. Articles
 
 As MVP spec §9: topics from content gaps, Rankings ("Write about this"), audit findings, accepted AI suggestions (15–25 after the first audit; only accepted ones enter the list) and owner-entered keywords. Pipeline brief → draft → self-review checklist → SEO pass, each a structured AI call on the writer model within budget. Output is a `new_article` change item; approved articles publish through the connector (WordPress post / Shopify blog article) as draft or published per site setting, or as copyable HTML/Markdown for manual sites. Articles tab: topics list, articles with status (drafting, in review, approved, published, failed), editor for drafts before approval, monthly cap per site (beta default 8, configurable by Edmond). Existing articles are improved through `content_edit` / meta items, not regenerated.

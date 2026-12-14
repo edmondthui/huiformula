@@ -2,7 +2,10 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { LoopSettingsForm } from "@/components/site/loop-settings-form";
 import { formatDate } from "@/components/site/readout";
+import { FullAuditButton } from "@/components/site/full-audit-button";
 import { GatedTab } from "@/components/site/gated-tab";
+import { NO_KEY_AUDIT_MESSAGE, OVER_CAP_AUDIT_MESSAGE } from "@/lib/audit/paid-copy";
+import { buildFullAuditState } from "@/lib/dashboard/full-audit";
 import { buildLoopView } from "@/lib/dashboard/loop";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
@@ -16,6 +19,14 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
   running: { text: "Today's check is running." },
   exists: { text: "Today's check has already run." },
   paused: { text: PAUSED_SITE_LABEL, error: true },
+};
+
+/** After "Run a full audit" (`?audit=`). Started goes to the audit's progress page instead. */
+const AUDIT_FLASH: Record<string, { text: string; error?: boolean }> = {
+  no_key: { text: NO_KEY_AUDIT_MESSAGE, error: true },
+  over_cap: { text: `${OVER_CAP_AUDIT_MESSAGE} Nothing was started.`, error: true },
+  in_progress: { text: "An audit of this site is already running." },
+  not_started: { text: "The full audit could not start. Nothing was charged. Try again.", error: true },
 };
 
 const NOT_MEASURED = "Not measured";
@@ -38,13 +49,17 @@ export async function LoopContent({
   const [{ siteId }, query] = await Promise.all([params, searchParams]);
   return (
     <GatedTab params={params} slug="loop" title="Daily loop">
-      <LoopBody siteId={siteId} flash={typeof query.loop === "string" ? FLASH[query.loop] : undefined} />
+      <LoopBody
+        siteId={siteId}
+        flash={typeof query.audit === "string" ? AUDIT_FLASH[query.audit] : typeof query.loop === "string" ? FLASH[query.loop] : undefined}
+      />
     </GatedTab>
   );
 }
 
 async function LoopBody({ siteId, flash }: { siteId: string; flash?: { text: string; error?: boolean } }) {
-  const view = await buildLoopView(db, siteId, new Date());
+  const now = new Date();
+  const [view, audit] = await Promise.all([buildLoopView(db, siteId, now), buildFullAuditState(db, siteId, now)]);
   const zones = new Set<string>(["UTC", ...Intl.supportedValuesOf("timeZone"), view.timezone]);
   return (
     <div className="space-y-6">
@@ -68,6 +83,13 @@ async function LoopBody({ siteId, flash }: { siteId: string; flash?: { text: str
             Run now
           </Button>
         </form>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-5 py-4 text-sm">
+        <div>
+          <p className="font-medium">Full audit</p>
+          <p className="text-muted-foreground">On demand, on your AI key.</p>
+        </div>
+        <FullAuditButton siteId={siteId} state={audit} />
       </div>
       <div className="overflow-x-auto rounded-xl border bg-card">
         <table className="w-full text-left text-sm">

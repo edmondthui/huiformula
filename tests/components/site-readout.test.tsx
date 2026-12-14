@@ -56,6 +56,21 @@ describe("DailyReadoutView", () => {
     expect(document.body.textContent).not.toMatch(/(^|\D)0\s*→/);
   });
 
+  it("shows Applied automatically only when HUI applied something on its own", () => {
+    const { unmount } = render(<DailyReadoutView readout={readout()} />);
+    expect(screen.queryByText("Applied automatically")).not.toBeInTheDocument();
+    unmount();
+    render(<DailyReadoutView readout={readout({ autoApplied: [] })} />);
+    expect(screen.queryByText("Applied automatically")).not.toBeInTheDocument();
+  });
+
+  it("lists automatically applied changes with their page", () => {
+    render(<DailyReadoutView readout={readout({ autoApplied: [{ id: "i1", type: "meta_description", url: "https://example.com/a" }] })} />);
+    const section = screen.getByRole("region", { name: "Applied automatically" });
+    expect(section).toHaveTextContent("Meta description");
+    expect(section).toHaveTextContent("https://example.com/a");
+  });
+
   it("sections are collapsed by default", () => {
     const { container } = render(<DailyReadoutView readout={readout()} />);
     const details = container.querySelectorAll("details");

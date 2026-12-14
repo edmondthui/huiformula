@@ -397,14 +397,15 @@ describe("executeAudit", () => {
     expect(paid.crawl).toHaveBeenCalledWith(O, expect.objectContaining({ maxPages: 100 }));
   });
 
-  it("beta run crawls 100 pages like paid; the worker accepts free and beta, not paid", async () => {
+  it("beta run crawls 100 pages like paid; the worker accepts free, beta and paid", async () => {
     const db = await createTestDb();
     const beta = makeDeps(db);
     await executeAudit(await seed(db, "beta"), beta);
     expect(beta.crawl).toHaveBeenCalledWith(O, expect.objectContaining({ maxPages: 100 }));
     expect(isSupportedRunMode("free")).toBe(true);
     expect(isSupportedRunMode("beta")).toBe(true);
-    expect(isSupportedRunMode("paid")).toBe(false);
+    expect(isSupportedRunMode("paid")).toBe(true);
+    expect(isSupportedRunMode("other")).toBe(false);
   });
 
   it("tokensUsed on run equals sum of step tokens", async () => {

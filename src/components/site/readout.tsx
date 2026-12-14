@@ -2,6 +2,7 @@ import type { Category } from "@/lib/audit/types";
 import type { PageChange } from "@/lib/daily/diff";
 import type { DailyReadout, GscHeadline } from "@/lib/daily/readout-types";
 import type { SiteView } from "@/lib/daily/view";
+import { CHANGE_TYPE_LABEL } from "@/lib/queue/types";
 import { CATEGORY_LABEL, CATEGORY_ORDER, scoreHue } from "@/components/report/labels";
 import { Metric } from "@/components/report/metric";
 
@@ -210,6 +211,20 @@ export function DailyReadoutView({ readout }: { readout: DailyReadout }) {
         </p>
       ) : null}
       <ScoreSummary score={readout.score} reachability={readout.reachability} />
+
+      {readout.autoApplied && readout.autoApplied.length > 0 ? (
+        <section aria-label="Applied automatically" className="rounded-xl border bg-card px-5 py-4 text-sm">
+          <h3 className="font-medium">Applied automatically</h3>
+          <ul className="mt-2 space-y-1.5">
+            {readout.autoApplied.map((a) => (
+              <li key={a.id} className="min-w-0">
+                <span className="font-medium">{CHANGE_TYPE_LABEL[a.type] ?? a.type}</span>{" "}
+                <span className="break-all text-muted-foreground">{a.url}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <Collapsible title="Regressions" count={readout.regressions.length}>
         {readout.regressions.length === 0 ? <p className="text-muted-foreground">No regressions today.</p> : <ChangeList changes={readout.regressions} />}

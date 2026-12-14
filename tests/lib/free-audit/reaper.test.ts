@@ -5,6 +5,7 @@ import type { Db } from "@/lib/db/client";
 import { freeAuditClaims, platformSpendDaily, runs, sites } from "@/lib/db/schema";
 import { requestFreeAudit, FREE_TOKEN_BUDGET } from "@/lib/free-audit/gate";
 import { REAPED_NON_FREE_MESSAGE, REAPED_RUN_MESSAGE, reapStuckRuns, type TriggerRunInfo } from "@/lib/free-audit/reaper";
+import { PROPOSAL_FAILED_MESSAGE } from "@/lib/queue/copy";
 
 const NOW = new Date("2026-12-12T12:00:00Z");
 const minsAgo = (m: number) => new Date(NOW.getTime() - m * 60_000);
@@ -258,5 +259,59 @@ describe("reapStuckRuns concurrency guard", () => {
     expect(r.requeued).toEqual([]);
     expect(enqueue).not.toHaveBeenCalled();
     expect((await get(id)).requeueCount).toBe(0);
+  });
+});
+
+describe("reapStuckRuns: runs on the owner's key (paid)", () => {
+  async function paidRun(over: Partial<typeof runs.$inferInsert> = {}) {
+    n++;
+    const [site] = await db.insert(sites).values({ accountId: "owner", url: `https://paid${n}.com`, domain: `paid${n}.com` }).returning();
+    const [run] = await db
+      .insert(runs)
+      .values({ siteId: site.id, type: "audit", mode: "paid", status: "queued", tokenBudget: 40_000, triggerRunId: "run_t", enqueuedAt: minsAgo(15), ...over })
+      .returning();
+    return run.id;
+  }
+
+  it("a stuck paid audit is re-triggered once, then failed with fixed copy; no claim or spend is touched", async () => {
+    await db.insert(platformSpendDaily).values({ day: "2026-12-12", tokens: 777 });
+    const id = await paidRun();
+    expect(await reap()).toEqual({ requeued: [id], failed: [] });
+    expect(enqueue).toHaveBeenCalledWith(id);
+    expect(await reap()).toEqual({ requeued: [], failed: [id] });
+    const run = await get(id);
+    expect(run).toMatchObject({ status: "failed", error: REAPED_NON_FREE_MESSAGE, spendReserved: false });
+    expect(run.internalError).toContain("PENDING_VERSION");
+    const [spend] = await db.select().from(platformSpendDaily);
+    expect(spend!.tokens).toBe(777);
+    expect(await db.select().from(freeAuditClaims)).toHaveLength(0);
+  });
+
+  it("leaves a healthy, recent or claimed paid audit, and paid daily runs, alone", async () => {
+    await paidRun({ enqueuedAt: minsAgo(5) });
+    await paidRun({ claimedBy: "run_x" });
+    await paidRun({ type: "daily", localDate: "2026-12-12" });
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    info = { status: "EXECUTING", createdAt: minsAgo(60) };
+    await paidRun({ enqueuedAt: minsAgo(60) });
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+  });
+
+  it("a proposal run left running after its Trigger run ended is failed (no re-trigger); an executing one is left", async () => {
+    const stuck = await paidRun({ type: "proposal", status: "running", claimedBy: "run_t", startedAt: minsAgo(30), enqueuedAt: minsAgo(30) });
+    info = { status: "EXECUTING", createdAt: minsAgo(30) };
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    info = { status: "CRASHED", createdAt: minsAgo(30) };
+    expect(await reap()).toEqual({ requeued: [], failed: [stuck] });
+    expect(await get(stuck)).toMatchObject({ status: "failed", error: PROPOSAL_FAILED_MESSAGE });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a recent proposal run is never touched, and a gone Trigger run (404) counts as stuck", async () => {
+    const recent = await paidRun({ type: "proposal", status: "running", startedAt: minsAgo(5), enqueuedAt: minsAgo(5) });
+    info = null;
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    await db.update(runs).set({ startedAt: minsAgo(20), enqueuedAt: minsAgo(20) }).where(eq(runs.id, recent));
+    expect((await reap()).failed).toEqual([recent]);
   });
 });

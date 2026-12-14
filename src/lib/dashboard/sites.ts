@@ -4,6 +4,7 @@ import { isMissedRun } from "@/lib/daily/view";
 import type { DailyReadout } from "@/lib/daily/readout-types";
 import type { Db } from "@/lib/db/client";
 import { auditReports, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
+import { pendingCounts } from "./queue";
 
 export interface SiteCard {
   siteId: string;
@@ -21,6 +22,8 @@ export interface SiteCard {
   latestAuditRunId: string | null;
   /** Over the plan's site limit: no daily runs until the plan allows it again. */
   paused: boolean;
+  /** Change items waiting for the owner (owners with paid access only; 0 otherwise). */
+  toReview: number;
 }
 
 const REACHABILITY_REASON = {
@@ -45,7 +48,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, paid: 
   if (owned.length === 0) return [];
   const ids = owned.map((s) => s.id);
 
-  const [lastRuns, dailyRows, auditRows, conns] = await Promise.all([
+  const [lastRuns, dailyRows, auditRows, conns, pending] = await Promise.all([
     db
       .selectDistinctOn([runs.siteId], { siteId: runs.siteId, status: runs.status, error: runs.error, localDate: runs.localDate, finishedAt: runs.finishedAt, startedAt: runs.startedAt })
       .from(runs)
@@ -67,6 +70,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, paid: 
       .select({ siteId: gscConnections.siteId, status: gscConnections.status, property: gscConnections.property })
       .from(gscConnections)
       .where(inArray(gscConnections.siteId, ids)),
+    paid ? pendingCounts(db, ids) : Promise.resolve(new Map<string, number>()),
   ]);
 
   const lastRunBySite = new Map(lastRuns.map((r) => [r.siteId, r]));
@@ -108,6 +112,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, paid: 
       gscConnected: gsc?.status === "active" && !!gsc.property,
       latestAuditRunId: audit?.runId ?? null,
       paused,
+      toReview: pending.get(site.id) ?? 0,
     };
   });
 }

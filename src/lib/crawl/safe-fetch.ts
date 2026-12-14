@@ -5,7 +5,13 @@ import { Agent, fetch as undiciFetch } from "undici";
 
 export type FetchLike = (
   url: string,
-  init?: { redirect?: "manual"; signal?: AbortSignal; headers?: Record<string, string> },
+  init?: {
+    redirect?: "manual";
+    signal?: AbortSignal;
+    headers?: Record<string, string>;
+    method?: "GET" | "POST" | "DELETE";
+    body?: string;
+  },
 ) => Promise<Response>;
 
 /** What createSafeFetch passes to its fetch implementation: FetchLike's init plus the pinned dispatcher. */

@@ -90,6 +90,50 @@ No migration. Order matters:
 3. Deploy the worker from the branch BEFORE merging to main. Main auto-deploys Vercel, and an old worker fails beta runs.
 4. Then merge to main.
 
+### Plan 5 deploy (AI key, review queue, WordPress connector)
+
+Migration `drizzle/0010_queue_connectors.sql` (adds `ai_credentials`, `connections`,
+`change_items`, `site_settings`; additive only). No new environment variables: AI keys and
+WordPress Application Passwords are encrypted with the existing secrets key. Order matters:
+
+1. Apply migration 0010 to Neon (`pnpm db:migrate` with the production `DATABASE_URL`).
+2. Deploy the worker from the branch BEFORE merging: it adds the `change-item` and
+   `propose-changes` tasks and the paid-audit mode. An old worker can't run them.
+3. Merge to main (Vercel deploys the web app, including `/downloads/hui-connector.zip`).
+
+Connecting a WordPress site (owner does this; HUI never sees the WordPress login password):
+
+1. Install the HUI Connector plugin (Settings tab → download the zip → WordPress → Plugins →
+   Add New → Upload). Version 1.1.0 or later is needed for robots.txt, llms.txt, redirects and
+   title templates.
+2. In HUI, site → Settings → Connection → Connect WordPress. WordPress shows "HUI would like to
+   connect"; sign in as an Administrator (Editors can connect but get no whole-site changes)
+   and click Approve. WordPress creates the "HUI" Application Password and sends the owner
+   back to HUI, connected. Fallback for sites that turn the approval screen off: "Connect with
+   an Application Password instead" (Users → Profile → Application Passwords, then type it in).
+3. Keep every "Automatic fixes" switch off until the dogfood protocol below has passed.
+
+One-click connect needs `BETTER_AUTH_URL` set to HUI's https address in production (it is the
+`success_url` WordPress returns to; WordPress refuses non-https callbacks outside a local
+environment). WordPress puts the new password in the callback's query string, by core's
+design: `/api/wp/callback` is never logged by HUI and always redirects to an address without
+it, but the platform's request logs can record the URL. A password HUI can't use (wrong role,
+outside the beta) is revoked in WordPress straight away.
+
+Dogfood protocol (record results here):
+
+1. Add an AI key at `/account/ai`. Save it once on production to confirm the provider check
+   passes (base URLs are only accepted for OpenAI-compatible providers, public hosts only).
+2. On coffeeinformer.com create a published test post "HUI connector test": an image without
+   alt text, a broken internal link, a thin section, a long slug, no categories.
+3. Review queue → Propose fixes now. For each type the connection supports: approve → check the
+   live page → Undo → check it is restored. Apply and undo robots.txt, llms.txt, the tagline and
+   the title template within minutes of each other. After applying llms.txt, open
+   `/llms.txt` on the site. Make one item stale by editing the post in WordPress before
+   approving it.
+4. huiformula.com (manual mode): approve one item, paste it, Mark as done, and confirm the next
+   daily check marks it Live.
+
 ## Pre-deploy checks (local, no external services)
 
 ```sh

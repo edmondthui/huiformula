@@ -1,0 +1,355 @@
+/**
+ * A site's WordPress connection: checking it, storing it (password encrypted), and reporting
+ * on it without the secret.
+ */
+import { eq } from "drizzle-orm";
+import { sanitizeError } from "@/lib/ai/providers";
+import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
+import { decryptSecret, encryptSecret } from "@/lib/crypto/secrets";
+import type { Db } from "@/lib/db/client";
+import { connections, siteSettings, sites } from "@/lib/db/schema";
+import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
+import { ConnectorError } from "./types";
+import { capabilitiesFor, versionAtLeast, type ConnectionStatus, type SeoPlugin } from "./wordpress";
+import { AUTH_MESSAGE, wpClient, WpError, type WpClient } from "./wp-client";
+
+export const CAPABILITY_MESSAGE =
+  "That WordPress user can't edit posts and pages. Use an Administrator or Editor account.";
+export const PLUGIN_MISSING_MESSAGE =
+  "Connected. Install the HUI Connector plugin to let HUI change SEO titles, descriptions, canonicals, schema and redirects.";
+/** Settings note while the plugin is older than 1.1.0 (no site-level endpoints). */
+export const PLUGIN_UPDATE_MESSAGE =
+  "Update the HUI Connector plugin to let HUI change robots.txt, llms.txt, redirects and title templates.";
+const SITE_ENDPOINTS_SINCE = "1.1.0";
+export const SUBFOLDER_MESSAGE =
+  "HUI can't connect to WordPress installed in a subfolder yet. Use a site where WordPress runs at the main address.";
+export const wrongHostMessage = (domain: string) =>
+  `That address isn't this site. Use the WordPress address for ${domain}.`;
+
+const REQUIRED_CAPS = ["edit_posts", "edit_pages", "edit_others_posts"];
+const SEO_PLUGINS: SeoPlugin[] = ["yoast", "rankmath", "aioseo", "none"];
+const MAX_ERROR_LENGTH = 300;
+
+export interface ConnectInput {
+  wpUrl: string;
+  wpUser: string;
+  appPassword: string;
+}
+
+export type ConnectResult =
+  | { ok: true; pluginInstalled: boolean; /** Set when there is something the owner should do next. */ message: string | null }
+  | { ok: false; error: string };
+
+export interface ConnectionSummary {
+  platform: "wordpress";
+  status: "active" | "error" | "disconnected";
+  wpUrl: string;
+  wpUser: string;
+  pluginInstalled: boolean;
+  pluginVersion: string | null;
+  seoPlugin: SeoPlugin | null;
+  capabilities: ChangeType[];
+  lastCheckedAt: Date | null;
+  lastError: string | null;
+  /** Something for the owner to do in Settings (for example update the plugin); null when nothing. */
+  note: string | null;
+}
+
+export interface PluginStatus {
+  pluginVersion: string | null;
+  seoPlugin: SeoPlugin | null;
+  canManageOptions: boolean;
+  physicalRobotsTxt: boolean;
+  physicalLlmsTxt: boolean;
+}
+
+const pluginNote = (pluginVersion: string | null): string | null =>
+  pluginVersion !== null && !versionAtLeast(pluginVersion, SITE_ENDPOINTS_SINCE) ? PLUGIN_UPDATE_MESSAGE : null;
+
+const bare = (host: string) => host.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+
+/**
+ * `https://host` when the input is this site's own host (or its `www.` twin); null for any
+ * other host; `"subfolder"` when the address has a path (a pasted `/wp-admin/…` or
+ * `/wp-login.php` at the root is fine and dropped).
+ */
+function normalizeWpUrl(input: string, site: { url: string; domain: string }): string | "subfolder" | null {
+  const trimmed = input.trim();
+  if (trimmed === "") return null;
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.port !== "" || url.username !== "" || url.password !== "") return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const allowed = new Set([bare(site.domain)]);
+  try {
+    allowed.add(bare(new URL(site.url).hostname));
+  } catch {
+    // the domain alone decides
+  }
+  if (!allowed.has(bare(host))) return null;
+  const path = url.pathname.replace(/^\/(wp-admin(\/.*)?|wp-login\.php)$/i, "/").replace(/\/+$/, "");
+  return path === "" ? `https://${host}` : "subfolder";
+}
+
+/**
+ * The normalized WordPress address (`https://host`) for this site, or the message to show.
+ * Same rules as connecting: the site's own host, no subfolder install.
+ */
+export async function resolveWpUrl(
+  db: Db,
+  siteId: string,
+  input: string,
+): Promise<{ ok: true; wpUrl: string } | { ok: false; error: string }> {
+  const [site] = await db.select().from(sites).where(eq(sites.id, siteId));
+  if (!site) return { ok: false, error: "Site not found." };
+  const wpUrl = normalizeWpUrl(input, site);
+  if (!wpUrl) return { ok: false, error: wrongHostMessage(site.domain) };
+  if (wpUrl === "subfolder") return { ok: false, error: SUBFOLDER_MESSAGE };
+  return { ok: true, wpUrl };
+}
+
+/**
+ * After a (re)connect: a new login may apply fewer types than the last one, so stored
+ * automatic types are cut to what the connection can apply (never an always-ask type).
+ */
+export async function keepAllowedAutoTypes(db: Db, siteId: string): Promise<void> {
+  const [settings] = await db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId));
+  if (!settings || settings.autoTypes.length === 0) return;
+  const [row] = await db
+    .select({ status: connections.status, capabilities: connections.capabilities })
+    .from(connections)
+    .where(eq(connections.siteId, siteId));
+  const allowed = row?.status === "active" ? row.capabilities : [];
+  const autoTypes = CHANGE_TYPES.filter((t) => settings.autoTypes.includes(t) && allowed.includes(t) && !NEVER_AUTO.includes(t));
+  await db.update(siteSettings).set({ autoTypes, updatedAt: new Date() }).where(eq(siteSettings.siteId, siteId));
+}
+
+/**
+ * Best effort: deletes the Application Password HUI was just given but can't use (a one-click
+ * connect that failed its checks), so no unused "HUI" password is left in WordPress.
+ * True when WordPress confirmed the delete.
+ */
+export async function revokeAppPassword(
+  wpUrl: string,
+  wpUser: string,
+  appPassword: string,
+  fetch: FetchLike = safeFetch,
+): Promise<boolean> {
+  try {
+    const client = wpClient({ wpUrl, wpUser, password: appPassword.trim() }, fetch);
+    const me = await client.get<{ uuid?: unknown }>("/wp/v2/users/me/application-passwords/introspect");
+    if (typeof me?.uuid !== "string" || !/^[0-9a-f-]{36}$/i.test(me.uuid)) return false;
+    const res = await client.del<{ deleted?: unknown }>(`/wp/v2/users/me/application-passwords/${me.uuid}`);
+    return res?.deleted === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Reads `/hui/v1/status`. A missing route (or a reply that isn't the plugin's) means "not installed". */
+export async function readPluginStatus(client: ReturnType<typeof wpClient>): Promise<PluginStatus> {
+  const none: PluginStatus = {
+    pluginVersion: null,
+    seoPlugin: null,
+    canManageOptions: false,
+    physicalRobotsTxt: false,
+    physicalLlmsTxt: false,
+  };
+  let status: unknown;
+  try {
+    status = await client.get("/hui/v1/status");
+  } catch (err) {
+    if (err instanceof WpError && err.status === 404) return none;
+    throw err;
+  }
+  if (typeof status !== "object" || status === null) return none;
+  const s = status as Record<string, unknown>;
+  if (s.plugin !== "hui-connector" || typeof s.version !== "string" || !/^\d+\.\d+\.\d+$/.test(s.version)) {
+    return none;
+  }
+  return {
+    pluginVersion: s.version,
+    seoPlugin: SEO_PLUGINS.includes(s.seo as SeoPlugin) ? (s.seo as SeoPlugin) : "none",
+    canManageOptions: s.canManageOptions === true,
+    physicalRobotsTxt: s.physicalRobotsTxt === true,
+    physicalLlmsTxt: s.physicalLlmsTxt === true,
+  };
+}
+
+/**
+ * Who the user is and what the plugin says: null when the user lacks the capabilities HUI
+ * needs. Without the plugin, `manage_options` comes from the user's own capabilities (the
+ * tagline needs only core settings).
+ */
+async function inspect(client: WpClient): Promise<ConnectionStatus | null> {
+  const me = await client.get("/wp/v2/users/me", { context: "edit" });
+  const caps = (typeof me === "object" && me !== null ? (me as Record<string, unknown>).capabilities : null) as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  if (!caps || typeof caps !== "object" || !REQUIRED_CAPS.every((cap) => caps[cap] === true)) return null;
+  const status = await readPluginStatus(client);
+  return {
+    ...status,
+    canManageOptions: status.pluginVersion !== null ? status.canManageOptions : caps.manage_options === true,
+  };
+}
+
+function connectError(err: unknown): string {
+  if (err instanceof ConnectorError) {
+    if (err.authFailed) return AUTH_MESSAGE;
+    if (err.transient) return "HUI couldn't reach WordPress just now. Try again in a minute.";
+    return err.message;
+  }
+  return "HUI couldn't connect to WordPress.";
+}
+
+export async function connectWordPress(
+  db: Db,
+  siteId: string,
+  input: ConnectInput,
+  fetch: FetchLike = safeFetch,
+): Promise<ConnectResult> {
+  const [site] = await db.select().from(sites).where(eq(sites.id, siteId));
+  if (!site) return { ok: false, error: "Site not found." };
+  const wpUrl = normalizeWpUrl(input.wpUrl, site);
+  if (!wpUrl) return { ok: false, error: wrongHostMessage(site.domain) };
+  if (wpUrl === "subfolder") return { ok: false, error: SUBFOLDER_MESSAGE };
+  const wpUser = input.wpUser.trim();
+  const password = input.appPassword.trim();
+  if (wpUser === "" || password === "") {
+    return { ok: false, error: "Enter your WordPress username and application password." };
+  }
+
+  let status: ConnectionStatus;
+  try {
+    const client = wpClient({ wpUrl, wpUser, password }, fetch);
+    const inspected = await inspect(client);
+    if (!inspected) return { ok: false, error: CAPABILITY_MESSAGE };
+    status = inspected;
+    // A test read: HUI must be able to see raw post content, or no content change can work.
+    const posts = await client.get("/wp/v2/posts", { context: "edit", per_page: 1, _fields: "id,content" });
+    if (!Array.isArray(posts)) return { ok: false, error: "HUI couldn't read posts from WordPress." };
+    const first = posts[0] as { content?: { raw?: unknown } } | undefined;
+    if (first !== undefined && typeof first?.content?.raw !== "string") {
+      return { ok: false, error: "HUI couldn't read post content from WordPress." };
+    }
+  } catch (err) {
+    return { ok: false, error: sanitizeError(connectError(err), [password]) };
+  }
+
+  const values = {
+    platform: "wordpress" as const,
+    status: "active" as const,
+    wpUrl,
+    wpUser,
+    secretEnc: encryptSecret(password),
+    pluginVersion: status.pluginVersion,
+    seoPlugin: status.seoPlugin,
+    capabilities: capabilitiesFor(status),
+    lastCheckedAt: new Date(),
+    lastError: null,
+  };
+  await db
+    .insert(connections)
+    .values({ siteId, ...values })
+    .onConflictDoUpdate({ target: connections.siteId, set: values });
+  const pluginInstalled = status.pluginVersion !== null;
+  return { ok: true, pluginInstalled, message: pluginInstalled ? pluginNote(status.pluginVersion) : PLUGIN_MISSING_MESSAGE };
+}
+
+/**
+ * Re-reads the user and `/hui/v1/status` and recomputes `capabilities` (plugin updated, user
+ * demoted, a real robots.txt added). Called before a proposal run. A rejected login or lost
+ * capabilities mark the connection broken; an unreachable WordPress leaves it as it was.
+ * Returns the summary afterwards, or null when the site has no connection.
+ */
+export async function refreshConnection(
+  db: Db,
+  siteId: string,
+  fetch: FetchLike = safeFetch,
+): Promise<ConnectionSummary | null> {
+  const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
+  if (!row) return null;
+  if (row.platform !== "wordpress" || row.status !== "active") return getConnectionSummary(db, siteId);
+  let password: string;
+  try {
+    password = decryptSecret(row.secretEnc);
+  } catch {
+    await markConnectionError(db, siteId, "HUI couldn't read the saved WordPress password. Connect WordPress again.");
+    return getConnectionSummary(db, siteId);
+  }
+  try {
+    const status = await inspect(wpClient({ wpUrl: row.wpUrl, wpUser: row.wpUser, password }, fetch));
+    if (!status) {
+      await markConnectionError(db, siteId, CAPABILITY_MESSAGE);
+    } else {
+      await db
+        .update(connections)
+        .set({
+          pluginVersion: status.pluginVersion,
+          seoPlugin: status.seoPlugin,
+          capabilities: capabilitiesFor(status),
+          lastCheckedAt: new Date(),
+        })
+        .where(eq(connections.siteId, siteId));
+    }
+  } catch (err) {
+    if (err instanceof ConnectorError && err.authFailed) {
+      await markConnectionError(db, siteId, AUTH_MESSAGE);
+    } else if (!(err instanceof ConnectorError)) {
+      throw err;
+    }
+    // Anything else (WordPress down, a redirect): keep the last known capabilities.
+  }
+  return getConnectionSummary(db, siteId);
+}
+
+/** Keeps the row (so Settings can show it was connected) but destroys the stored password. */
+export async function disconnectWordPress(db: Db, siteId: string): Promise<void> {
+  await db
+    .update(connections)
+    .set({ status: "disconnected", secretEnc: "", capabilities: [], lastError: null })
+    .where(eq(connections.siteId, siteId));
+}
+
+export async function getConnectionSummary(db: Db, siteId: string): Promise<ConnectionSummary | null> {
+  const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
+  if (!row) return null;
+  return {
+    platform: row.platform,
+    status: row.status,
+    wpUrl: row.wpUrl,
+    wpUser: row.wpUser,
+    pluginInstalled: row.pluginVersion !== null,
+    pluginVersion: row.pluginVersion,
+    seoPlugin: row.seoPlugin,
+    capabilities: row.capabilities,
+    lastCheckedAt: row.lastCheckedAt,
+    lastError: row.lastError,
+    note: row.status === "disconnected" ? null : pluginNote(row.pluginVersion),
+  };
+}
+
+/** Marks an active connection as broken. The message is scrubbed of the password before it is stored. */
+export async function markConnectionError(db: Db, siteId: string, message: string): Promise<void> {
+  const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
+  if (!row || row.status === "disconnected") return;
+  const secrets: string[] = [];
+  try {
+    const password = decryptSecret(row.secretEnc);
+    secrets.push(password, Buffer.from(`${row.wpUser}:${password}`, "utf8").toString("base64"));
+  } catch {
+    // Nothing to scrub against; the message is still length-limited below.
+  }
+  const lastError = sanitizeError(message, secrets).replace(/\s+/g, " ").trim().slice(0, MAX_ERROR_LENGTH);
+  await db
+    .update(connections)
+    .set({ status: "error", lastError: lastError || "The WordPress connection stopped working.", lastCheckedAt: new Date() })
+    .where(eq(connections.siteId, siteId));
+}

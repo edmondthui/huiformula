@@ -9,7 +9,7 @@ function card(over: Partial<Data> = {}): Data {
     score: { value: 72, partial: false, source: "daily", at: "2026-12-12" },
     scoreReason: null,
     daily: { enabled: true, lastRunStatus: "succeeded", lastRunAt: "2026-12-12T08:00:00.000Z", missed: false },
-    gscConnected: true, latestAuditRunId: "run1", paused: false,
+    gscConnected: true, latestAuditRunId: "run1", paused: false, toReview: 0,
     ...over,
   };
 }
@@ -64,5 +64,15 @@ describe("SiteCard", () => {
     unmount();
     renderCard(card({ paused: true }));
     expect(screen.getByText("Paused: over your plan's site limit")).toBeTruthy();
+  });
+
+  it("links N to review to the queue when items wait", () => {
+    renderCard(card({ toReview: 3 }));
+    expect(screen.getByRole("link", { name: "3 to review" }).getAttribute("href")).toBe("/sites/s1/queue");
+  });
+
+  it("nothing waiting: no review line", () => {
+    renderCard(card());
+    expect(screen.queryByText(/to review/)).toBeNull();
   });
 });

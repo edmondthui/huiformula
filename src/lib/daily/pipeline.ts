@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, gte, lte, max, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, lte, max, ne, or, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { selectSamplePages } from "@/lib/audit/ai-steps";
 import { runChecks } from "@/lib/audit/checks";
@@ -11,7 +11,7 @@ import type { crawlSite } from "@/lib/crawl/crawler";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import { decryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { auditReports, dailyReadouts, gscConnections, gscDailyTotals, pageChanges, runs, sites, type RunUsage } from "@/lib/db/schema";
+import { auditReports, changeItems, dailyReadouts, gscConnections, gscDailyTotals, pageChanges, runs, sites, type RunUsage } from "@/lib/db/schema";
 import { analyzeGsc } from "@/lib/gsc/analyze";
 import { GscRevokedError, saveGscData, type fetchGscData, type GscWindow, type refreshAccessToken } from "@/lib/gsc/client";
 import { gscClient } from "@/lib/gsc/oauth";
@@ -206,6 +206,7 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
   }
 
   const finishedAt = deps.now();
+  const autoApplied = await autoAppliedSince(db, site.id, runId, finishedAt);
   const usage: RunUsage = {
     fetches: crawl.stats.fetches,
     notModified: crawl.stats.notModified,
@@ -229,6 +230,7 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
     score,
     notMeasured,
     stats: usage,
+    ...(autoApplied.length > 0 ? { autoApplied } : {}),
   };
 
   // One transaction: a crash never leaves page state advanced without its readout, or a half-written run.
@@ -268,6 +270,34 @@ function diffFindings(findings: Finding[], prevKeys: string[] | null, performanc
     resolvedCodes: prevKeys.filter((k) => !current.has(k)),
     keys,
   };
+}
+
+const MAX_AUTO_APPLIED = 50;
+
+/**
+ * Items HUI applied automatically (and that are still live) after the previous succeeded daily
+ * run of the site finished, up to this run.
+ */
+async function autoAppliedSince(db: Db, siteId: string, runId: string, until: Date): Promise<NonNullable<DailyReadout["autoApplied"]>> {
+  const [prev] = await db
+    .select({ at: max(runs.finishedAt) })
+    .from(runs)
+    .where(and(eq(runs.siteId, siteId), eq(runs.type, "daily"), eq(runs.status, "succeeded"), ne(runs.id, runId)));
+  const rows = await db
+    .select({ id: changeItems.id, type: changeItems.type, target: changeItems.target })
+    .from(changeItems)
+    .where(
+      and(
+        eq(changeItems.siteId, siteId),
+        eq(changeItems.auto, true),
+        eq(changeItems.status, "applied"),
+        lte(changeItems.appliedAt, until),
+        ...(prev?.at ? [gt(changeItems.appliedAt, prev.at)] : []),
+      ),
+    )
+    .orderBy(desc(changeItems.appliedAt))
+    .limit(MAX_AUTO_APPLIED);
+  return rows.map((r) => ({ id: r.id, type: r.type, url: r.target.url }));
 }
 
 /** Keys of the latest succeeded daily readout (other than this run) whose checks ran. */

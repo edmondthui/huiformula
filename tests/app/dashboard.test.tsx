@@ -20,7 +20,7 @@ vi.mock("@/lib/dashboard/sites", () => ({ listSiteCards: () => listSiteCards() }
 const site: SiteCard = {
   siteId: "s1", domain: "example.com", score: null, scoreReason: null,
   daily: { enabled: false, lastRunStatus: null, lastRunAt: null, missed: false },
-  gscConnected: false, latestAuditRunId: null, paused: false,
+  gscConnected: false, latestAuditRunId: null, paused: false, toReview: 0,
 };
 
 let db: Db;
@@ -146,5 +146,16 @@ describe("DashboardContent", () => {
     listSiteCards.mockResolvedValue([{ ...site, paused: true }, { ...site, siteId: "s2", domain: "other.com" }]);
     render(await DashboardContent());
     expect(screen.getAllByText("Paused: over your plan's site limit")).toHaveLength(1);
+  });
+
+  it("links Your AI key for owners with paid access only", async () => {
+    getSessionUser.mockResolvedValue({ id: "u2", email: "beta@example.com", emailVerified: true });
+    listSiteCards.mockResolvedValue([site]);
+    const a = render(await DashboardContent());
+    expect(screen.getByRole("link", { name: "Your AI key" }).getAttribute("href")).toBe("/account/ai");
+    a.unmount();
+    getSessionUser.mockResolvedValue({ id: "u1", email: "me@example.com", emailVerified: true });
+    render(await DashboardContent());
+    expect(screen.queryByRole("link", { name: "Your AI key" })).toBeNull();
   });
 });

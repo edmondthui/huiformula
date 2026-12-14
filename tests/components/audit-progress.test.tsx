@@ -40,9 +40,9 @@ describe("AuditProgress failed state", () => {
     expect(within(screen.getByRole("alert")).getByRole("link", { name: "Back to HUI" })).toHaveAttribute("href", "/dashboard");
   });
 
-  it("paid run: Back to HUI keeps /", () => {
+  it("paid run (a signed-in owner's full audit): Back to HUI goes to the dashboard", () => {
     render(<AuditProgress {...props} mode="paid" initialStatus="failed" realtime={null} />);
-    expect(within(screen.getByRole("alert")).getByRole("link", { name: "Back to HUI" })).toHaveAttribute("href", "/");
+    expect(within(screen.getByRole("alert")).getByRole("link", { name: "Back to HUI" })).toHaveAttribute("href", "/dashboard");
   });
 
   it("paid run: no free-audit offer", () => {

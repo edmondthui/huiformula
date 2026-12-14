@@ -10,6 +10,7 @@ import { encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import {
   auditReports,
+  changeItems,
   dailyReadouts,
   gscConnections,
   gscDailyTotals,
@@ -250,6 +251,30 @@ describe("executeDailyRun", () => {
     expect(r.full).toBe(false);
     expect(r.changes).toHaveLength(1);
     expect(r.regressions).toHaveLength(1);
+  });
+
+  it("lists the items HUI applied automatically since the previous readout", async () => {
+    await baseline();
+    const hour = 3_600_000;
+    const target = (path: string) => ({ url: `${O}${path}`, objectType: "post" as const, objectId: 1 });
+    const base = { siteId, reason: "r", proposedValue: "v", mode: "wordpress" as const };
+    const [fresh] = await db
+      .insert(changeItems)
+      .values([
+        { ...base, type: "canonical", target: target("/a"), targetKey: "k1", status: "applied", auto: true, appliedAt: new Date(NOW.getTime() + hour) },
+        { ...base, type: "seo_title", target: target("/b"), targetKey: "k2", status: "applied", auto: true, appliedAt: new Date(NOW.getTime() - hour) },
+        { ...base, type: "seo_title", target: target("/c"), targetKey: "k3", status: "applied", auto: false, appliedAt: new Date(NOW.getTime() + hour) },
+        { ...base, type: "image_alt", target: target("/d"), targetKey: "k4", status: "rolled_back", auto: true, appliedAt: new Date(NOW.getTime() + hour) },
+      ])
+      .returning();
+    const runId = await newRun(db, siteId, dayFor(siteId, false));
+    await executeDailyRun(runId, makeDeps(db, { now: () => new Date(NOW.getTime() + 2 * hour) }));
+    expect((await readout(db, runId)).autoApplied).toEqual([{ id: fresh!.id, type: "canonical", url: `${O}/a` }]);
+  });
+
+  it("leaves autoApplied out when nothing was applied automatically", async () => {
+    const runId = await baseline();
+    expect((await readout(db, runId)).autoApplied).toBeUndefined();
   });
 
   it("new and resolved findings diff against the previous readout's keys", async () => {

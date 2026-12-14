@@ -161,7 +161,7 @@ export function AuditProgress({
             .
           </p>
         ) : (
-          <Link href={mode === "beta" ? "/dashboard" : "/"} className="mt-5 inline-block text-sm font-medium underline underline-offset-4">Back to HUI</Link>
+          <Link href="/dashboard" className="mt-5 inline-block text-sm font-medium underline underline-offset-4">Back to HUI</Link>
         )}
       </div>
     );

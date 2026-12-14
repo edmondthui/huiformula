@@ -1,22 +1,82 @@
+import { eq } from "drizzle-orm";
+import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
+import { AiKeySummary } from "@/components/site/ai-key-summary";
+import { AutoSwitches } from "@/components/site/auto-switches";
+import { ConnectionCard } from "@/components/site/connection-card";
 import { GscCard, parseGscFlash } from "@/components/site/gsc-card";
+import { LOCKED_COPY } from "@/components/site/locked-tab";
+import { INACTIVE_COPY } from "@/lib/billing/copy";
+import Link from "next/link";
+import { getCredentialSummary } from "@/lib/ai/credentials";
+import { getConnectionSummary } from "@/lib/connectors/connections";
+import { EXPIRED_MESSAGE, WP_ERROR_COOKIE } from "@/lib/connectors/wp-authorize";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView } from "@/lib/daily/view";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getPaidState } from "@/lib/billing/entitlement";
+import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
+import { siteSettings } from "@/lib/db/schema";
 import { listVerifiedProperties } from "@/lib/gsc/properties";
 import { selectGscProperty } from "@/app/sites/[siteId]/actions";
+
+type Query = { [key: string]: string | string[] | undefined };
+
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
+/** One message per `?wp=` / `?auto=` result from the settings actions. */
+export function settingsFlash(query: Query, wpError?: string): { text: string; error?: boolean } | null {
+  switch (first(query.wp)) {
+    case "connected":
+      return { text: "WordPress is connected." };
+    case "rejected":
+      return { text: "You didn't approve HUI in WordPress, so nothing was connected.", error: true };
+    case "failed":
+      return { text: wpError || "HUI couldn't connect to WordPress. Try again.", error: true };
+    case "expired":
+      return { text: wpError || EXPIRED_MESSAGE, error: true };
+    case "paused":
+      return { text: PAUSED_SITE_LABEL, error: true };
+    case "disconnected":
+      return { text: "WordPress is disconnected. HUI deleted its application password and turned automatic fixes off." };
+  }
+  switch (first(query.auto)) {
+    case "saved":
+      return { text: "Automatic fixes saved." };
+    case "paused":
+      return { text: PAUSED_SITE_LABEL, error: true };
+    case "invalid":
+      return { text: "Those settings were not valid, so nothing was saved.", error: true };
+  }
+  return null;
+}
+
+/** The connect error the WordPress callback left for this page (short-lived cookie). */
+async function readWpError(): Promise<string | undefined> {
+  return (await cookies()).get(WP_ERROR_COOKIE)?.value?.slice(0, 300) || undefined;
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section aria-label={title} className="space-y-2">
+      <h2 className="font-heading text-xl font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
+}
 
 export async function SettingsContent({
   params,
   searchParams,
 }: {
   params: Promise<{ siteId: string }>;
-  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+  searchParams: Promise<Query>;
 }) {
   const [{ siteId }, query] = await Promise.all([params, searchParams]);
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/settings`);
-  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, hasPaidAccess(await getAccountEntitlement(db, user)));
+  const { paid, inactive } = await getPaidState(db, user);
+  const paused = site.pausedAt !== null;
+  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, paid);
   if (!view) notFound();
 
   let properties: string[] | null = null;
@@ -29,12 +89,57 @@ export async function SettingsContent({
     }
   }
 
+  // Paid-plan sections. Every value passed down is secret-free (summaries and masks only).
+  const [connection, credential, settings] = paid
+    ? await Promise.all([
+        getConnectionSummary(db, siteId),
+        getCredentialSummary(db, user.id),
+        db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId)),
+      ])
+    : [null, null, []];
+  const capabilities = connection?.status === "active" ? connection.capabilities : [];
+  const flash = paid ? settingsFlash(query, ["failed", "expired"].includes(first(query.wp) ?? "") ? await readWpError() : undefined) : null;
+
   return (
     <div className="space-y-6">
+      {flash ? (
+        <p role={flash.error ? "alert" : "status"} className="rounded-xl border bg-card px-5 py-3 text-sm">{flash.text}</p>
+      ) : null}
       <section className="space-y-1">
         <h2 className="font-heading text-xl font-semibold">Site</h2>
         <p className="break-all text-sm text-muted-foreground">{site.url}</p>
       </section>
+      {paid && paused ? (
+        <p role="status" className="rounded-xl border bg-card px-5 py-3 text-sm">
+          {PAUSED_SITE_LABEL}. Automatic fixes and proposals don&apos;t run, and connection or switch changes are off, until your plan allows this site again.
+        </p>
+      ) : null}
+      {paid ? (
+        <>
+          <Section title="Connection">
+            <ConnectionCard siteId={siteId} siteUrl={site.url} summary={connection} />
+          </Section>
+          <Section title="AI key">
+            <AiKeySummary
+              summary={credential ? { provider: credential.provider, model: credential.model, keyMask: credential.keyMask } : null}
+            />
+          </Section>
+          <Section title="Automatic fixes">
+            <AutoSwitches siteId={siteId} capabilities={capabilities} autoTypes={settings[0]?.autoTypes ?? []} />
+          </Section>
+        </>
+      ) : (
+        <Section title="Connection">
+          <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">
+            {inactive ? INACTIVE_COPY : LOCKED_COPY}{" "}
+            {inactive ? (
+              <Link href="/dashboard/billing" className="font-medium underline underline-offset-2">Reactivate</Link>
+            ) : (
+              <Link href="/pricing" className="font-medium underline underline-offset-2">See plans</Link>
+            )}
+          </p>
+        </Section>
+      )}
       <GscCard
         siteId={siteId}
         domain={view.domain}

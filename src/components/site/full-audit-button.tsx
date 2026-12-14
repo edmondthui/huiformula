@@ -1,0 +1,58 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { estimateLine } from "@/components/site/propose-button";
+import { runFullAudit } from "@/app/sites/[siteId]/loop/audit-actions";
+import { NO_KEY_AUDIT_MESSAGE, OVER_CAP_AUDIT_MESSAGE } from "@/lib/audit/paid-copy";
+import type { FullAuditState } from "@/lib/dashboard/full-audit";
+
+
+/** "Run a full audit" on the owner's key, with a confirm step that shows the estimate first. */
+export function FullAuditButton({ siteId, state }: { siteId: string; state: FullAuditState }) {
+  const [confirming, setConfirming] = useState(false);
+  if (!state.hasKey) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {NO_KEY_AUDIT_MESSAGE}{" "}
+        <Link href="/account/ai" className="text-primary underline-offset-4 hover:underline">
+          Add a key
+        </Link>
+      </p>
+    );
+  }
+  if (state.inProgress) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        An audit of this site is running.{" "}
+        <Link href={`/audits/${state.inProgress.runId}`} className="text-primary underline-offset-4 hover:underline">
+          See progress
+        </Link>
+      </p>
+    );
+  }
+  if (state.overCap) return <p className="text-sm text-muted-foreground">{OVER_CAP_AUDIT_MESSAGE}</p>;
+  if (!confirming) {
+    return (
+      <Button type="button" size="sm" variant="outline" onClick={() => setConfirming(true)}>
+        Run a full audit
+      </Button>
+    );
+  }
+  return (
+    <div className="space-y-2 rounded-xl border bg-card px-5 py-4 text-sm">
+      <p>Crawls up to 100 pages and has AI review a sample of them. {estimateLine(state)}</p>
+      <div className="flex flex-wrap gap-2">
+        <form action={runFullAudit.bind(null, siteId)}>
+          <Button type="submit" size="sm">
+            Start
+          </Button>
+        </form>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}

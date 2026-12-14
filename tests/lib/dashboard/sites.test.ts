@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { DailyReadout } from "@/lib/daily/readout-types";
 import type { Db } from "@/lib/db/client";
-import { auditReports, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
+import { auditReports, changeItems, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
 import { DAILY_RUN_PAUSED_MESSAGE } from "@/lib/daily/run-display";
 import { listSiteCards } from "@/lib/dashboard/sites";
 import { createTestDb } from "../../helpers/db";
@@ -154,5 +154,18 @@ describe("listSiteCards", () => {
     const [a, b] = await listSiteCards(db, "acct", NOW, true);
     expect([a.paused, a.daily.enabled]).toEqual([false, true]);
     expect([b.paused, b.daily.enabled]).toEqual([true, false]);
+  });
+
+  it("counts items waiting for review, for owners with paid access only", async () => {
+    const a = await addSite({ domain: "a.com" });
+    await addSite({ domain: "b.com" });
+    const target = { url: "https://a.com/", objectType: "post" as const, objectId: 1 };
+    await db.insert(changeItems).values([
+      { siteId: a.id, type: "seo_title", target, targetKey: "k1", proposedValue: "x", reason: "r", mode: "wordpress", status: "pending" },
+      { siteId: a.id, type: "meta_description", target, targetKey: "k2", proposedValue: "x", reason: "r", mode: "wordpress", status: "pending" },
+      { siteId: a.id, type: "image_alt", target, targetKey: "k3", proposedValue: "x", reason: "r", mode: "wordpress", status: "applied" },
+    ]);
+    expect((await listSiteCards(db, "acct", NOW, true)).map((c) => c.toReview)).toEqual([2, 0]);
+    expect((await listSiteCards(db, "acct", NOW, false)).map((c) => c.toReview)).toEqual([0, 0]);
   });
 });
