@@ -54,7 +54,7 @@ export async function runDailyNow(siteId: string): Promise<void> {
   }
   let handedOff = true;
   try {
-    await enqueueDailyRun(db, { runId: result.runId, siteId, localDate: result.localDate });
+    await enqueueDailyRun(db, { runId: result.runId, siteId, localDate: result.localDate }, { fresh: result.revived === true });
   } catch (err) {
     // The run stays queued with enqueued_at NULL; the dispatcher's next tick picks it up.
     handedOff = false;

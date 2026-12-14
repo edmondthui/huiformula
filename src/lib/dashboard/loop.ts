@@ -79,13 +79,14 @@ export async function buildLoopView(db: Db, siteId: string, now: Date): Promise<
  * Creates today's daily run for the site now (same row and unique index as the scheduler), or reports the
  * one that already exists. A paused site (over the plan's site limit) gets no run. Today's run that
  * was skipped because the site was paused then (it never ran) is reused: it goes back to queued and
- * counts as created. The caller hands a created run to Trigger.
+ * counts as created, marked `revived` (its Trigger idempotency key must be reset before the hand-off).
+ * The caller hands a created run to Trigger.
  */
 export async function createRunNow(
   db: Db,
   siteId: string,
   now: Date,
-): Promise<{ kind: "created"; runId: string; localDate: string } | { kind: "exists"; status: RunStatus } | { kind: "paused" }> {
+): Promise<{ kind: "created"; runId: string; localDate: string; revived?: true } | { kind: "exists"; status: RunStatus } | { kind: "paused" }> {
   const [site] = await db.select({ timezone: sites.timezone, pausedAt: sites.pausedAt }).from(sites).where(eq(sites.id, siteId));
   if (!site) throw new Error("site not found");
   if (site.pausedAt) return { kind: "paused" };
@@ -98,7 +99,8 @@ export async function createRunNow(
     .set({ status: "queued", error: null, internalError: null, claimedBy: null, startedAt: null, finishedAt: null, enqueuedAt: null })
     .where(and(today, eq(runs.status, "succeeded"), eq(runs.error, DAILY_RUN_PAUSED_MESSAGE)))
     .returning({ id: runs.id });
-  if (revived) return { kind: "created", runId: revived.id, localDate };
+  // Already triggered once under today's key: the caller must hand it off with a fresh key.
+  if (revived) return { kind: "created", runId: revived.id, localDate, revived: true };
   const [existing] = await db.select({ status: runs.status }).from(runs).where(today);
   return { kind: "exists", status: existing?.status ?? "queued" };
 }

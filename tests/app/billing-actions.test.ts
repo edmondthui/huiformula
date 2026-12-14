@@ -388,26 +388,41 @@ describe("changePlan", () => {
     const other = { id: "di_other", object: "discount", source: { type: "coupon", coupon: "promo-10" } };
     const withDiscounts = (items: LiveItem[], discounts: unknown[]) => ({ ...live("active", items), discounts });
 
-    it("agency annual -> agency monthly removes it in the same update", async () => {
+    it("agency annual -> agency monthly: swaps first with the discount on (credit at the discounted price), then removes it with no proration", async () => {
       await subscribe("agency", "year", "active", 3);
       stripe.subscriptions.retrieve.mockResolvedValue(
         withDiscounts([{ id: "si_base", key: "hui_agency_annual" }, { id: "si_extra", key: "hui_agency_extra_site_annual", quantity: 3 }], [founding]),
       );
       await expect(changePlan(form("agency", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
-      expect(stripe.subscriptions.update).toHaveBeenCalledTimes(1);
-      const params = stripe.subscriptions.update.mock.calls[0]![1];
-      expect(params.discounts).toBe("");
-      expect(params.items).toEqual([
-        { id: "si_base", price: "price_hui_agency_monthly" },
-        { id: "si_extra", price: "price_hui_agency_extra_site_monthly" },
-      ]);
+      const calls = stripe.subscriptions.update.mock.calls as [string, Record<string, unknown>, unknown][];
+      expect(calls).toHaveLength(2);
+      expect(calls[0]![1]).toEqual({
+        items: [
+          { id: "si_base", price: "price_hui_agency_monthly" },
+          { id: "si_extra", price: "price_hui_agency_extra_site_monthly" },
+        ],
+        proration_behavior: "always_invoice",
+      });
+      expect(calls[1]![1]).toEqual({ discounts: "", proration_behavior: "none" });
     });
 
-    it("annual -> monthly keeps any other discount", async () => {
+    it("annual -> monthly keeps any other discount (removal is its own update)", async () => {
       await subscribe("agency", "year");
       stripe.subscriptions.retrieve.mockResolvedValue(withDiscounts([{ id: "si_base", key: "hui_agency_annual" }], [founding, other]));
       await expect(changePlan(form("pro", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
-      expect(stripe.subscriptions.update.mock.calls[0]![1].discounts).toEqual([{ discount: "di_other" }]);
+      const calls = stripe.subscriptions.update.mock.calls as [string, Record<string, unknown>, unknown][];
+      expect(calls[0]![1]).not.toHaveProperty("discounts");
+      expect(calls[1]![1]).toEqual({ discounts: [{ discount: "di_other" }], proration_behavior: "none" });
+    });
+
+    it("if removing the discount fails, the plan change still stands (logged)", async () => {
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      await subscribe("agency", "year");
+      stripe.subscriptions.retrieve.mockResolvedValue(withDiscounts([{ id: "si_base", key: "hui_agency_annual" }], [founding]));
+      stripe.subscriptions.update.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("boom"));
+      await expect(changePlan(form("agency", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+      expect(err.mock.calls.flat().join(" ")).toContain("removing the founding discount");
+      err.mockRestore();
     });
 
     it("agency annual -> pro annual keeps it (no discounts param)", async () => {

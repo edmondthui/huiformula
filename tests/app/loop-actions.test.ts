@@ -2,10 +2,12 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { runs, sites, subscriptions } from "@/lib/db/schema";
+import { DAILY_RUN_PAUSED_MESSAGE } from "@/lib/daily/run-display";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null, triggerFails: false }));
 const trigger = vi.hoisted(() => vi.fn());
+const reset = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
@@ -14,7 +16,7 @@ vi.mock("next/navigation", () => ({
   notFound: () => { throw new Error("NOT_FOUND"); },
 }));
 vi.mock("@trigger.dev/sdk", () => ({
-  idempotencyKeys: { create: async (k: string) => `key(${k})` },
+  idempotencyKeys: { create: async (k: string) => `key(${k})`, reset },
   tasks: { trigger },
 }));
 
@@ -28,6 +30,7 @@ const good = { enabled: true, timezone: "America/New_York", dailyHour: 9 };
 beforeEach(async () => {
   process.env.HUI_BETA_EMAILS = "beta@example.com";
   trigger.mockReset();
+  reset.mockReset().mockResolvedValue(undefined);
   trigger.mockResolvedValue({ id: "run_1" });
   db = await createTestDb();
   state.db = db;
@@ -99,6 +102,32 @@ describe("runDailyNow", () => {
     await expect(runDailyNow(siteId)).rejects.toThrow("loop=running");
     expect(await db.select().from(runs)).toHaveLength(1);
     expect(trigger).toHaveBeenCalledTimes(1);
+  });
+  it("a normal hand-off never resets the key", async () => {
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=started");
+    expect(reset).not.toHaveBeenCalled();
+  });
+  it("after a run skipped while paused, Run now resets today's key before re-triggering it", async () => {
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=started");
+    const [row] = await db.select().from(runs);
+    // The site was paused when the run tried to start: it ended as skipped.
+    await db.update(runs).set({ status: "succeeded", error: DAILY_RUN_PAUSED_MESSAGE, finishedAt: new Date() });
+    trigger.mockClear();
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=started");
+    const key = `key(daily:${siteId}:${row.localDate})`;
+    expect(reset).toHaveBeenCalledWith("daily-run", key);
+    expect(reset.mock.invocationCallOrder[0]!).toBeLessThan(trigger.mock.invocationCallOrder[0]!);
+    expect(trigger).toHaveBeenCalledWith("daily-run", { runId: row.id }, { idempotencyKey: key });
+    expect((await db.select().from(runs))[0]).toMatchObject({ id: row.id, status: "queued", error: null });
+  });
+  it("a failed key reset still hands the revived run off (best-effort)", async () => {
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=started");
+    await db.update(runs).set({ status: "succeeded", error: DAILY_RUN_PAUSED_MESSAGE });
+    reset.mockRejectedValue(new Error("trigger down"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(runDailyNow(siteId)).rejects.toThrow("loop=started");
+    expect(warn).toHaveBeenCalledWith("daily run idempotency key reset failed:", "Error");
+    warn.mockRestore();
   });
   it("after the run finished, says it already ran", async () => {
     await expect(runDailyNow(siteId)).rejects.toThrow("loop=started");

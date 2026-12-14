@@ -100,7 +100,7 @@ describe("createRunNow", () => {
     expect(view.todayRun).toEqual({ status: "skipped", runId: skipped.id });
     expect(view.history[0]).toMatchObject({ status: "skipped", full: null });
 
-    expect(await createRunNow(db, siteId, new Date("2027-01-10T08:00:00Z"))).toEqual({ kind: "created", runId: skipped.id, localDate: "2027-01-10" });
+    expect(await createRunNow(db, siteId, new Date("2027-01-10T08:00:00Z"))).toEqual({ kind: "created", runId: skipped.id, localDate: "2027-01-10", revived: true });
     const [row] = await db.select().from(runs);
     expect(row).toMatchObject({ status: "queued", error: null, finishedAt: null, enqueuedAt: null });
     // A second press sees the queued run.
