@@ -15,6 +15,22 @@ export const BLOCKED_MESSAGE = "HUI can't connect to that address.";
 export const ADVANCED_FORBIDDEN_MESSAGE =
   "That WordPress user can't change canonical or noindex settings. Use an Administrator or Editor account.";
 
+export const FORBIDDEN_MESSAGE = "WordPress didn't let that user do this.";
+
+/**
+ * 403 codes that mean the login itself was rejected (WordPress core's application-password
+ * errors). Any other coded 403 is a permission refusal for one request, which must not mark
+ * a working connection as broken.
+ */
+const AUTH_CODES = new Set([
+  "rest_not_logged_in",
+  "incorrect_password",
+  "invalid_username",
+  "invalid_email",
+  "application_passwords_disabled",
+  "application_passwords_disabled_for_user",
+]);
+
 export interface WpCredentials {
   wpUrl: string;
   wpUser: string;
@@ -76,7 +92,8 @@ function plain(message: unknown, secrets: string[]): string {
 
 /**
  * `route` is a REST route such as `/wp/v2/posts/12` or `/hui/v1/status`.
- * Throws `ConnectorError`: transient for 5xx/429/network/timeout; `authFailed` for 401/403.
+ * Throws `ConnectorError`: transient for 5xx/429/network/timeout; `authFailed` for 401 and
+ * for a 403 that rejects the login (see `AUTH_CODES`).
  */
 export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpClient {
   const parsedOrigin = wpOrigin(conn.wpUrl);
@@ -142,7 +159,9 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
     }
     if (status === 401) throw new WpError(AUTH_MESSAGE, status, code, { authFailed: true });
     if (status === 403) {
-      throw new WpError("WordPress didn't let that user do this.", status, code, { authFailed: true });
+      // No REST error code (a firewall page, say) or a login code: the login isn't working.
+      const authFailed = code === null || AUTH_CODES.has(code);
+      throw new WpError(authFailed ? AUTH_MESSAGE : FORBIDDEN_MESSAGE, status, code, { authFailed });
     }
     if (status === 429 || status >= 500) {
       throw new WpError(`WordPress isn't responding right now (HTTP ${status}).`, status, code, { transient: true });

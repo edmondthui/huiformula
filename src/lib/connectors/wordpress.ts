@@ -388,9 +388,10 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
       case "content_edit": {
         if (!t.sectionHeading) return fail("No section heading given.");
         const section = getSection(raw, t.sectionHeading);
-        return section === null
-          ? fail("Section heading not found exactly once in the post content.")
-          : { ok: true, value: section === "" ? null : section };
+        if (section === null) return fail("Section heading not found exactly once in the post content.");
+        // HUI can't write an empty section back, so it must never change one: no undo, no apply.
+        if (section === "") return fail("This section is empty, so HUI can't change it.");
+        return { ok: true, value: section };
       }
       case "faq_section":
       case "summary_block": {
@@ -642,8 +643,17 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     if (post.status !== "publish") refuse("HUI only changes the address of published pages.");
 
     if (post.slug === slug) {
-      // Already there: a retried undo may still have its redirect to clean up.
-      if (sameAddress(post.link, t.url)) await dropRedirect(post.link);
+      // Already there: an earlier attempt changed the slug but its reply was lost. Finish it.
+      if (sameAddress(post.link, t.url)) {
+        // Undo: the page is back at the target's address; its redirect may still be stored.
+        await dropRedirect(post.link);
+        return;
+      }
+      // Apply: the target is the old address. It must redirect here, or the change is not kept.
+      const oldSlug = parseUrl(t.url)?.pathname.split("/").filter((part) => part !== "").pop() ?? "";
+      const oldLink = oldSlug === "" ? null : linkWithSlug(post, oldSlug);
+      if (oldLink === null || !sameAddress(oldLink, t.url)) refuse(MOVED);
+      await ensureRedirect(t, t.url, post.link, sanitizeSlug(oldSlug) === oldSlug ? oldSlug : null);
       return;
     }
     const next = linkWithSlug(post, slug);
@@ -667,11 +677,21 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
       await dropRedirect(saved.link);
       return;
     }
+    await ensureRedirect(t, post.link, saved.link, post.slug);
+  }
+
+  /**
+   * Saves the redirect old address → new address (the plugin's POST is an upsert, so this is
+   * safe to repeat). No redirect, no slug change: when WordPress refuses it, the old slug is
+   * put back so the old address is never left to 404. A transient failure is re-thrown as it
+   * is; the retry lands in the "already there" branch and tries again.
+   */
+  async function ensureRedirect(t: ChangeTarget, oldLink: string, newLink: string, oldSlug: string | null): Promise<void> {
     try {
-      await client.post("/hui/v1/redirects", { from: pathOf(post.link), to: saved.link });
+      await client.post("/hui/v1/redirects", { from: pathOf(oldLink), to: newLink });
     } catch (err) {
-      // No redirect, no slug change: the old address must never be left to 404.
-      const back = await restore(t, { slug: post.slug });
+      if (err instanceof ConnectorError && err.transient) throw err;
+      const back = oldSlug !== null && (await restore(t, { slug: oldSlug }));
       if (!back) {
         refuse("HUI changed the address but could not save the redirect or put the old address back. Check this page in WordPress.");
       }

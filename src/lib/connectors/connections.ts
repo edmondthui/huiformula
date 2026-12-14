@@ -17,6 +17,8 @@ export const CAPABILITY_MESSAGE =
   "That WordPress user can't edit posts and pages. Use an Administrator or Editor account.";
 export const PLUGIN_MISSING_MESSAGE =
   "Connected. Install the HUI Connector plugin to let HUI change SEO titles, descriptions, canonicals, schema and redirects.";
+export const SUBFOLDER_MESSAGE =
+  "HUI can't connect to WordPress installed in a subfolder yet. Use a site where WordPress runs at the main address.";
 export const wrongHostMessage = (domain: string) =>
   `That address isn't this site. Use the WordPress address for ${domain}.`;
 
@@ -55,8 +57,12 @@ export interface PluginStatus {
 
 const bare = (host: string) => host.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
 
-/** `https://host` when the input is this site's own host (or its `www.` twin); null otherwise. */
-function normalizeWpUrl(input: string, site: { url: string; domain: string }): string | null {
+/**
+ * `https://host` when the input is this site's own host (or its `www.` twin); null for any
+ * other host; `"subfolder"` when the address has a path (a pasted `/wp-admin/…` or
+ * `/wp-login.php` at the root is fine and dropped).
+ */
+function normalizeWpUrl(input: string, site: { url: string; domain: string }): string | "subfolder" | null {
   const trimmed = input.trim();
   if (trimmed === "") return null;
   let url: URL;
@@ -74,7 +80,9 @@ function normalizeWpUrl(input: string, site: { url: string; domain: string }): s
   } catch {
     // the domain alone decides
   }
-  return allowed.has(bare(host)) ? `https://${host}` : null;
+  if (!allowed.has(bare(host))) return null;
+  const path = url.pathname.replace(/^\/(wp-admin(\/.*)?|wp-login\.php)$/i, "/").replace(/\/+$/, "");
+  return path === "" ? `https://${host}` : "subfolder";
 }
 
 /** Reads `/hui/v1/status`. A missing route (or a reply that isn't the plugin's) means "not installed". */
@@ -118,6 +126,7 @@ export async function connectWordPress(
   if (!site) return { ok: false, error: "Site not found." };
   const wpUrl = normalizeWpUrl(input.wpUrl, site);
   if (!wpUrl) return { ok: false, error: wrongHostMessage(site.domain) };
+  if (wpUrl === "subfolder") return { ok: false, error: SUBFOLDER_MESSAGE };
   const wpUser = input.wpUser.trim();
   const password = input.appPassword.trim();
   if (wpUser === "" || password === "") {

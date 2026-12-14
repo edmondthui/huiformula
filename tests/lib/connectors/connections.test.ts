@@ -68,7 +68,7 @@ describe("connectWordPress", () => {
 
   it("normalizes the address to https://host and accepts the www twin", async () => {
     const wp = fakeWordPress();
-    for (const wpUrl of ["shop.example", "http://shop.example/wp-admin/", "  HTTPS://Shop.Example/blog?x=1 "]) {
+    for (const wpUrl of ["shop.example", "http://shop.example/wp-admin/", "https://shop.example/wp-login.php", "  HTTPS://Shop.Example/?x=1 "]) {
       expect((await connectWordPress(db, siteId, input(wp, { wpUrl }), wp.fetch)).ok).toBe(true);
       expect((await row()).wpUrl).toBe("https://shop.example");
     }
@@ -97,6 +97,24 @@ describe("connectWordPress", () => {
         error: "That address isn't this site. Use the WordPress address for shop.example.",
       });
     }
+    expect(sent).not.toHaveBeenCalled();
+    expect(await row()).toBeUndefined();
+  });
+
+  it("refuses a WordPress in a subfolder with the exact copy and sends nothing", async () => {
+    const wp = fakeWordPress();
+    const sent = vi.fn();
+    for (const wpUrl of ["https://shop.example/blog", "shop.example/blog/", "https://shop.example/blog/wp-admin/", "https://www.shop.example/wp/wp-login.php"]) {
+      expect(await connectWordPress(db, siteId, input(wp, { wpUrl }), sent)).toEqual({
+        ok: false,
+        error: "HUI can't connect to WordPress installed in a subfolder yet. Use a site where WordPress runs at the main address.",
+      });
+    }
+    // Another host is still "not this site", whatever its path.
+    expect(await connectWordPress(db, siteId, input(wp, { wpUrl: "https://evil.example/blog" }), sent)).toEqual({
+      ok: false,
+      error: "That address isn't this site. Use the WordPress address for shop.example.",
+    });
     expect(sent).not.toHaveBeenCalled();
     expect(await row()).toBeUndefined();
   });

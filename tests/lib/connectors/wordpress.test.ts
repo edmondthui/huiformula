@@ -89,14 +89,35 @@ describe("wpClient", () => {
     expect(timeout.transient).toBe(true);
   });
 
-  it("maps 401 and 403 to authFailed", async () => {
+  it("treats a coded 403 permission refusal as that request's failure, not a broken login", async () => {
+    const { wp, conn } = setup();
+    for (const code of ["hui_forbidden", "rest_forbidden", "rest_cannot_edit", "rest_cannot_create"]) {
+      wp.setIntercept(() => wp.wpError(403, code, "Sorry, you are not allowed to do that."));
+      const err = await failure(wpClient(conn, wp.fetch).post("/hui/v1/meta/1", { seo_title: "x" }));
+      expect(err.authFailed).toBe(false);
+      expect(err.transient).toBe(false);
+      expect(err.message).toBe("WordPress didn't let that user do this.");
+    }
+  });
+
+  it("treats a 403 that rejects the login, or has no REST error, as authFailed", async () => {
+    const { wp, conn } = setup();
+    for (const code of ["rest_not_logged_in", "incorrect_password", "invalid_username", "application_passwords_disabled"]) {
+      wp.setIntercept(() => wp.wpError(403, code, "no"));
+      expect((await failure(wpClient(conn, wp.fetch).get("/wp/v2/posts"))).authFailed).toBe(true);
+    }
+    wp.setIntercept(() => new Response("<html>Access denied</html>", { status: 403 }));
+    expect((await failure(wpClient(conn, wp.fetch).get("/wp/v2/posts"))).authFailed).toBe(true);
+    wp.setIntercept(() => wp.wpError(401, "rest_forbidden", "no"));
+    expect((await failure(wpClient(conn, wp.fetch).get("/wp/v2/posts"))).authFailed).toBe(true);
+  });
+
+  it("maps a rejected password to authFailed with the exact copy", async () => {
     const { wp, conn } = setup();
     const bad = await failure(wpClient({ ...conn, password: "wrong pass word" }, wp.fetch).get("/wp/v2/posts"));
     expect(bad.authFailed).toBe(true);
     expect(bad.transient).toBe(false);
     expect(bad.message).toBe("WordPress didn't accept that username and application password.");
-    wp.setIntercept(() => wp.wpError(403, "rest_forbidden", "Sorry"));
-    expect((await failure(wpClient(conn, wp.fetch).get("/wp/v2/posts"))).authFailed).toBe(true);
   });
 
   it("refuses a redirect with the exact copy and does not follow it", async () => {
@@ -437,6 +458,19 @@ describe("content types", () => {
     await failure(c.write!("content_edit", t({ sectionHeading: "Missing" }), "<p>x</p>"));
   });
 
+  it("content_edit: an empty section is never changed (it could not be undone)", async () => {
+    const { c, wp, t, post } = withPost();
+    post.content = `${CONTENT}\n\n<!-- wp:heading -->\n<h2 class="wp-block-heading">Empty</h2>\n<!-- /wp:heading -->`;
+    const original = post.content;
+    const tt = t({ sectionHeading: "Empty" });
+    // The applier reads before every write; a failed read means nothing is applied.
+    expect(await c.read("content_edit", tt)).toMatchObject({ ok: false, transient: false });
+    await failure(c.write!("content_edit", tt, null));
+    await failure(c.write!("content_edit", tt, ""));
+    expect(post.content).toBe(original);
+    expect(wp.writes()).toHaveLength(0);
+  });
+
   it("content_edit: refuses a value it could only write by dropping markup", async () => {
     const { c, t, post } = withPost();
     const err = await failure(
@@ -612,6 +646,51 @@ describe("slug_change", () => {
     expect(err.message).toContain("Another redirect already points to this path");
     expect(post.slug).toBe("old-grinders");
     expect(wp.state.redirects.size).toBe(1);
+  });
+
+  it("finishes the redirect on retry when the slug was saved but the reply was lost", async () => {
+    const { c, wp, post, t } = withPost();
+    let lost = false;
+    wp.setIntercept((call) => {
+      if (call.method === "POST" && call.path === "/wp-json/wp/v2/posts/11" && !lost) {
+        lost = true;
+        post.slug = String(call.body!.slug); // WordPress saved it…
+        throw new TypeError("socket hang up"); // …but the reply never arrived.
+      }
+      return undefined;
+    });
+    expect((await failure(c.write!("slug_change", t, "best-burr-grinders"))).transient).toBe(true);
+    expect(post.slug).toBe("best-burr-grinders");
+    expect(wp.state.redirects.size).toBe(0);
+    await c.write!("slug_change", t, "best-burr-grinders");
+    expect([...wp.state.redirects]).toEqual([["/guides/old-grinders", "https://shop.example/guides/best-burr-grinders/"]]);
+    // Repeating it again changes nothing.
+    await c.write!("slug_change", t, "best-burr-grinders");
+    expect(wp.state.redirects.size).toBe(1);
+    expect(post.slug).toBe("best-burr-grinders");
+  });
+
+  it("on that retry, puts the old slug back when the redirect is refused", async () => {
+    const { c, wp, post, t } = withPost();
+    post.slug = "best-burr-grinders"; // saved by a lost first attempt
+    wp.state.redirects.set("/ancient", "https://shop.example/guides/old-grinders/");
+    const err = await failure(c.write!("slug_change", t, "best-burr-grinders"));
+    expect(err.transient).toBe(false);
+    expect(post.slug).toBe("old-grinders");
+    expect(wp.state.redirects.size).toBe(1);
+  });
+
+  it("finishes removing the redirect on retry when an undo's deletion was lost", async () => {
+    const { c, wp, post, t } = withPost();
+    await c.write!("slug_change", t, "best-burr-grinders");
+    wp.setIntercept((call) => (call.method === "DELETE" ? new Response("x", { status: 502 }) : undefined));
+    expect((await failure(c.write!("slug_change", t, "old-grinders"))).transient).toBe(true);
+    expect(post.slug).toBe("old-grinders");
+    expect(wp.state.redirects.size).toBe(1);
+    wp.setIntercept(null);
+    await c.write!("slug_change", t, "old-grinders");
+    expect(post.slug).toBe("old-grinders");
+    expect(wp.state.redirects.size).toBe(0);
   });
 
   it("puts the slug back when WordPress picks a different slug", async () => {
