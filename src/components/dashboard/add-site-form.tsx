@@ -44,13 +44,15 @@ function notice({ reason, siteId, limit }: AddSiteNotice): ReactNode {
     case "already_added":
       return siteId ? <>You already added this site. <Link href={`/sites/${siteId}`} className={linkClass}>Open it</Link>.</> : "You already added this site.";
     case "confirm_extra_site":
-      return CONFIRM_EXTRA_SITE_COPY;
+      // Only reached without a url (a stale link): the confirm form needs one, so ask for it again.
+      return `${CONFIRM_EXTRA_SITE_COPY} Enter the site again to confirm.`;
   }
 }
 
 /**
  * Plain server-action forms (work without JS). After `confirm_extra_site` a second form resubmits
  * the same url with `confirmExtraSite=1`; it is shown only when the url came back with the notice.
+ * Without a url (a stale link) the first form shows the price and asks for the site again.
  */
 export function AddSiteForm({ notice: n }: { notice?: AddSiteNotice }) {
   const confirming = n?.reason === "confirm_extra_site" && !!n.url;
@@ -71,7 +73,7 @@ export function AddSiteForm({ notice: n }: { notice?: AddSiteNotice }) {
           />
           <Button type="submit">Audit this site</Button>
         </div>
-        {n && n.reason !== "confirm_extra_site" ? (
+        {n && !confirming ? (
           <p role="alert" className="text-sm">{notice(n)}</p>
         ) : null}
       </form>

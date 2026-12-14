@@ -52,4 +52,21 @@ describe("isSiteEntitled", () => {
     await db.insert(subscriptions).values({ id: "s1", accountId: "plain", status: "canceled", plan: "pro", interval: "month" });
     expect(await isSiteEntitled(db, await addSite("plain", true))).toBe(false);
   });
+  it("past_due and trialing owners are entitled", async () => {
+    await db.insert(subscriptions).values({ id: "s1", accountId: "plain", status: "past_due", plan: "pro", interval: "month" });
+    expect(await isSiteEntitled(db, await addSite("plain", true))).toBe(true);
+  });
+  it("runs a single query", async () => {
+    const id = await addSite("beta", true);
+    const seen: string[] = [];
+    const counting = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "select") return (...a: unknown[]) => (seen.push("select"), (target.select as (...x: unknown[]) => unknown)(...a));
+        if (prop === "execute") return (...a: unknown[]) => (seen.push("execute"), (target.execute as (...x: unknown[]) => unknown)(...a));
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(await isSiteEntitled(counting, id)).toBe(true);
+    expect(seen).toEqual(["select"]);
+  });
 });

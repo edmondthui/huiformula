@@ -4,7 +4,7 @@ import type { Db } from "@/lib/db/client";
 import { freeAuditClaims, platformSpendDaily, runs, sites, subscriptions } from "@/lib/db/schema";
 import { addSite, BETA_MAX_SITES, BETA_TOKEN_BUDGET } from "@/lib/dashboard/add-site";
 import type { PlanId } from "@/lib/billing/plans";
-import { syncAgencyExtraSites } from "@/lib/billing/site-limit";
+import { enforceSiteLimit, syncAgencyExtraSites } from "@/lib/billing/site-limit";
 import { fakeStripeSubscription } from "../../helpers/fake-stripe";
 import { releaseQueuedFreeAudits } from "@/lib/free-audit/release";
 import { createTestDb } from "../../helpers/db";
@@ -115,11 +115,25 @@ describe("addSite (paid plans)", () => {
     expect(await db.select().from(runs)).toHaveLength(0);
   });
 
-  it("Starter adds its 1st site; paused sites do not count toward the limit", async () => {
+  it("Starter with paused sites is at its limit: paused sites count, so the add is refused", async () => {
     await subscribe("starter");
-    await seed(3, { pausedAt: new Date() });
-    expect((await addAs()).kind).toBe("started");
-    expect(await addAs({ rawUrl: "second.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 1 });
+    await seed(3, { pausedAt: new Date(), createdAt: new Date("2026-01-01T00:00:00Z") });
+    expect(await addAs()).toEqual({ kind: "denied", reason: "site_limit", limit: 1 });
+    expect(await siteCount()).toBe(3);
+  });
+
+  it("an accepted site is never paused by the next enforceSiteLimit run", async () => {
+    await subscribe("pro");
+    await seed(4, { createdAt: new Date("2026-01-01T00:00:00Z") });
+    const d = await addAs();
+    expect(d.kind).toBe("started");
+    if (d.kind !== "started") return;
+    expect(await enforceSiteLimit(db, payer.id)).toEqual({ paused: [], resumed: [] });
+    const [site] = await db.select().from(sites).where(eq(sites.id, d.siteId));
+    expect(site.pausedAt).toBeNull();
+    // At the limit now: the refusal case, and enforcing again still changes nothing.
+    expect(await addAs({ rawUrl: "sixth.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 5 });
+    expect(await enforceSiteLimit(db, payer.id)).toEqual({ paused: [], resumed: [] });
   });
 
   it("Agency under 10 adds without confirmation or Stripe", async () => {

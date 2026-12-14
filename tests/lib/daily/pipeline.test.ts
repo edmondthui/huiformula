@@ -19,7 +19,7 @@ import {
   runs,
   sites,
 } from "@/lib/db/schema";
-import { DAILY_RUN_FAILED_MESSAGE, executeDailyRun, isFullCrawlDay, type DailyDeps } from "@/lib/daily/pipeline";
+import { DAILY_RUN_FAILED_MESSAGE, DAILY_RUN_PAUSED_MESSAGE, executeDailyRun, isFullCrawlDay, type DailyDeps } from "@/lib/daily/pipeline";
 import type { DailyReadout } from "@/lib/daily/readout-types";
 import { GscRevokedError, type GscData } from "@/lib/gsc/client";
 import { createTestDb } from "../../helpers/db";
@@ -302,6 +302,28 @@ describe("executeDailyRun", () => {
     expect(r.full).toBe(true);
     expect(r.baseline).toBe(false);
     expect((await getRun(db, runId)).full).toBe(true);
+  });
+
+  it("a site paused at run start is refused: run ends succeeded with a reason, nothing crawled, no AI, no retry", async () => {
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    const runId = await newRun(db, siteId, dayFor(siteId, false));
+    const deps = makeDeps(db);
+    const outcome = await executeDailyRun(runId, deps);
+    expect(outcome).toBe("paused");
+    expect(deps.crawl).not.toHaveBeenCalled();
+    expect(generateText).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+    const run = await getRun(db, runId);
+    expect(run.status).toBe("succeeded");
+    expect(run.error).toBe(DAILY_RUN_PAUSED_MESSAGE);
+    expect(run.claimedBy).toBeNull();
+    const [site] = await db.select().from(sites).where(eq(sites.id, siteId));
+    expect(site.lastDailySuccessAt).toBeNull();
+  });
+
+  it("an unpaused site still runs and reports done", async () => {
+    const runId = await newRun(db, siteId, dayFor(siteId, false));
+    expect(await executeDailyRun(runId, makeDeps(db))).toBe("done");
   });
 
   it("zero AI calls: DailyDeps has no model and tokensUsed stays 0", async () => {

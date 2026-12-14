@@ -51,7 +51,8 @@ export async function buildSiteView(db: Db, siteId: string, accountId: string, n
   const readouts = rows.map((r) => ({ localDate: r.localDate ?? (r.data as DailyReadout).localDate, data: r.data as DailyReadout }));
 
   const last = site.lastDailySuccessAt;
-  // Paused sites (over the plan's site limit) get no daily runs, so they have nothing to miss.
+  // Daily runs happen only for a site that is switched on, owned by someone with paid access, and not paused (over the plan's site limit).
+  // The view reports that effective state: `dailyEnabled` below is false otherwise, and such a site is never flagged as having a missed run.
   const effectiveEnabled = site.dailyEnabled && paid && site.pausedAt == null;
   const stale = isMissedRun({ ...site, dailyEnabled: effectiveEnabled }, now);
   let missedRun: SiteView["missedRun"] = null;

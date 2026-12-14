@@ -34,7 +34,8 @@ import { GatedTab, ComingNext } from "@/components/site/gated-tab";
 import { OverviewContent } from "@/components/site/overview-content";
 import { SettingsContent } from "@/components/site/settings-content";
 import { SiteTabs } from "@/components/site/site-tabs";
-import { INACTIVE_COPY, LOCKED_COPY } from "@/components/site/locked-tab";
+import { LOCKED_COPY } from "@/components/site/locked-tab";
+import { INACTIVE_COPY } from "@/lib/billing/copy";
 import { SiteShell } from "@/components/site/site-shell";
 
 const SITE: OwnedSite = { id: "s1", domain: "example.com", url: "https://example.com", timezone: "UTC", dailyHour: 5, dailyEnabled: false, pausedAt: null };
