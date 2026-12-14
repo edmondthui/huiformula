@@ -1,7 +1,6 @@
-import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, changeItems, findings, pageSnapshots, runs, sites } from "@/lib/db/schema";
+import { changeItems, findings, pageSnapshots, runs, sites } from "@/lib/db/schema";
 import {
   buildProposeState,
   buildQueueView,
@@ -220,6 +219,12 @@ describe("item view", () => {
     const ex = await view({ type: "excerpt", mode: "manual" });
     expect(ex.doneNote).toMatch(/can't check this/);
     expect(ex.current).toEqual({ kind: "text", text: "Old" });
+    const self = await view({ type: "excerpt", mode: "manual", status: "applied", appliedAt: NOW, markedDoneAt: NOW });
+    expect(self.selfReported).toBe(true);
+    expect(self.statusLabel).toBe("Marked as done");
+    const checked = await view({ mode: "manual", status: "applied", appliedAt: NOW, markedDoneAt: NOW });
+    expect(checked.selfReported).toBe(false);
+    expect(checked.statusLabel).toBe("Live");
     const live = await view({ status: "applied", appliedAt: NOW });
     expect(live.canUndo).toBe(true);
     expect((await view({ status: "applied", mode: "manual", appliedAt: NOW })).canUndo).toBe(false);
@@ -258,10 +263,10 @@ describe("pendingCounts", () => {
 });
 
 describe("propose state", () => {
-  async function run(type: "daily" | "audit" | "proposal", status: "succeeded" | "failed" | "running", at: Date, site = siteId) {
+  async function run(type: "daily" | "audit" | "proposal", status: "succeeded" | "failed" | "running" | "queued", at: Date, site = siteId, mode: "paid" | "free" = "paid") {
     const [r] = await db
       .insert(runs)
-      .values({ siteId: site, type, mode: "paid", tokenBudget: 0, status, startedAt: at, finishedAt: at, enqueuedAt: at, localDate: type === "daily" ? `2026-11-${String(++seq % 28 + 1).padStart(2, "0")}` : null })
+      .values({ siteId: site, type, mode, tokenBudget: 0, status, startedAt: at, finishedAt: at, enqueuedAt: at, localDate: type === "daily" ? `2026-11-${String(++seq % 28 + 1).padStart(2, "0")}` : null })
       .returning();
     return r;
   }
@@ -283,27 +288,44 @@ describe("propose state", () => {
     expect(await proposedRecently(db, siteId, NOW)).toBe(true);
   });
 
+  it("a queued or running proposal run counts at any age", async () => {
+    await run("proposal", "queued", minutesAgo(600));
+    expect(await proposedRecently(db, siteId, NOW)).toBe(true);
+  });
+
+  it("a source run that just finished counts: its automatic proposal run is already enqueued", async () => {
+    await run("audit", "succeeded", minutesAgo(30), siteId, "free");
+    expect(await proposedRecently(db, siteId, NOW)).toBe(false); // free audits get no automatic proposals
+    await run("audit", "failed", minutesAgo(20));
+    expect(await proposedRecently(db, siteId, NOW)).toBe(false);
+    await run("daily", "succeeded", minutesAgo(90));
+    expect(await proposedRecently(db, siteId, NOW)).toBe(false);
+    await run("daily", "succeeded", minutesAgo(30));
+    expect(await proposedRecently(db, siteId, NOW)).toBe(true);
+  });
+
   it("estimates tokens on the owner's key and prices known models only", async () => {
     const audit = await run("audit", "succeeded", minutesAgo(100));
     await db.insert(findings).values({ runId: audit.id, code: "MISSING_TITLE", url: "https://example.com/a/", severity: "high", category: "on_page", message: "m", evidence: {} });
     await db.insert(pageSnapshots).values({ runId: audit.id, url: "https://example.com/a/", data: snapshot("https://example.com/a/") });
 
-    const noKey = await buildProposeState(db, siteId, "acct", "https://example.com", NOW);
+    const noKey = await buildProposeState(db, siteId, null, "https://example.com", NOW);
     expect(noKey).toEqual({ hasSource: true, recent: false, hasKey: false, tokens: null, costUsd: null });
 
-    await db.insert(aiCredentials).values({ accountId: "acct", provider: "anthropic", model: "claude-sonnet-5-5", keyEnc: "x", keyLast4: "abcd", validatedAt: NOW });
-    const priced = await buildProposeState(db, siteId, "acct", "https://example.com", NOW);
+    const priced = await buildProposeState(db, siteId, { model: "claude-sonnet-5-5", writerModel: null }, "https://example.com", NOW);
+    expect(priced.hasKey).toBe(true);
     expect(priced.tokens).toBeGreaterThan(0);
     expect(priced.costUsd).toBeGreaterThan(0);
 
-    await db.update(aiCredentials).set({ model: "some-unknown-model" }).where(eq(aiCredentials.accountId, "acct"));
-    const unknown = await buildProposeState(db, siteId, "acct", "https://example.com", NOW);
+    const unknown = await buildProposeState(db, siteId, { model: "some-unknown-model", writerModel: null }, "https://example.com", NOW);
     expect(unknown.tokens).toBe(priced.tokens);
     expect(unknown.costUsd).toBeNull();
+    const unknownWriter = await buildProposeState(db, siteId, { model: "claude-sonnet-5-5", writerModel: "mystery" }, "https://example.com", NOW);
+    expect(unknownWriter.costUsd).toBeNull();
   });
 
   it("no source run: nothing to propose from", async () => {
-    const s = await buildProposeState(db, siteId, "acct", "https://example.com", NOW);
+    const s = await buildProposeState(db, siteId, null, "https://example.com", NOW);
     expect(s.hasSource).toBe(false);
   });
 });

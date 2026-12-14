@@ -39,3 +39,8 @@ export const STALE_COPY = "This changed on your site after HUI proposed it, so H
 export const SLUG_NOTE = "Adds a redirect from the old address.";
 export const INDEX_NOTE = "Lets Google show this page.";
 
+export const MARKED_DONE_BY_YOU = "Marked as done by you.";
+/** Status badge of a manual item the owner marked done that HUI can't check on the page. */
+export const MARKED_DONE_LABEL = "Marked as done";
+export const CANT_CHECK = "HUI can't check this on your live page.";
+export const NO_AI_WORK = "No AI work needed. HUI proposes only the fixes that need no AI.";

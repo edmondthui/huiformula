@@ -4,10 +4,12 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { proposeNow } from "@/app/sites/[siteId]/queue/actions";
 import type { ProposeState } from "@/lib/dashboard/queue";
+import { NO_AI_WORK } from "@/lib/queue/copy";
 
-/** `About N tokens on your key (estimated $X)`; without a known price, tokens only. */
+/** `About N tokens on your key (estimated $X)`, or `(estimated under $0.01)`; without a known price, tokens only; nothing for the AI: says so. */
 export function estimateLine(state: Pick<ProposeState, "tokens" | "costUsd">): string | null {
   if (state.tokens === null) return null;
+  if (state.tokens === 0) return NO_AI_WORK;
   const tokens = `About ${state.tokens.toLocaleString("en-US")} tokens on your key`;
   if (state.costUsd === null) return `${tokens}. Cost estimate unavailable.`;
   const cost = state.costUsd < 0.01 ? "under $0.01" : `$${state.costUsd.toFixed(2)}`;

@@ -1,9 +1,10 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { approve, markItemDone, refresh, reject, undo } from "@/app/sites/[siteId]/queue/actions";
-import { STALE_COPY } from "@/lib/queue/copy";
+import { CANT_CHECK, MARKED_DONE_BY_YOU, STALE_COPY } from "@/lib/queue/copy";
 import type { DiffLine, QueueItemView, Shown } from "@/lib/dashboard/queue";
 
 export interface ItemFilters {
@@ -38,11 +39,11 @@ function Diff({ lines }: { lines: DiffLine[] }) {
   return (
     <pre aria-label="Changes, line by line" className="max-h-96 overflow-auto rounded-lg border bg-background py-2 font-mono text-xs">
       {lines.map((l, i) => (
-        <div key={i} className={`px-3 whitespace-pre-wrap ${DIFF_CLASS[l.op]}`}>
+        <span key={i} className={`block px-3 whitespace-pre-wrap ${DIFF_CLASS[l.op]}`}>
           <span aria-hidden="true">{DIFF_MARK[l.op]} </span>
           <span className="sr-only">{l.op === "add" ? "Added: " : l.op === "remove" ? "Removed: " : ""}</span>
           {l.text}
-        </div>
+        </span>
       ))}
     </pre>
   );
@@ -76,18 +77,24 @@ function Values({ item }: { item: QueueItemView }) {
 }
 
 function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<boolean | null>(null);
   return (
-    <Button
-      type="button"
-      size="sm"
-      variant="outline"
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false));
-      }}
-    >
-      {copied ? "Copied" : "Copy"}
-    </Button>
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        onClick={() => {
+          if (!navigator.clipboard) return setCopied(false);
+          void navigator.clipboard.writeText(text).then(() => setCopied(true), () => setCopied(false));
+        }}
+      >
+        Copy
+      </Button>
+      <span aria-live="polite" className="text-xs text-muted-foreground">
+        {copied === true ? "Copied" : copied === false ? "Couldn't copy. Select the text and copy it yourself." : ""}
+      </span>
+    </>
   );
 }
 
@@ -129,12 +136,19 @@ function EditForm({ siteId, item, filters, onCancel }: { siteId: string; item: Q
   );
 }
 
+function SubmitButton({ children, variant }: { children: string; variant: "default" | "outline" | "destructive" }) {
+  const { pending } = useFormStatus();
+  return (
+    <Button type="submit" size="sm" variant={variant} disabled={pending}>
+      {children}
+    </Button>
+  );
+}
+
 function ActionButton({ action, children, variant = "outline" }: { action: () => Promise<void>; children: string; variant?: "default" | "outline" | "destructive" }) {
   return (
     <form action={action}>
-      <Button type="submit" size="sm" variant={variant}>
-        {children}
-      </Button>
+      <SubmitButton variant={variant}>{children}</SubmitButton>
     </form>
   );
 }
@@ -176,6 +190,11 @@ export function QueueItem({ siteId, item, filters }: { siteId: string; item: Que
       {status === "approved" && mode === "wordpress" ? (
         <p role="status" className="text-sm text-muted-foreground">
           Applying…
+        </p>
+      ) : null}
+      {item.selfReported ? (
+        <p className="text-sm text-muted-foreground">
+          {MARKED_DONE_BY_YOU} {CANT_CHECK}
         </p>
       ) : null}
       {status === "approved" && manual && item.markedDone ? (

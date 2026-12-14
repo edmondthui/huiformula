@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueueItemView } from "@/lib/dashboard/queue";
 
@@ -21,7 +21,7 @@ function item(over: Partial<QueueItemView> = {}): QueueItemView {
     pageUrl: "https://example.com/a/", reason: "This page has no title.",
     current: { kind: "none" }, proposed: { kind: "text", text: "Good title" }, diff: null, slugChange: null, note: null,
     rawProposed: "Good title", editable: true, editLimit: 300, editHint: "Titles show in full in search results up to about 60 characters.",
-    manualStep: null, doneNote: "HUI checks your live page on the next daily check.", markedDone: false, canUndo: false, error: null,
+    manualStep: null, doneNote: "HUI checks your live page on the next daily check.", markedDone: false, selfReported: false, canUndo: false, error: null,
     createdAt: "2026-12-14T00:00:00.000Z",
     ...over,
   };
@@ -129,7 +129,29 @@ describe("QueueItem", () => {
     show({ mode: "manual", manualStep: "Set this as the page's SEO title in your SEO plugin or site builder." });
     fireEvent.click(button("Copy")!);
     expect(writeText).toHaveBeenCalledWith("Good title");
-    expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+    const live = await screen.findByText("Copied");
+    expect(live.getAttribute("aria-live")).toBe("polite");
+  });
+
+  it("a self-reported manual change is not shown as confirmed Live", () => {
+    show({ type: "excerpt", mode: "manual", status: "applied", statusLabel: "Marked as done", markedDone: true, selfReported: true });
+    expect(screen.getByText("Marked as done by you. HUI can't check this on your live page.")).toBeTruthy();
+    expect(screen.getByText("Marked as done")).toBeTruthy();
+    expect(screen.queryByText("Live")).toBeNull();
+  });
+
+  it("diff lines are spans inside the pre", () => {
+    const { container } = show({ type: "llms_txt", diff: [{ op: "add", text: "# Site" }] });
+    expect(container.querySelector("pre div")).toBeNull();
+    expect(container.querySelectorAll("pre > span")).toHaveLength(1);
+  });
+
+  it("an action button is disabled while its action runs", async () => {
+    actions.reject.mockImplementationOnce(() => new Promise<void>(() => {}));
+    show();
+    fireEvent.click(button("Reject")!);
+    await waitFor(() => expect((button("Reject") as HTMLButtonElement).disabled).toBe(true));
+    expect(actions.reject).toHaveBeenCalled();
   });
 
   it("marked-done manual items say so", () => {
@@ -167,6 +189,7 @@ describe("ProposeButton", () => {
   it("never invents a price", () => {
     expect(estimateLine({ tokens: 900, costUsd: null })).toBe("About 900 tokens on your key. Cost estimate unavailable.");
     expect(estimateLine({ tokens: 900, costUsd: 0.001 })).toBe("About 900 tokens on your key (estimated under $0.01)");
+    expect(estimateLine({ tokens: 0, costUsd: 0 })).toBe("No AI work needed. HUI proposes only the fixes that need no AI.");
   });
 
   it("recent run or nothing to work from: no button", () => {

@@ -232,6 +232,16 @@ describe("proposeNow (Ruling P3)", () => {
     await expect(proposeNow(siteId)).rejects.toThrow(queue("proposing"));
   });
 
+  it("a source run that just finished (its automatic proposal run is queued) or a queued proposal run blocks it", async () => {
+    await run("daily", "succeeded", ago(15));
+    await expect(proposeNow(siteId)).rejects.toThrow(queue("propose_recent"));
+    await db.delete(runs);
+    await run("audit", "succeeded", ago(300));
+    await db.insert(runs).values({ siteId, type: "proposal", mode: "paid", tokenBudget: 0, status: "queued" });
+    await expect(proposeNow(siteId)).rejects.toThrow(queue("propose_recent"));
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
   it("nothing to work from: no enqueue", async () => {
     await run("audit", "succeeded", ago(10), otherSiteId);
     await expect(proposeNow(siteId)).rejects.toThrow(queue("propose_no_run"));
@@ -239,13 +249,13 @@ describe("proposeNow (Ruling P3)", () => {
   });
 
   it("a failed hand-off says so", async () => {
-    await run("audit", "succeeded", ago(10));
+    await run("audit", "succeeded", ago(70));
     trigger.mockRejectedValueOnce(new Error("down"));
     await expect(proposeNow(siteId)).rejects.toThrow(queue("propose_not_started"));
   });
 
   it("owner and beta checks", async () => {
-    await run("audit", "succeeded", ago(10));
+    await run("audit", "succeeded", ago(70));
     await expect(proposeNow(otherSiteId)).rejects.toThrow("NOT_FOUND");
     state.user = { id: "acct", email: "notbeta@example.com" };
     await expect(proposeNow(siteId)).rejects.toThrow(`REDIRECT:/sites/${siteId}/queue`);

@@ -13,10 +13,10 @@ import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
 import { normalizeValue } from "@/lib/connectors/values";
 import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, changeItems, runs } from "@/lib/db/schema";
+import { changeItems, runs } from "@/lib/db/schema";
 import { estimateProposalTokenSplit } from "@/lib/queue/ai-proposals";
 import { loadSource } from "@/lib/queue/propose";
-import { CHECKED_NEXT_DAILY, INDEX_NOTE, MANUAL_STEP, SLUG_NOTE, STATUS_LABEL } from "@/lib/queue/copy";
+import { CHECKED_NEXT_DAILY, INDEX_NOTE, MANUAL_STEP, MARKED_DONE_LABEL, SLUG_NOTE, STATUS_LABEL } from "@/lib/queue/copy";
 import {
   CHANGE_STATUSES,
   CHANGE_TYPE_LABEL,
@@ -84,6 +84,8 @@ export interface QueueItemView {
   /** Under "Mark as done". */
   doneNote: string;
   markedDone: boolean;
+  /** Applied only on the owner's word (manual, marked done, a type HUI can't read): not confirmed live. */
+  selfReported: boolean;
   canUndo: boolean;
   /** `applied`: a note (e.g. saved but not served). `failed`: why it failed. Else a neutral note. */
   error: string | null;
@@ -225,6 +227,7 @@ export function toItemView(row: Row): QueueItemView {
   const wholeSite = SITE_WIDE.includes(type) || target.objectType === "site";
   // A redirect is site-level, but it is about one old address: show that address.
   const pageUrl = type === "redirect" && target.fromPath ? addressOf(target.fromPath, target.url) : wholeSite ? null : target.url;
+  const selfReported = row.status === "applied" && row.mode === "manual" && row.markedDoneAt !== null && NOT_READABLE_FROM_HTML.includes(type);
   const unreadable = row.currentValue === null && row.mode === "manual" && NOT_READABLE_FROM_HTML.includes(type);
   let current: Shown = unreadable ? { kind: "unreadable" } : shown(type, row.currentValue);
   let proposed = shown(type, row.proposedValue);
@@ -249,7 +252,7 @@ export function toItemView(row: Row): QueueItemView {
     type,
     typeLabel: CHANGE_TYPE_LABEL[type] ?? type,
     status: row.status,
-    statusLabel: STATUS_LABEL[row.status] ?? row.status,
+    statusLabel: selfReported ? MARKED_DONE_LABEL : (STATUS_LABEL[row.status] ?? row.status),
     mode: row.mode,
     auto: row.auto,
     pageUrl,
@@ -266,6 +269,7 @@ export function toItemView(row: Row): QueueItemView {
     manualStep: row.mode === "manual" ? MANUAL_STEP[type] : null,
     doneNote: NOT_READABLE_FROM_HTML.includes(type) ? NOT_READABLE_REASON : CHECKED_NEXT_DAILY,
     markedDone: row.markedDoneAt !== null,
+    selfReported,
     canUndo: row.status === "applied" && row.mode === "wordpress" && row.appliedAt !== null,
     error: row.error,
     createdAt: row.createdAt.toISOString(),
@@ -349,21 +353,40 @@ export async function latestSourceRun(db: Db, siteId: string) {
   return run ?? null;
 }
 
-/** True when a proposal run for the site started (or was handed off) within the last hour. */
+/**
+ * True when a proposal run for the site may already be under way or ran within the hour:
+ * - a proposal run is queued or running (any age), or started / was handed off in the last hour;
+ * - or an eligible source run (daily, or a beta/paid audit) finished in the last hour. Its
+ *   automatic proposal run (`proposeAfterRun`) is enqueued as it finishes, before that run has
+ *   a `runs` row, so the source run's finish time is the enqueue marker.
+ */
 export async function proposedRecently(db: Db, siteId: string, now: Date): Promise<boolean> {
   const since = new Date(now.getTime() - PROPOSE_INTERVAL_MS);
-  const [row] = await db
+  const [proposal] = await db
     .select({ id: runs.id })
     .from(runs)
     .where(
       and(
         eq(runs.siteId, siteId),
         eq(runs.type, "proposal"),
-        or(gte(runs.startedAt, since), gte(runs.enqueuedAt, since)),
+        or(inArray(runs.status, ["queued", "running"]), gte(runs.startedAt, since), gte(runs.enqueuedAt, since)),
       ),
     )
     .limit(1);
-  return row !== undefined;
+  if (proposal) return true;
+  const [source] = await db
+    .select({ id: runs.id })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.siteId, siteId),
+        eq(runs.status, "succeeded"),
+        or(eq(runs.type, "daily"), and(eq(runs.type, "audit"), inArray(runs.mode, ["beta", "paid"]))),
+        gte(runs.finishedAt, since),
+      ),
+    )
+    .limit(1);
+  return source !== undefined;
 }
 
 export interface ProposeState {
@@ -377,20 +400,18 @@ export interface ProposeState {
   costUsd: number | null;
 }
 
+/** The owner's models, from `getCredentialSummary` (null: no key). */
+export type ProposeCredential = { model: string; writerModel: string | null } | null;
+
 /**
  * What the confirm step says before "Propose fixes now": the expected tokens of a run on the
  * latest source run (`estimateProposalTokenSplit`), priced at the owner's models when known.
+ * `credential` is the same summary the page's no-key notice uses.
  */
-export async function buildProposeState(db: Db, siteId: string, accountId: string, siteUrl: string, now: Date): Promise<ProposeState> {
-  const [run, recent, [cred]] = await Promise.all([
-    latestSourceRun(db, siteId),
-    proposedRecently(db, siteId, now),
-    db
-      .select({ model: aiCredentials.model, writerModel: aiCredentials.writerModel })
-      .from(aiCredentials)
-      .where(eq(aiCredentials.accountId, accountId)),
-  ]);
-  const state: ProposeState = { hasSource: run !== null, recent, hasKey: cred !== undefined, tokens: null, costUsd: null };
+export async function buildProposeState(db: Db, siteId: string, credential: ProposeCredential, siteUrl: string, now: Date): Promise<ProposeState> {
+  const [run, recent] = await Promise.all([latestSourceRun(db, siteId), proposedRecently(db, siteId, now)]);
+  const cred = credential;
+  const state: ProposeState = { hasSource: run !== null, recent, hasKey: cred !== null, tokens: null, costUsd: null };
   if (!run || !cred) return state;
   const { findings, snapshots } = await loadSource(db, run);
   const split = estimateProposalTokenSplit({ findings, snapshots, siteUrl });

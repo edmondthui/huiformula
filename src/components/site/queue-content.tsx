@@ -121,11 +121,9 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
   const filters = parseQueueFilters(query);
   // GatedTab already checked; this resolves the owner (whose account holds the AI key) and the site again.
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/queue`);
-  const [view, credential, propose] = await Promise.all([
-    buildQueueView(db, siteId, filters),
-    getCredentialSummary(db, user.id),
-    buildProposeState(db, siteId, user.id, site.url, new Date()),
-  ]);
+  const [view, credential] = await Promise.all([buildQueueView(db, siteId, filters), getCredentialSummary(db, user.id)]);
+  // The no-key notice and the estimate both come from this one credential summary.
+  const propose = await buildProposeState(db, siteId, credential, site.url, new Date());
   const message = flash(typeof query.q === "string" ? query.q : undefined, typeof query.n === "string" ? query.n : undefined);
   const itemFilters = view.filters;
   const bulk = view.pendingByType.filter((p) => p.bulk && p.count > 1);
