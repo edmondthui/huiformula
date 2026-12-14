@@ -10,7 +10,7 @@ vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); } }));
-vi.mock("@/app/billing/actions", () => ({ openBillingPortal: async () => {} }));
+vi.mock("@/app/billing/actions", () => ({ openBillingPortal: async () => {}, changePlan: async () => {} }));
 
 import { BillingOverview } from "@/components/billing/overview";
 
@@ -52,8 +52,9 @@ describe("/dashboard/billing", () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year", currentPeriodEnd: new Date("2027-03-05T12:00:00Z") });
     await addSites(3, 1);
     render(await BillingOverview());
-    expect(screen.getByText("Pro")).toBeTruthy();
-    expect(screen.getByText("Annual")).toBeTruthy();
+    const row = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
+    expect(row("Plan")).toBe("Pro");
+    expect(row("Billed")).toBe("Annual");
     expect(screen.getByText("Active")).toBeTruthy();
     expect(screen.getByText(/March 5, 2027/)).toBeTruthy();
     expect(screen.getByText("3 of 5 sites")).toBeTruthy();
@@ -73,21 +74,66 @@ describe("/dashboard/billing", () => {
     expect(screen.getByText("14 sites (10 included + 4 extra)")).toBeTruthy();
   });
 
-  it("agency with extra sites: plan and interval changes go through support (the Portal can't switch a multi-product subscription)", async () => {
+  it("agency with no extra sites reads '10 sites included', without '+ 0 extra'", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "month" });
+    await addSites(7);
+    render(await BillingOverview());
+    expect(screen.getByText("7 sites (10 sites included)")).toBeTruthy();
+    expect(screen.queryByText(/\+ 0 extra/)).toBeNull();
+  });
+
+  it("agency with extra sites: an in-app Change plan form, no support email line", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "year", extraSites: 2 });
     await addSites(12);
     render(await BillingOverview());
-    expect(screen.getByText("To change your plan or billing period, email hello@huiformula.com. You can still cancel or update your card in Manage billing.")).toBeTruthy();
+    expect(screen.queryByText(/hello@huiformula\.com/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Change plan" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Manage billing" })).toBeTruthy();
   });
 
-  it.each([
-    ["agency without extra sites", "agency", 0],
-    ["pro", "pro", 0],
-  ] as const)("%s: no support line (the Portal can switch plans)", async (_n, plan, extraSites) => {
-    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan, interval: "month", extraSites });
+  it("Change plan form: every plan and both intervals with prices, current one checked, what-happens line", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     render(await BillingOverview());
-    expect(screen.queryByText(/To change your plan or billing period/)).toBeNull();
+    const starter = screen.getByRole("radio", { name: /Starter/ }) as HTMLInputElement;
+    const pro = screen.getByRole("radio", { name: /Pro/ }) as HTMLInputElement;
+    const agency = screen.getByRole("radio", { name: /Agency/ }) as HTMLInputElement;
+    expect([starter.value, pro.value, agency.value]).toEqual(["starter", "pro", "agency"]);
+    expect(pro.checked).toBe(true);
+    expect(starter.checked || agency.checked).toBe(false);
+    expect(screen.getByRole("radio", { name: /Pro/ }).closest("label")?.textContent).toMatch(/Current/);
+    expect(screen.getByText(/\$129\/mo/)).toBeTruthy();
+    expect(screen.getByText(/\$2,790\/yr/)).toBeTruthy();
+    const monthly = screen.getByRole("radio", { name: /Monthly/ }) as HTMLInputElement;
+    const annual = screen.getByRole("radio", { name: /Annual/ }) as HTMLInputElement;
+    expect([monthly.value, annual.value]).toEqual(["month", "year"]);
+    expect(monthly.checked).toBe(true);
+    expect(screen.getByText("Upgrades are charged now, prorated. Downgrades become credit on your next invoice. Sites over the new plan's limit are paused, not deleted.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change plan" })).toBeTruthy();
+  });
+
+  it("past_due: no Change plan form (fix the card first)", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "past_due", plan: "pro", interval: "month" });
+    render(await BillingOverview());
+    expect(screen.queryByRole("button", { name: "Change plan" })).toBeNull();
+  });
+
+  it.each([
+    ["changed", "Your plan is changing. It can take a few seconds to show here."],
+    ["unchanged", "You're already on that plan."],
+  ])("?plan=%s shows a notice", async (plan, text) => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
+    render(await BillingOverview({ searchParams: Promise.resolve({ plan }) }));
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  it("cancel_at earlier than the period end: Ends on uses cancel_at", async () => {
+    await db.insert(subscriptions).values({
+      id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year",
+      currentPeriodEnd: new Date("2027-06-01T12:00:00Z"), cancelAtPeriodEnd: true, cancelAt: new Date("2027-02-14T12:00:00Z"),
+    });
+    render(await BillingOverview());
+    expect(screen.getByText(/Ends on February 14, 2027/)).toBeTruthy();
+    expect(screen.queryByText(/June 1, 2027/)).toBeNull();
   });
 
   it("cancel at period end says when it ends", async () => {

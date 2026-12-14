@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { and, count, eq, isNull, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
@@ -24,21 +24,27 @@ export function checkoutIdentifier(): string {
 
 /**
  * The account's Stripe customer id, creating the customer once. The per-account advisory lock
- * serializes concurrent callers so an account never gets two customers; the webhook then resolves
- * subscriptions through this row.
+ * serializes concurrent callers (a double submit finds the first caller's row), so an account never
+ * gets two customers; the webhook then resolves subscriptions through this row.
+ *
+ * Crash recovery (customer created in Stripe, row never inserted) does not rely on a fixed
+ * idempotency key: a fixed per-account key would, within Stripe's 24 h window, replay a customer
+ * that has since been deleted. Instead a live customer tagged with this account (listed by email;
+ * Stripe's list never returns deleted customers) is reused, and a new one is created with a key
+ * unique to this attempt.
  */
 export async function getOrCreateCustomer(db: Db, stripe: Stripe, user: { id: string; email: string }): Promise<string> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`billing-customer:${user.id}`}))`);
     const [row] = await tx.select({ id: billingCustomers.stripeCustomerId }).from(billingCustomers).where(eq(billingCustomers.accountId, user.id));
     if (row) return row.id;
-    const customer = await stripe.customers.create(
-      { email: user.email, metadata: { accountId: user.id } },
-      // A retry after a crash between create and insert gets the same customer back (24 h window).
-      { idempotencyKey: `billing-customer:${user.id}` },
-    );
-    await tx.insert(billingCustomers).values({ accountId: user.id, stripeCustomerId: customer.id });
-    return customer.id;
+    const existing = await stripe.customers.list({ email: user.email, limit: 100 });
+    const orphan = existing.data.find((c) => c.metadata?.accountId === user.id);
+    const customerId =
+      orphan?.id ??
+      (await stripe.customers.create({ email: user.email, metadata: { accountId: user.id } }, { idempotencyKey: `billing-customer:${user.id}:${randomUUID()}` })).id;
+    await tx.insert(billingCustomers).values({ accountId: user.id, stripeCustomerId: customerId });
+    return customerId;
   });
 }
 
@@ -89,7 +95,8 @@ export type CheckoutArgs = {
   identifier: string;
 };
 
-function priceFor(priceIds: Record<string, string>, key: string): string {
+/** The Price id for a lookup key; throws when the catalog lacks it. */
+export function priceFor(priceIds: Record<string, string>, key: string): string {
   const id = priceIds[key];
   if (!id) throw new Error(`Billing is not configured: no price for ${key}`);
   return id;
@@ -101,7 +108,7 @@ function priceFor(priceIds: Record<string, string>, key: string): string {
  * promotion codes are offered otherwise). Never sets `payment_method_types` (dynamic payment
  * methods) or `automatic_tax` (off until a Stripe Tax registration exists).
  */
-export function buildCheckoutParams(args: CheckoutArgs): Stripe.Checkout.SessionCreateParams {
+export function buildCheckoutParams(args: CheckoutArgs): CustomerSessionParams {
   const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = [{ price: priceFor(args.priceIds, lookupKey(args.plan, args.interval)), quantity: 1 }];
   const extra = extraSitesFor(args.plan, args.activeSites);
   if (extra > 0) lineItems.push({ price: priceFor(args.priceIds, lookupKey("agency_extra_site", args.interval)), quantity: extra });
@@ -119,6 +126,9 @@ export function buildCheckoutParams(args: CheckoutArgs): Stripe.Checkout.Session
     integration_identifier: args.identifier,
   };
 }
+
+/** Checkout Session params that always name the customer (what `createExclusiveCheckoutSession` needs). */
+export type CustomerSessionParams = Stripe.Checkout.SessionCreateParams & { customer: string };
 
 export type ExclusiveCheckoutResult =
   | { kind: "created"; session: Stripe.Checkout.Session }
@@ -142,10 +152,11 @@ export async function createExclusiveCheckoutSession(
   db: Db,
   stripe: Stripe,
   accountId: string,
-  params: Stripe.Checkout.SessionCreateParams & { customer: string },
+  params: CustomerSessionParams,
 ): Promise<ExclusiveCheckoutResult> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`billing-checkout:${accountId}`}))`);
+    // A customer has at most a handful of open sessions: each new one expires the earlier ones.
     const open = await stripe.checkout.sessions.list({ customer: params.customer, status: "open", limit: 10 });
     for (const s of open.data) {
       try {
@@ -156,6 +167,7 @@ export async function createExclusiveCheckoutSession(
         if (now.status === "open") throw err;
       }
     }
+    // One page is enough: an account has one live subscription, plus a few ended ones at most.
     const subs = await stripe.subscriptions.list({ customer: params.customer, status: "all", limit: 100 });
     if (subs.data.some((sub) => ACCESS.has(sub.status))) return { kind: "already_subscribed" } as const;
     return { kind: "created", session: await stripe.checkout.sessions.create(params) } as const;

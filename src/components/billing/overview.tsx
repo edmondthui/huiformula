@@ -7,6 +7,7 @@ import { activeSiteCount } from "@/lib/billing/checkout";
 import { currentAccessSubscription, getAccountEntitlement } from "@/lib/billing/entitlement";
 import { extraSitesFor, PLANS, type PlanId } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
+import { ChangePlanForm } from "@/components/billing/change-plan-form";
 
 const CTA = "inline-flex h-10 items-center rounded-full bg-cta px-5 text-sm font-semibold text-cta-foreground hover:bg-cta-hover";
 
@@ -20,7 +21,10 @@ const formatDate = (d: Date) => d.toLocaleDateString("en-US", { month: "long", d
 
 function siteUsage(plan: PlanId, activeSites: number): string {
   if (plan === "agency") {
-    return `${activeSites} sites (${PLANS.agency.includedSites} included + ${extraSitesFor("agency", activeSites)} extra)`;
+    const extra = extraSitesFor("agency", activeSites);
+    return extra > 0
+      ? `${activeSites} sites (${PLANS.agency.includedSites} included + ${extra} extra)`
+      : `${activeSites} sites (${PLANS.agency.includedSites} sites included)`;
   }
   return `${activeSites} of ${PLANS[plan].includedSites} ${PLANS[plan].includedSites === 1 ? "site" : "sites"}`;
 }
@@ -34,11 +38,17 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
+/** Shown after "Change plan" redirects back (`?plan=`). */
+const PLAN_NOTICE: Record<string, string> = {
+  changed: "Your plan is changing. It can take a few seconds to show here.",
+  unchanged: "You're already on that plan.",
+};
+
 /**
  * /dashboard/billing: what the account pays for, read from the subscription mirror.
- * Session and DB are request-time data: this runs only under the page's <Suspense>.
+ * Session, DB and searchParams are request-time data: this runs only under the page's <Suspense>.
  */
-export async function BillingOverview() {
+export async function BillingOverview({ searchParams }: { searchParams?: Promise<{ plan?: string }> } = {}) {
   const user = await getSessionUser(await headers());
   if (!user) redirect("/sign-in?next=/dashboard/billing");
   const entitlement = await getAccountEntitlement(db, user);
@@ -66,35 +76,37 @@ export async function BillingOverview() {
     );
   }
 
-  const activeSites = await activeSiteCount(db, user.id);
+  const [activeSites, params] = await Promise.all([activeSiteCount(db, user.id), searchParams ?? Promise.resolve({ plan: undefined })]);
+  const notice = params.plan ? PLAN_NOTICE[params.plan] : undefined;
+  // A scheduled cancellation can end before the period does.
+  const endsOn = sub.cancelAt ?? sub.currentPeriodEnd;
   return (
     <section className="rounded-xl border bg-card px-5 py-8">
       <h1 className="font-heading text-2xl font-semibold">Billing</h1>
+      {notice ? (
+        <p role="status" className="mt-2 text-sm">
+          {notice}
+        </p>
+      ) : null}
       <dl className="mt-4 divide-y">
         <Row label="Plan">{PLANS[sub.plan].name}</Row>
         <Row label="Billed">{sub.interval === "year" ? "Annual" : "Monthly"}</Row>
         <Row label="Status">
           <span className={sub.status === "past_due" ? "text-destructive" : undefined}>{STATUS_LABEL[sub.status] ?? sub.status}</span>
         </Row>
-        {sub.currentPeriodEnd ? (
-          <Row label={sub.cancelAtPeriodEnd ? "Ends" : "Renews"}>
-            {sub.cancelAtPeriodEnd ? "Ends on " : "Renews on "}
-            {formatDate(sub.currentPeriodEnd)}
-          </Row>
+        {sub.cancelAtPeriodEnd && endsOn ? (
+          <Row label="Ends">Ends on {formatDate(endsOn)}</Row>
+        ) : !sub.cancelAtPeriodEnd && sub.currentPeriodEnd ? (
+          <Row label="Renews">Renews on {formatDate(sub.currentPeriodEnd)}</Row>
         ) : null}
         <Row label="Sites">{siteUsage(sub.plan, activeSites)}</Row>
       </dl>
-      {sub.plan === "agency" && sub.extraSites > 0 ? (
-        // Stripe's Portal can't switch plans on a multi-product subscription (base + extra-site item).
-        <p className="mt-6 text-sm text-muted-foreground">
-          To change your plan or billing period, email hello@huiformula.com. You can still cancel or update your card in Manage billing.
-        </p>
-      ) : null}
       <form action={openBillingPortal} className="mt-6">
         <button type="submit" className={CTA}>
           Manage billing
         </button>
       </form>
+      {sub.status === "active" || sub.status === "trialing" ? <ChangePlanForm plan={sub.plan} interval={sub.interval} /> : null}
     </section>
   );
 }

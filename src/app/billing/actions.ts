@@ -15,12 +15,22 @@ import {
   hasAccessSubscription,
   isCouponRejected,
 } from "@/lib/billing/checkout";
+import { currentAccessSubscription } from "@/lib/billing/entitlement";
+import { changeSubscriptionPlan, planChangeLookupKeys } from "@/lib/billing/plan-change";
 import { lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
 import { getPriceIdsByLookupKey, getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { db } from "@/lib/db/client";
 
 const PLAN_IDS: readonly string[] = ["starter", "pro", "agency"] satisfies PlanId[];
 const INTERVALS: readonly string[] = ["month", "year"] satisfies Interval[];
+
+/** The form's plan and interval, or null for anything else. */
+function parsePlanForm(formData: FormData): { plan: PlanId; interval: Interval } | null {
+  const plan = formData.get("plan");
+  const interval = formData.get("interval");
+  if (typeof plan !== "string" || !PLAN_IDS.includes(plan) || typeof interval !== "string" || !INTERVALS.includes(interval)) return null;
+  return { plan: plan as PlanId, interval: interval as Interval };
+}
 
 async function portalUrl(customer: string): Promise<string> {
   const session = await getStripe().billingPortal.sessions.create({ customer, return_url: `${billingBaseUrl()}/dashboard/billing` });
@@ -39,21 +49,14 @@ export async function startCheckout(formData: FormData): Promise<void> {
   if (!user) redirect("/sign-in?next=/pricing");
   if (!user.emailVerified) redirect("/pricing?billing=verify");
 
-  const plan = formData.get("plan");
-  const interval = formData.get("interval");
-  if (typeof plan !== "string" || !PLAN_IDS.includes(plan) || typeof interval !== "string" || !INTERVALS.includes(interval)) {
-    redirect("/pricing");
-  }
-  const planId = plan as PlanId;
-  const intervalId = interval as Interval;
+  const choice = parsePlanForm(formData);
+  if (!choice) redirect("/pricing");
+  const { plan: planId, interval: intervalId } = choice;
 
   const stripe = getStripe();
-  if (await hasAccessSubscription(db, user.id)) {
-    const customer = await getOrCreateCustomer(db, stripe, user);
-    redirect(await portalUrl(customer));
-  }
-
   const customerId = await getOrCreateCustomer(db, stripe, user);
+  if (await hasAccessSubscription(db, user.id)) redirect(await portalUrl(customerId));
+
   const keys = [lookupKey(planId, intervalId), ...(planId === "agency" ? [lookupKey("agency_extra_site", intervalId)] : [])];
   const [activeSites, priceIds, foundingValid] = await Promise.all([
     activeSiteCount(db, user.id),
@@ -61,8 +64,11 @@ export async function startCheckout(formData: FormData): Promise<void> {
     planId === "agency" && intervalId === "year" ? foundingCouponValid(stripe) : Promise.resolve(false),
   ]);
   const create = (withFounding: boolean) =>
-    createExclusiveCheckoutSession(db, stripe, user.id, {
-      ...buildCheckoutParams({
+    createExclusiveCheckoutSession(
+      db,
+      stripe,
+      user.id,
+      buildCheckoutParams({
         customerId,
         accountId: user.id,
         plan: planId,
@@ -73,8 +79,7 @@ export async function startCheckout(formData: FormData): Promise<void> {
         baseUrl: billingBaseUrl(),
         identifier: checkoutIdentifier(),
       }),
-      customer: customerId,
-    });
+    );
   let result;
   try {
     result = await create(foundingValid);
@@ -98,4 +103,28 @@ export async function openBillingPortal(): Promise<void> {
   const customer = await findCustomerId(db, user.id);
   if (!customer) redirect("/pricing");
   redirect(await portalUrl(customer));
+}
+
+/**
+ * "Change plan" on /dashboard/billing: moves the signed-in owner's own subscription (found from the
+ * session, never from the form) to the chosen plan and interval in place, with one Stripe update.
+ * Replaces the Portal's plan switch, which can't handle Agency's extra-site item. Only for an
+ * active or trialing subscription: past_due goes to the Portal to fix the card first. Unknown
+ * values change nothing. The webhook mirrors the result and applies the new site limit.
+ */
+export async function changePlan(formData: FormData): Promise<void> {
+  if (!isBillingConfigured()) redirect("/dashboard/billing");
+  const user = await getSessionUser(await headers());
+  if (!user) redirect("/sign-in?next=/dashboard/billing");
+  const target = parsePlanForm(formData);
+  if (!target) redirect("/dashboard/billing");
+
+  const [sub, customerId] = await Promise.all([currentAccessSubscription(db, user.id), findCustomerId(db, user.id)]);
+  if (!sub || !customerId) redirect("/pricing");
+  if (sub.status === "past_due") redirect(await portalUrl(customerId));
+
+  const priceIds = await getPriceIdsByLookupKey(planChangeLookupKeys(target));
+  const result = await changeSubscriptionPlan(db, getStripe(), { accountId: user.id, customerId, subscriptionId: sub.id, target, priceIds });
+  if (result === "fix_payment") redirect(await portalUrl(customerId));
+  redirect(`/dashboard/billing?plan=${result}`);
 }

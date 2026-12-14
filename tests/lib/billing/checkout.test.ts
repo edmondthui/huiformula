@@ -133,16 +133,41 @@ describe("db helpers", () => {
 
   it("getOrCreateCustomer creates one Stripe customer with metadata.accountId and reuses it", async () => {
     const create = vi.fn(async () => ({ id: "cus_new" }));
-    const stripe = { customers: { create } } as unknown as Stripe;
+    const list = vi.fn(async () => ({ data: [] }));
+    const stripe = { customers: { create, list } } as unknown as Stripe;
     const user = { id: "acct_1", email: "me@example.com", emailVerified: true };
     expect(await getOrCreateCustomer(db, stripe, user)).toBe("cus_new");
     expect(await getOrCreateCustomer(db, stripe, user)).toBe("cus_new");
     expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ email: "me@example.com", metadata: { accountId: "acct_1" } }),
-      { idempotencyKey: "billing-customer:acct_1" },
+      { idempotencyKey: expect.stringMatching(/^billing-customer:acct_1:[0-9a-f-]{36}$/) },
     );
     expect(await db.select().from(billingCustomers)).toEqual([expect.objectContaining({ accountId: "acct_1", stripeCustomerId: "cus_new" })]);
+  });
+
+  it("getOrCreateCustomer: each creation uses a fresh idempotency key (a deleted customer is never replayed)", async () => {
+    let n = 0;
+    const create = vi.fn(async () => ({ id: `cus_${++n}` }));
+    const list = vi.fn(async () => ({ data: [] }));
+    const stripe = { customers: { create, list } } as unknown as Stripe;
+    const user = { id: "acct_1", email: "me@example.com" };
+    expect(await getOrCreateCustomer(db, stripe, user)).toBe("cus_1");
+    // The customer was deleted in Stripe and the link removed: the next attempt creates a new one.
+    await db.delete(billingCustomers);
+    expect(await getOrCreateCustomer(db, stripe, user)).toBe("cus_2");
+    const keys = create.mock.calls.map((c) => (c as unknown[])[1] as { idempotencyKey: string }).map((o) => o.idempotencyKey);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it("getOrCreateCustomer reuses a live customer already tagged with the account (crash between create and insert)", async () => {
+    const create = vi.fn();
+    const list = vi.fn(async () => ({ data: [{ id: "cus_someone", metadata: {} }, { id: "cus_orphan", metadata: { accountId: "acct_1" } }] }));
+    const stripe = { customers: { create, list } } as unknown as Stripe;
+    expect(await getOrCreateCustomer(db, stripe, { id: "acct_1", email: "me@example.com" })).toBe("cus_orphan");
+    expect(list).toHaveBeenCalledWith({ email: "me@example.com", limit: 100 });
+    expect(create).not.toHaveBeenCalled();
+    expect(await db.select().from(billingCustomers)).toEqual([expect.objectContaining({ accountId: "acct_1", stripeCustomerId: "cus_orphan" })]);
   });
 
   it("getOrCreateCustomer reuses an existing billing_customers row without calling Stripe", async () => {
@@ -156,7 +181,7 @@ describe("db helpers", () => {
   it("concurrent getOrCreateCustomer calls create exactly one customer", async () => {
     let n = 0;
     const create = vi.fn(async () => ({ id: `cus_${++n}` }));
-    const stripe = { customers: { create } } as unknown as Stripe;
+    const stripe = { customers: { create, list: vi.fn(async () => ({ data: [] })) } } as unknown as Stripe;
     const user = { id: "acct_1", email: "me@example.com", emailVerified: true };
     const ids = await Promise.all([getOrCreateCustomer(db, stripe, user), getOrCreateCustomer(db, stripe, user)]);
     expect(new Set(ids).size).toBe(1);

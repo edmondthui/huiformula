@@ -5,8 +5,8 @@ import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null, configured: true }));
 const stripe = vi.hoisted(() => ({
-  customers: { create: vi.fn() },
-  subscriptions: { list: vi.fn() },
+  customers: { create: vi.fn(), list: vi.fn() },
+  subscriptions: { list: vi.fn(), retrieve: vi.fn(), update: vi.fn() },
   coupons: { retrieve: vi.fn() },
   checkout: { sessions: { create: vi.fn(), list: vi.fn(), expire: vi.fn(), retrieve: vi.fn() } },
   billingPortal: { sessions: { create: vi.fn() } },
@@ -22,7 +22,7 @@ vi.mock("@/lib/billing/stripe", () => ({
   isBillingConfigured: () => state.configured,
 }));
 
-import { openBillingPortal, startCheckout } from "@/app/billing/actions";
+import { changePlan, openBillingPortal, startCheckout } from "@/app/billing/actions";
 
 let db: Db;
 const form = (plan: string, interval: string) => { const f = new FormData(); f.set("plan", plan); f.set("interval", interval); return f; };
@@ -34,6 +34,9 @@ beforeEach(async () => {
   state.configured = true;
   vi.stubEnv("BETTER_AUTH_URL", "https://huiformula.com/");
   stripe.customers.create.mockReset().mockResolvedValue({ id: "cus_new" });
+  stripe.customers.list.mockReset().mockResolvedValue({ data: [] });
+  stripe.subscriptions.retrieve.mockReset();
+  stripe.subscriptions.update.mockReset().mockResolvedValue({});
   stripe.coupons.retrieve.mockReset().mockResolvedValue({ id: "founding-agency", valid: true });
   stripe.checkout.sessions.create.mockReset().mockResolvedValue({ url: "https://checkout.stripe.com/c/pay/cs_1" });
   stripe.subscriptions.list.mockReset().mockResolvedValue({ data: [] });
@@ -187,5 +190,120 @@ describe("openBillingPortal", () => {
     await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_old" });
     await expect(openBillingPortal()).rejects.toThrow("REDIRECT:https://billing.stripe.com/p/session/1");
     expect(stripe.billingPortal.sessions.create).toHaveBeenCalledWith({ customer: "cus_old", return_url: "https://huiformula.com/dashboard/billing" });
+  });
+});
+
+describe("changePlan", () => {
+  type LiveItem = { id: string; key: string; quantity?: number };
+  const live = (status: string, items: LiveItem[], customer = "cus_old") => ({
+    id: "sub_1",
+    customer,
+    status,
+    items: { data: items.map((i) => ({ id: i.id, quantity: i.quantity ?? 1, price: { id: `price_${i.key}`, lookup_key: i.key } })) },
+  });
+  const subscribe = async (plan: "starter" | "pro" | "agency", interval: "month" | "year", status = "active", extraSites = 0) => {
+    await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_old" });
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status, plan, interval, extraSites });
+  };
+  const updateCall = () => {
+    expect(stripe.subscriptions.update).toHaveBeenCalledTimes(1);
+    const [id, params] = stripe.subscriptions.update.mock.calls[0]!;
+    expect(id).toBe("sub_1");
+    expect(params.proration_behavior).toBe("always_invoice");
+    expect(params).not.toHaveProperty("discounts");
+    return params.items;
+  };
+
+  it("starter -> pro monthly: one update swapping the plan item's price, invoiced now", async () => {
+    await subscribe("starter", "month");
+    stripe.subscriptions.retrieve.mockResolvedValue(live("active", [{ id: "si_base", key: "hui_starter_monthly" }]));
+    await expect(changePlan(form("pro", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+    expect(stripe.subscriptions.retrieve).toHaveBeenCalledWith("sub_1");
+    expect(updateCall()).toEqual([{ id: "si_base", price: "price_hui_pro_monthly" }]);
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("pro -> agency annual: swaps the plan item; the extra-site quantity is left to the webhook's sync", async () => {
+    await subscribe("pro", "month");
+    stripe.subscriptions.retrieve.mockResolvedValue(live("active", [{ id: "si_base", key: "hui_pro_monthly" }]));
+    await expect(changePlan(form("agency", "year"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+    expect(updateCall()).toEqual([{ id: "si_base", price: "price_hui_agency_annual" }]);
+  });
+
+  it("agency -> pro: deletes every extra-site item", async () => {
+    await subscribe("agency", "month", "active", 5);
+    stripe.subscriptions.retrieve.mockResolvedValue(
+      live("active", [
+        { id: "si_base", key: "hui_agency_monthly" },
+        { id: "si_extra", key: "hui_agency_extra_site_monthly", quantity: 3 },
+        { id: "si_extra2", key: "hui_agency_extra_site_monthly", quantity: 2 },
+      ]),
+    );
+    await expect(changePlan(form("pro", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+    expect(updateCall()).toEqual([
+      { id: "si_base", price: "price_hui_pro_monthly" },
+      { id: "si_extra", deleted: true },
+      { id: "si_extra2", deleted: true },
+    ]);
+  });
+
+  it("agency monthly -> annual: swaps both items to annual prices", async () => {
+    await subscribe("agency", "month", "active", 3);
+    stripe.subscriptions.retrieve.mockResolvedValue(
+      live("active", [
+        { id: "si_base", key: "hui_agency_monthly" },
+        { id: "si_extra", key: "hui_agency_extra_site_monthly", quantity: 3 },
+      ]),
+    );
+    await expect(changePlan(form("agency", "year"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+    expect(updateCall()).toEqual([
+      { id: "si_base", price: "price_hui_agency_annual" },
+      { id: "si_extra", price: "price_hui_agency_extra_site_annual" },
+    ]);
+  });
+
+  it("past_due is sent to the Portal to fix the card; nothing changes", async () => {
+    await subscribe("pro", "month", "past_due");
+    await expect(changePlan(form("agency", "month"))).rejects.toThrow("REDIRECT:https://billing.stripe.com/p/session/1");
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
+  it("past_due in Stripe (mirror not caught up yet) is sent to the Portal too", async () => {
+    await subscribe("pro", "month");
+    stripe.subscriptions.retrieve.mockResolvedValue(live("past_due", [{ id: "si_base", key: "hui_pro_monthly" }]));
+    await expect(changePlan(form("agency", "month"))).rejects.toThrow("REDIRECT:https://billing.stripe.com/p/session/1");
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
+  it("unchanged plan and interval: no update, a notice", async () => {
+    await subscribe("pro", "year");
+    stripe.subscriptions.retrieve.mockResolvedValue(live("active", [{ id: "si_base", key: "hui_pro_annual" }]));
+    await expect(changePlan(form("pro", "year"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=unchanged");
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
+  it("an account without a subscription (not the owner of any) can't change one", async () => {
+    await db.insert(billingCustomers).values({ accountId: "other", stripeCustomerId: "cus_other" });
+    await db.insert(subscriptions).values({ id: "sub_other", accountId: "other", status: "active", plan: "pro", interval: "month" });
+    await expect(changePlan(form("agency", "year"))).rejects.toThrow("REDIRECT:/pricing");
+    expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
+  it("a subscription whose Stripe customer isn't the account's is refused", async () => {
+    await subscribe("pro", "month");
+    stripe.subscriptions.retrieve.mockResolvedValue(live("active", [{ id: "si_base", key: "hui_pro_monthly" }], "cus_someone_else"));
+    await expect(changePlan(form("agency", "year"))).rejects.toThrow("does not belong");
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
+  it("signed out goes to sign-in; unknown values change nothing", async () => {
+    await subscribe("pro", "month");
+    await expect(changePlan(form("enterprise", "month"))).rejects.toThrow(/^REDIRECT:\/dashboard\/billing$/);
+    await expect(changePlan(form("pro", "weekly"))).rejects.toThrow(/^REDIRECT:\/dashboard\/billing$/);
+    state.user = null;
+    await expect(changePlan(form("agency", "year"))).rejects.toThrow("REDIRECT:/sign-in?next=/dashboard/billing");
+    expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled();
   });
 });
