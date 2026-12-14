@@ -107,7 +107,7 @@ describe("/dashboard/billing", () => {
     const annual = screen.getByRole("radio", { name: /Annual/ }) as HTMLInputElement;
     expect([monthly.value, annual.value]).toEqual(["month", "year"]);
     expect(monthly.checked).toBe(true);
-    expect(screen.getByText("Upgrades are charged now, prorated. Downgrades become credit on your next invoice. Sites over the new plan's limit are paused, not deleted.")).toBeTruthy();
+    expect(screen.getByText("Upgrades are charged now, prorated. Downgrades become credit on your next invoice. Sites over the new plan's limit are paused, not deleted. Moving to Agency resumes paused sites, and each site past 10 is charged now, prorated.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Change plan" })).toBeTruthy();
   });
 
@@ -120,17 +120,18 @@ describe("/dashboard/billing", () => {
   it.each([
     ["changed", "Your plan is changing. It can take a few seconds to show here."],
     ["unchanged", "You're already on that plan."],
+    ["confirming", "We're confirming your plan change. Refresh in a minute."],
   ])("?plan=%s shows a notice", async (plan, text) => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     render(await BillingOverview({ searchParams: Promise.resolve({ plan }) }));
     expect(screen.getByText(text)).toBeTruthy();
   });
 
-  it("?plan=payment_failed says the card was declined and offers the Portal", async () => {
+  it("?plan=payment_failed says the payment didn't go through and offers the Portal", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     render(await BillingOverview({ searchParams: Promise.resolve({ plan: "payment_failed" }) }));
     const notice = screen.getByRole("alert");
-    expect(notice.textContent).toContain("Your card was declined, so your plan didn't change. Update your payment method and try again.");
+    expect(notice.textContent).toContain("Your payment didn't go through, so your plan didn't change. Update your payment method and try again.");
     expect(within(notice).getByRole("button", { name: "Update payment method" })).toBeTruthy();
   });
 

@@ -44,7 +44,7 @@ export function ChangePlanForm({ plan, interval }: { plan: PlanId; interval: Int
         ))}
       </fieldset>
       <p className="mt-4 text-sm text-muted-foreground">
-        Upgrades are charged now, prorated. Downgrades become credit on your next invoice. Sites over the new plan&apos;s limit are paused, not deleted.
+        Upgrades are charged now, prorated. Downgrades become credit on your next invoice. Sites over the new plan&apos;s limit are paused, not deleted. Moving to Agency resumes paused sites, and each site past {PLANS.agency.includedSites} is charged now, prorated.
       </p>
       <button type="submit" className="mt-4 inline-flex h-10 items-center rounded-full border px-5 text-sm font-semibold hover:bg-muted">
         Change plan

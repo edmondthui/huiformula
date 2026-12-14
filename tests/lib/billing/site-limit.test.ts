@@ -133,26 +133,62 @@ describe("enforceSiteLimit", () => {
 });
 
 describe("syncAgencyExtraSites", () => {
-  it("adds the extra-site item (prorated, matching interval) when an agency account goes over 10", async () => {
+  it("adds the extra-site item (charged now, prorated, matching interval) when an agency account goes over 10", async () => {
     await setSub("agency", "active", "year");
     await addSites(11);
     const f = fakeStripeSubscription("sub_1", "hui_agency_annual");
     await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
     expect(f.api.subscriptionItems.create).toHaveBeenCalledWith(
-      { subscription: "sub_1", price: "price_hui_agency_extra_site_annual", quantity: 1, proration_behavior: "create_prorations" },
+      { subscription: "sub_1", price: "price_hui_agency_extra_site_annual", quantity: 1, proration_behavior: "always_invoice", payment_behavior: "allow_incomplete" },
       IN_LOCK_STRIPE_OPTIONS,
     );
     expect(f.extraSites()).toBe(1);
   });
 
-  it("updates an existing item's quantity, counting only unpaused sites", async () => {
+  it("updates an existing item's quantity, counting only unpaused sites (an increase is charged now)", async () => {
     await setSub("agency");
     await addSites(13);
     await addSites(2, "acct", { domain: "paused.com", pausedAt: new Date() });
     const f = fakeStripeSubscription("sub_1", "hui_agency_monthly", 1);
     await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(f.api.subscriptionItems.update).toHaveBeenCalledWith("si_extra0", { quantity: 3, proration_behavior: "always_invoice", payment_behavior: "allow_incomplete" }, IN_LOCK_STRIPE_OPTIONS);
+    expect(f.extraSites()).toBe(3);
+  });
+
+  it("a decrease is a credit on the next invoice (create_prorations), not an invoice now", async () => {
+    await setSub("agency", "active", "year");
+    await addSites(13);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_annual", 5);
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
     expect(f.api.subscriptionItems.update).toHaveBeenCalledWith("si_extra0", { quantity: 3, proration_behavior: "create_prorations" }, IN_LOCK_STRIPE_OPTIONS);
     expect(f.extraSites()).toBe(3);
+  });
+
+  it("an extra-site item on an old price without the lookup key still counts (mapped through its product)", async () => {
+    await setSub("agency");
+    await addSites(12);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly");
+    f.items.push({
+      id: "si_legacy",
+      price: { id: "price_old_extra", lookup_key: null, recurring: { interval: "month" }, product: { id: "prod_extra", metadata: { hui_product: "agency_extra_site" } } },
+      quantity: 2,
+    } as never);
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(f.api.subscriptions.retrieve).toHaveBeenCalledWith("sub_1", { expand: ["items.data.price.product"] }, IN_LOCK_STRIPE_OPTIONS);
+    expect(f.api.subscriptionItems.create).not.toHaveBeenCalled();
+    expect(f.api.subscriptionItems.update).not.toHaveBeenCalled();
+    expect(f.api.subscriptionItems.del).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing while a paid plan change is pending (a write would discard it)", async () => {
+    await setSub("agency");
+    await addSites(13);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly", 1);
+    const plain = f.api.subscriptions.retrieve.getMockImplementation()!;
+    f.api.subscriptions.retrieve.mockImplementation(async (id: string) => ({ ...(await plain(id)), pending_update: { expires_at: 1 } }) as never);
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(f.api.subscriptionItems.update).not.toHaveBeenCalled();
+    expect(f.extraSites()).toBe(1);
   });
 
   it("deletes the item when the quantity becomes 0", async () => {

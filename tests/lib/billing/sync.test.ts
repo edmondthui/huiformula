@@ -90,6 +90,23 @@ describe("mirrorFromSubscription", () => {
     expect(mirrorFromSubscription(sub(proMonthly, { cancel_at: null })).cancelAt).toBeNull();
   });
 
+  it("a subscription on an old price whose lookup key moved to a new price maps through its product and interval", () => {
+    const s = sub(agencyAnnual);
+    for (const item of s.items.data) {
+      const key = item.price.lookup_key!;
+      (item.price as unknown as Record<string, unknown>).lookup_key = null;
+      (item.price as unknown as Record<string, unknown>).recurring = { interval: "year" };
+      (item.price as unknown as Record<string, unknown>).product = { id: "prod_x", object: "product", metadata: { hui_product: key.startsWith("hui_agency_extra_site") ? "agency_extra_site" : "agency" } };
+    }
+    expect(mirrorFromSubscription(s)).toMatchObject({ plan: "agency", interval: "year", extraSites: 3 });
+  });
+
+  it("an old price with neither a HUI product nor a lookup key is still unknown", () => {
+    const s = sub(proMonthly);
+    Object.assign(s.items.data[0].price, { lookup_key: null, recurring: { interval: "month" }, product: { id: "prod_other", metadata: {} } });
+    expect(() => mirrorFromSubscription(s)).toThrow(UnknownPriceError);
+  });
+
   it("throws UnknownPriceError when no item maps to a plan", () => {
     const s = sub(proMonthly);
     s.items.data[0].price.lookup_key = "something_else";
@@ -235,6 +252,40 @@ describe("handleStripeEvent", () => {
     remote.set("sub_pro", sub(proMonthly, { status: "past_due" }));
     await handleStripeEvent(db, ev("evt_f3", "invoice.payment_failed", invoice("in_2")), deps());
     expect(sendEmail).toHaveBeenCalledTimes(2);
+  });
+
+  const updateInvoice = (id: string, patch: Record<string, unknown> = {}) => ({ ...invoice(id), billing_reason: "subscription_update", ...patch });
+
+  it("a declined plan change (subscription_update invoice) sends no payment-failed email and sets no claim; a later renewal failure still emails", async () => {
+    // The pending update leaves the subscription active on its old plan.
+    remote.set("sub_pro", sub(proMonthly, { status: "active", pending_update: { expires_at: 1 }, latest_invoice: "in_up" }));
+    await handleStripeEvent(db, ev("evt_u1", "invoice.payment_failed", updateInvoice("in_up")), deps());
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect((await mirror("sub_pro")).paymentFailedNotifiedAt).toBeNull();
+
+    // The pending update expires (its invoice is voided; no invoice.paid ever comes).
+    remote.set("sub_pro", sub(proMonthly, { status: "active", pending_update: null }));
+    await handleStripeEvent(db, ev("evt_exp", "customer.subscription.pending_update_expired", sub(proMonthly)), deps());
+
+    // The renewal fails later in the same period.
+    remote.set("sub_pro", sub(proMonthly, { status: "past_due" }));
+    await handleStripeEvent(db, ev("evt_r1", "invoice.payment_failed", { ...invoice("in_renew"), billing_reason: "subscription_cycle" }), deps());
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail.mock.calls[0][0].subject).toBe("Your HUI payment didn't go through");
+    expect((await mirror("sub_pro")).paymentFailedNotifiedAt).toEqual(now);
+  });
+
+  it("the pending update's invoice counts as a plan change even without its billing reason", async () => {
+    remote.set("sub_pro", sub(proMonthly, { status: "active", pending_update: { expires_at: 1 }, latest_invoice: { id: "in_up" } }));
+    await handleStripeEvent(db, ev("evt_u1", "invoice.payment_failed", invoice("in_up")), deps());
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect((await mirror("sub_pro")).paymentFailedNotifiedAt).toBeNull();
+  });
+
+  it("a mid-period charge that left the subscription past_due (extra sites charged now) still emails", async () => {
+    remote.set("sub_pro", sub(proMonthly, { status: "past_due" }));
+    await handleStripeEvent(db, ev("evt_u1", "invoice.payment_failed", updateInvoice("in_up")), deps());
+    expect(sendEmail).toHaveBeenCalledTimes(1);
   });
 
   it("a failed send releases the claim so the next failure emails again", async () => {
@@ -393,7 +444,7 @@ describe("stripeEventDeps: Stripe reads inside the webhook transaction are bound
     const d = stripeEventDeps(client as unknown as Stripe);
     await d.retrieveSubscription("sub_1");
     await d.retrieveCharge!("ch_1");
-    expect(client.subscriptions.retrieve).toHaveBeenCalledWith("sub_1", {}, IN_LOCK_STRIPE_OPTIONS);
+    expect(client.subscriptions.retrieve).toHaveBeenCalledWith("sub_1", { expand: ["items.data.price.product"] }, IN_LOCK_STRIPE_OPTIONS);
     expect(client.charges.retrieve).toHaveBeenCalledWith("ch_1", {}, IN_LOCK_STRIPE_OPTIONS);
     expect(IN_LOCK_STRIPE_OPTIONS).toEqual({ timeout: 5_000, maxNetworkRetries: 0 });
   });
@@ -458,6 +509,8 @@ describe("handleStripeEvent: customer link conflicts alert the operator", () => 
     await handleStripeEvent(db, ev("evt_3", "checkout.session.completed", session()), deps());
     expect(alerts()).toHaveLength(1);
     expect(alerts()[0].html).toContain("evt_1");
+    // The marker is per conflict kind, so a different conflict on this subscription would still alert.
+    expect((await db.select().from(stripeEvents)).map((r) => r.id)).toContain("hui_alert:customer_link:account_has_other_customer:sub_pro");
   });
 
   it("no alert for a normal checkout", async () => {

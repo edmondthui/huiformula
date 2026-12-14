@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { runs, sites } from "@/lib/db/schema";
+import { DAILY_RUN_PAUSED_MESSAGE } from "@/lib/daily/run-display";
 import { buildLoopView, createRunNow, nextDailyRunAt } from "@/lib/dashboard/loop";
 import { createTestDb } from "../../helpers/db";
 
@@ -89,6 +90,21 @@ describe("createRunNow", () => {
     await db.update(sites).set({ pausedAt: new Date() });
     expect(await createRunNow(db, siteId, new Date("2027-01-10T08:00:00Z"))).toEqual({ kind: "paused" });
     expect(await db.select().from(runs)).toHaveLength(0);
+  });
+  it("a run skipped while the site was paused is shown as skipped, and Run now after unpausing reuses it", async () => {
+    const [skipped] = await db
+      .insert(runs)
+      .values({ siteId, type: "daily", mode: "paid", tokenBudget: 0, localDate: "2027-01-10", status: "succeeded", error: DAILY_RUN_PAUSED_MESSAGE, finishedAt: new Date("2027-01-10T07:00:00Z"), full: true })
+      .returning();
+    const view = await buildLoopView(db, siteId, new Date("2027-01-10T08:00:00Z"));
+    expect(view.todayRun).toEqual({ status: "skipped", runId: skipped.id });
+    expect(view.history[0]).toMatchObject({ status: "skipped", full: null });
+
+    expect(await createRunNow(db, siteId, new Date("2027-01-10T08:00:00Z"))).toEqual({ kind: "created", runId: skipped.id, localDate: "2027-01-10" });
+    const [row] = await db.select().from(runs);
+    expect(row).toMatchObject({ status: "queued", error: null, finishedAt: null, enqueuedAt: null });
+    // A second press sees the queued run.
+    expect(await createRunNow(db, siteId, new Date("2027-01-10T08:00:00Z"))).toEqual({ kind: "exists", status: "queued" });
   });
   it("uses the site's local date", async () => {
     await db.update(sites).set({ timezone: "Asia/Hong_Kong" });

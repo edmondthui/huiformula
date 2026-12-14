@@ -42,6 +42,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 const PLAN_NOTICE: Record<string, string> = {
   changed: "Your plan is changing. It can take a few seconds to show here.",
   unchanged: "You're already on that plan.",
+  confirming: "We're confirming your plan change. Refresh in a minute.",
 };
 
 /**
@@ -91,7 +92,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
       ) : null}
       {paymentFailed ? (
         <div role="alert" className="mt-2 text-sm text-destructive">
-          <p>Your card was declined, so your plan didn&apos;t change. Update your payment method and try again.</p>
+          <p>Your payment didn&apos;t go through, so your plan didn&apos;t change. Update your payment method and try again.</p>
           <form action={openBillingPortal} className="mt-2">
             <button type="submit" className="underline underline-offset-4">
               Update payment method

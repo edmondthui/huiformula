@@ -39,6 +39,33 @@ export function planFromLookupKey(key: string): { plan: KeyedPlan; interval: Int
   return null;
 }
 
+/** The parts of a Stripe Price that `planFromPrice` reads (the product only when expanded). */
+export type PriceLike = {
+  lookup_key?: string | null;
+  product?: string | { deleted?: unknown; metadata?: Record<string, string> | null } | null;
+  recurring?: { interval?: string } | null;
+};
+
+/**
+ * Params for every `subscriptions.retrieve` whose items are mapped with `planFromPrice`: expands
+ * each item's product so its `hui_product` metadata is readable.
+ */
+export const SUBSCRIPTION_RETRIEVE_PARAMS = { expand: ["items.data.price.product"] };
+
+/**
+ * Plan and interval of a subscription item's price. First from the price's product (metadata
+ * `hui_product`, as catalog setup sets it) and the price's recurring interval, so a price that lost
+ * its lookup key (setup moved the key to a new price) still maps for the subscribers left on it;
+ * then from the lookup key. Null when neither is a HUI plan.
+ */
+export function planFromPrice(price: PriceLike): { plan: KeyedPlan; interval: Interval } | null {
+  const product = price.product;
+  const key = product && typeof product === "object" && product.deleted !== true ? product.metadata?.hui_product : undefined;
+  const interval = price.recurring?.interval;
+  if (key && (KEYED as string[]).includes(key) && (interval === "month" || interval === "year")) return { plan: key as KeyedPlan, interval };
+  return price.lookup_key ? planFromLookupKey(price.lookup_key) : null;
+}
+
 /** Max sites included in the plan; null = unlimited (Agency pays per extra site). */
 export function siteLimit(plan: PlanId): number | null {
   return PLANS[plan].unlimitedSites ? null : PLANS[plan].includedSites;

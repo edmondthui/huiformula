@@ -4,7 +4,7 @@ import type { Db } from "@/lib/db/client";
 import { sites, subscriptions } from "@/lib/db/schema";
 import { IN_LOCK_STRIPE_OPTIONS } from "@/lib/billing/checkout";
 import { ACCESS_STATUSES, currentAccessSubscription, getAccountEntitlementById } from "@/lib/billing/entitlement";
-import { extraSitesFor, lookupKey, planFromLookupKey, type Interval } from "@/lib/billing/plans";
+import { extraSitesFor, lookupKey, planFromPrice, SUBSCRIPTION_RETRIEVE_PARAMS, type Interval } from "@/lib/billing/plans";
 
 /**
  * Advisory-lock key shared by "Add a site" and enforceSiteLimit: one account's adds and pauses
@@ -50,15 +50,26 @@ export async function enforceSiteLimit(db: Db, accountId: string): Promise<{ pau
 
 export type ExtraSiteDeps = { stripe: Stripe };
 
-const isExtraSiteItem = (item: Stripe.SubscriptionItem) => item.price.lookup_key != null && planFromLookupKey(item.price.lookup_key)?.plan === "agency_extra_site";
+const isExtraSiteItem = (item: Stripe.SubscriptionItem) => planFromPrice(item.price)?.plan === "agency_extra_site";
 
 /**
- * Sets the Agency extra-site quantity to `active sites - 10` (prorated). Converges on exactly one
+ * More extra sites are charged now, prorated (`always_invoice`): on an annual subscription a
+ * `create_prorations` charge would wait for the yearly renewal, or never come if the subscription
+ * ends first. A declined card still applies the quantity and moves the subscription to past_due
+ * (`allow_incomplete`), so Stripe's retries and the owner's payment-failed email follow as usual.
+ * Fewer extra sites stay `create_prorations`: a credit on the next invoice.
+ */
+const CHARGE_NOW = { proration_behavior: "always_invoice", payment_behavior: "allow_incomplete" } as const;
+
+/**
+ * Sets the Agency extra-site quantity to `active sites - 10` (prorated: an increase is charged now,
+ * a decrease is credited on the next invoice; see `CHARGE_NOW`). Converges on exactly one
  * extra-site item on the base item's interval: any other extra-site item (a duplicate, or one on the
  * other interval) is deleted first; the kept one gets the right quantity, or is created when none
  * fits; at 0 every extra-site item is deleted. Writes nothing when Stripe already matches. On any
  * other plan a leftover extra-site item (mirror `extraSites > 0`) is deleted. No-op without an
- * access subscription (beta has no Stripe subscription).
+ * access subscription (beta has no Stripe subscription), and while the subscription has a pending
+ * update (a paid plan change waiting for payment), which any item write would discard.
  *
  * Concurrency: a per-account advisory lock is held (in a transaction) from the site count through
  * the Stripe writes, so two syncs cannot interleave and write a stale quantity; each sync counts
@@ -78,7 +89,8 @@ export async function syncAgencyExtraSites(db: Db, accountId: string, deps: Extr
       // Left Agency with the extra-site item still attached: remove it so it stops billing.
       // The mirror's extraSites says whether Stripe has one, so other plans cost no Stripe call.
       if (sub.extraSites === 0) return;
-      const live = await deps.stripe.subscriptions.retrieve(sub.id, {}, IN_LOCK_STRIPE_OPTIONS);
+      const live = await deps.stripe.subscriptions.retrieve(sub.id, SUBSCRIPTION_RETRIEVE_PARAMS, IN_LOCK_STRIPE_OPTIONS);
+      if (live.pending_update) return;
       for (const item of live.items.data) if (isExtraSiteItem(item)) await del(item.id);
       return;
     }
@@ -89,11 +101,14 @@ export async function syncAgencyExtraSites(db: Db, accountId: string, deps: Extr
       .where(and(eq(sites.accountId, accountId), isNull(sites.pausedAt)));
     const quantity = extraSitesFor("agency", n);
 
-    const live = await deps.stripe.subscriptions.retrieve(sub.id, {}, IN_LOCK_STRIPE_OPTIONS);
+    const live = await deps.stripe.subscriptions.retrieve(sub.id, SUBSCRIPTION_RETRIEVE_PARAMS, IN_LOCK_STRIPE_OPTIONS);
+    // A plan change waiting for payment: writing an item now would discard it. Its applied or
+    // expired webhook syncs again.
+    if (live.pending_update) return;
     let interval: Interval = sub.interval;
     const extras: { item: Stripe.SubscriptionItem; interval: Interval }[] = [];
     for (const item of live.items.data) {
-      const mapped = item.price.lookup_key ? planFromLookupKey(item.price.lookup_key) : null;
+      const mapped = planFromPrice(item.price);
       if (!mapped) continue;
       if (mapped.plan === "agency_extra_site") extras.push({ item, interval: mapped.interval });
       else interval = mapped.interval;
@@ -106,7 +121,8 @@ export async function syncAgencyExtraSites(db: Db, accountId: string, deps: Extr
     for (const e of extras) if (e.item !== keep) await del(e.item.id);
     if (keep) {
       if (keep.quantity !== quantity) {
-        await deps.stripe.subscriptionItems.update(keep.id, { quantity, proration_behavior: "create_prorations" }, IN_LOCK_STRIPE_OPTIONS);
+        const proration = quantity > (keep.quantity ?? 0) ? CHARGE_NOW : ({ proration_behavior: "create_prorations" } as const);
+        await deps.stripe.subscriptionItems.update(keep.id, { quantity, ...proration }, IN_LOCK_STRIPE_OPTIONS);
       }
       return;
     }
@@ -116,7 +132,7 @@ export async function syncAgencyExtraSites(db: Db, accountId: string, deps: Extr
     const price = prices.data.find((p) => p.lookup_key === key);
     if (!price) throw new Error(`No active Stripe price for ${key}`);
     await deps.stripe.subscriptionItems.create(
-      { subscription: sub.id, price: price.id, quantity, proration_behavior: "create_prorations" },
+      { subscription: sub.id, price: price.id, quantity, ...CHARGE_NOW },
       IN_LOCK_STRIPE_OPTIONS,
     );
   });

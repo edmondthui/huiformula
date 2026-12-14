@@ -18,6 +18,7 @@ import { gscClient } from "@/lib/gsc/oauth";
 import { diffCrawl, type PageChange } from "./diff";
 import { loadPageState, savePageState } from "./page-state";
 import type { DailyGsc, DailyReadout, GscHeadline } from "./readout-types";
+import { DAILY_RUN_PAUSED_MESSAGE } from "./run-display";
 import { dailyScore } from "./score";
 
 export interface DailyDeps {
@@ -33,9 +34,8 @@ export interface DailyDeps {
   isFinalAttempt?: boolean;
 }
 
+export { DAILY_RUN_PAUSED_MESSAGE };
 /** The only failure text a user sees for a failed daily run (R21); details stay in runs.internal_error. */
-/** Shown as the run's reason when its site was paused (over the plan's site limit) at the moment it would have started. */
-export const DAILY_RUN_PAUSED_MESSAGE = "Skipped: this site is paused because it is over your plan's site limit.";
 export const DAILY_RUN_FAILED_MESSAGE = "HUI could not complete today's check of this site. Something went wrong on our side.";
 export const CRAWL_BLOCKED_REASON = "Crawl blocked by the site";
 export const SITE_UNREACHABLE_REASON = "Site could not be reached";

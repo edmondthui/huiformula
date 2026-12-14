@@ -1,5 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
+import { displayRunStatus, isSkippedRun, DAILY_RUN_PAUSED_MESSAGE, type DisplayRunStatus } from "@/lib/daily/run-display";
 import { runs, sites, type RunStatus } from "@/lib/db/schema";
 import { insertDailyRun, localDateAndHour } from "@/lib/daily/dispatch";
 
@@ -8,11 +9,11 @@ export interface LoopView {
   timezone: string;
   dailyHour: number;
   nextRunAt: string | null;
-  todayRun: { status: RunStatus; runId: string } | null;
+  todayRun: { status: DisplayRunStatus; runId: string } | null;
   history: {
     runId: string;
     localDate: string;
-    status: RunStatus;
+    status: DisplayRunStatus;
     full: boolean | null;
     durationMs: number | null;
     emails: number | null;
@@ -61,12 +62,12 @@ export async function buildLoopView(db: Db, siteId: string, now: Date): Promise<
     timezone: site.timezone,
     dailyHour: site.dailyHour,
     nextRunAt: site.dailyEnabled ? nextDailyRunAt(site.timezone, site.dailyHour, now, Boolean(todayRow)).toISOString() : null,
-    todayRun: todayRow ? { status: todayRow.status, runId: todayRow.id } : null,
+    todayRun: todayRow ? { status: displayRunStatus(todayRow), runId: todayRow.id } : null,
     history: rows.map((r) => ({
       runId: r.id,
       localDate: r.localDate ?? "",
-      status: r.status,
-      full: r.status === "succeeded" ? r.full : null,
+      status: displayRunStatus(r),
+      full: r.status === "succeeded" && !isSkippedRun(r) ? r.full : null,
       durationMs: r.usage?.durationMs ?? null,
       emails: r.usage?.emails ?? null,
       finishedAt: r.finishedAt ? r.finishedAt.toISOString() : null,
@@ -76,8 +77,9 @@ export async function buildLoopView(db: Db, siteId: string, now: Date): Promise<
 
 /**
  * Creates today's daily run for the site now (same row and unique index as the scheduler), or reports the
- * one that already exists. A paused site (over the plan's site limit) gets no run. The caller hands a
- * created run to Trigger.
+ * one that already exists. A paused site (over the plan's site limit) gets no run. Today's run that
+ * was skipped because the site was paused then (it never ran) is reused: it goes back to queued and
+ * counts as created. The caller hands a created run to Trigger.
  */
 export async function createRunNow(
   db: Db,
@@ -90,9 +92,13 @@ export async function createRunNow(
   const { localDate } = localDateAndHour(site.timezone, now);
   const runId = await insertDailyRun(db, siteId, localDate);
   if (runId) return { kind: "created", runId, localDate };
-  const [existing] = await db
-    .select({ status: runs.status })
-    .from(runs)
-    .where(and(eq(runs.siteId, siteId), eq(runs.type, "daily"), eq(runs.localDate, localDate)));
+  const today = and(eq(runs.siteId, siteId), eq(runs.type, "daily"), eq(runs.localDate, localDate));
+  const [revived] = await db
+    .update(runs)
+    .set({ status: "queued", error: null, internalError: null, claimedBy: null, startedAt: null, finishedAt: null, enqueuedAt: null })
+    .where(and(today, eq(runs.status, "succeeded"), eq(runs.error, DAILY_RUN_PAUSED_MESSAGE)))
+    .returning({ id: runs.id });
+  if (revived) return { kind: "created", runId: revived.id, localDate };
+  const [existing] = await db.select({ status: runs.status }).from(runs).where(today);
   return { kind: "exists", status: existing?.status ?? "queued" };
 }

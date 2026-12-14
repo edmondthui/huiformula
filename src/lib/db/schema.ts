@@ -101,7 +101,7 @@ export const subscriptions = pgTable(
   (table) => [index("subscriptions_account_id_idx").on(table.accountId)],
 );
 
-/** Processed Stripe webhook event ids, for idempotency. */
+/** Processed Stripe webhook event ids, for idempotency. Rows whose id starts with `hui_alert:` are not events: they are once-only operator-alert markers. */
 export const stripeEvents = pgTable("stripe_events", {
   id: text("id").primaryKey(),
   type: text("type").notNull(),

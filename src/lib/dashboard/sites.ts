@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { displayRunStatus, type DisplayRunStatus } from "@/lib/daily/run-display";
 import { isMissedRun } from "@/lib/daily/view";
 import type { DailyReadout } from "@/lib/daily/readout-types";
 import type { Db } from "@/lib/db/client";
@@ -11,7 +12,8 @@ export interface SiteCard {
   scoreReason: string | null;
   daily: {
     enabled: boolean;
-    lastRunStatus: "succeeded" | "failed" | "running" | "queued" | null;
+    /** "skipped": the run was refused because the site was paused. */
+    lastRunStatus: DisplayRunStatus | null;
     lastRunAt: string | null;
     missed: boolean;
   };
@@ -45,7 +47,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, paid: 
 
   const [lastRuns, dailyRows, auditRows, conns] = await Promise.all([
     db
-      .selectDistinctOn([runs.siteId], { siteId: runs.siteId, status: runs.status, localDate: runs.localDate, finishedAt: runs.finishedAt, startedAt: runs.startedAt })
+      .selectDistinctOn([runs.siteId], { siteId: runs.siteId, status: runs.status, error: runs.error, localDate: runs.localDate, finishedAt: runs.finishedAt, startedAt: runs.startedAt })
       .from(runs)
       .where(and(inArray(runs.siteId, ids), eq(runs.type, "daily")))
       .orderBy(runs.siteId, desc(runs.localDate)),
@@ -99,7 +101,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, paid: 
       scoreReason,
       daily: {
         enabled: effectiveEnabled,
-        lastRunStatus: last?.status ?? null,
+        lastRunStatus: last ? displayRunStatus(last) : null,
         lastRunAt: lastAt ? lastAt.toISOString() : (last?.localDate ?? null),
         missed: isMissedRun({ ...site, dailyEnabled: effectiveEnabled }, now),
       },

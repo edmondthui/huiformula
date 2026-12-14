@@ -5,13 +5,13 @@ import { billingCustomers, stripeEvents, subscriptions, user } from "@/lib/db/sc
 import type { sendEmail } from "@/lib/email/send";
 import { IN_LOCK_STRIPE_OPTIONS } from "@/lib/billing/checkout";
 import { chargeAlertEmail, customerLinkAlertEmail, paymentFailedEmail, type CustomerLinkConflictKind, type Email } from "@/lib/billing/notify";
-import { planFromLookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
+import { planFromPrice, SUBSCRIPTION_RETRIEVE_PARAMS, type Interval, type PlanId } from "@/lib/billing/plans";
 import { enforceSiteLimit, syncAgencyExtraSites } from "@/lib/billing/site-limit";
 import { getStripe } from "@/lib/billing/stripe";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** A subscription with no item whose Price lookup key maps to a HUI plan. Thrown so the webhook 500s and Stripe retries. */
+/** A subscription with no item whose Price maps to a HUI plan (by product metadata or lookup key). Thrown so the webhook 500s and Stripe retries. */
 export class UnknownPriceError extends Error {
   override name = "UnknownPriceError";
   constructor(subscriptionId: string) {
@@ -35,8 +35,8 @@ const idOf = (ref: string | { id: string } | null | undefined): string | null =>
 const errName = (err: unknown): string => (err instanceof Error ? err.name : "unknown");
 
 /**
- * The local row for a Stripe subscription. Plan and interval come from the base item's
- * `price.lookup_key`; `extraSites` is the quantity of the `agency_extra_site` item (0 if none).
+ * The local row for a Stripe subscription. Plan and interval come from the base item's price
+ * (`planFromPrice`: product metadata and recurring interval, else the lookup key); `extraSites` is the quantity of the `agency_extra_site` item (0 if none).
  * `current_period_end` lives on subscription items in current API versions; we read it from the
  * base item (all items of one subscription share the billing period).
  */
@@ -44,7 +44,7 @@ export function mirrorFromSubscription(sub: Stripe.Subscription): SubscriptionMi
   let base: { plan: PlanId; interval: Interval; item: Stripe.SubscriptionItem } | null = null;
   let extraSites = 0;
   for (const item of sub.items.data) {
-    const mapped = item.price.lookup_key ? planFromLookupKey(item.price.lookup_key) : null;
+    const mapped = planFromPrice(item.price);
     if (!mapped) continue;
     if (mapped.plan === "agency_extra_site") extraSites += item.quantity ?? 0;
     else base ??= { plan: mapped.plan, interval: mapped.interval, item };
@@ -160,7 +160,7 @@ export type StripeEventDeps = {
  */
 export function stripeEventDeps(stripe: Stripe): Pick<StripeEventDeps, "retrieveSubscription" | "retrieveCharge"> {
   return {
-    retrieveSubscription: (id) => stripe.subscriptions.retrieve(id, {}, IN_LOCK_STRIPE_OPTIONS),
+    retrieveSubscription: (id) => stripe.subscriptions.retrieve(id, SUBSCRIPTION_RETRIEVE_PARAMS, IN_LOCK_STRIPE_OPTIONS),
     retrieveCharge: (id) => stripe.charges.retrieve(id, {}, IN_LOCK_STRIPE_OPTIONS),
   };
 }
@@ -200,7 +200,7 @@ type ExtraSiteQueue = Set<string>;
  * lock for the rest of the transaction. The fetch happens after the lock, so whichever event
  * commits last wrote the newest Stripe state: delivery order and payload contents never matter.
  */
-async function refetchAndApply(ctx: EventCtx, subscriptionId: string): Promise<{ accountId: string } | null> {
+async function refetchAndApply(ctx: EventCtx, subscriptionId: string): Promise<{ accountId: string; sub: Stripe.Subscription } | null> {
   const { tx, deps, extraSites } = ctx;
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`stripe-sub:${subscriptionId}`}))`);
   const [before] = await tx.select({ plan: subscriptions.plan }).from(subscriptions).where(eq(subscriptions.id, subscriptionId));
@@ -212,7 +212,21 @@ async function refetchAndApply(ctx: EventCtx, subscriptionId: string): Promise<{
     const after = mirrorFromSubscription(sub);
     if (after.plan === "agency" || after.extraSites > 0 || before?.plan === "agency") extraSites.add(applied.accountId);
   }
-  return applied;
+  return applied ? { accountId: applied.accountId, sub } : null;
+}
+
+/**
+ * True when a failed invoice is a mid-period change (a plan change, or extra sites charged now)
+ * that left the subscription in good standing: billing reason `subscription_update`, or the
+ * invoice of the subscription's pending update. A declined plan change applies nothing (the owner
+ * already saw "card declined" in the app) and its invoice is voided when the pending update
+ * expires, so no `invoice.paid` would ever clear the dunning email's claim. If the subscription
+ * did go past_due or unpaid, it is a real dunning case and the owner is emailed as usual.
+ */
+function isPlanChangeFailure(invoice: Stripe.Invoice, sub: Stripe.Subscription): boolean {
+  const pendingInvoice = sub.pending_update != null && idOf(sub.latest_invoice) === invoice.id;
+  if (invoice.billing_reason !== "subscription_update" && !pendingInvoice) return false;
+  return sub.status === "active" || sub.status === "trialing";
 }
 
 /** The subscription behind an invoice: `invoice.parent.subscription_details.subscription` (the top-level `invoice.subscription` is gone in current API versions). */
@@ -225,11 +239,12 @@ type EventCtx = { tx: Tx; event: Stripe.Event; deps: StripeEventDeps; outbox: Ou
 
 /**
  * Queues one operator alert per conflict. "Once" holds across events: a marker row
- * `hui_alert:<subscription or session>` in `stripe_events` (in this transaction) is claimed first,
- * so later events about the same subscription only log. Logs carry ids only.
+ * `hui_alert:customer_link:<kind>:<subscription or session>` in `stripe_events` (in this transaction) is claimed first,
+ * so later events with the same conflict on the same subscription only log (a different kind still alerts). Logs carry ids only.
  */
 async function queueConflictAlert(ctx: EventCtx, c: CustomerConflict): Promise<void> {
-  const marker = `hui_alert:customer_link:${c.subscriptionId ?? idOf(ctx.event.data.object as { id: string })}`;
+  const subject = c.subscriptionId ?? idOf(ctx.event.data.object as { id: string });
+  const marker = `hui_alert:customer_link:${c.kind}:${subject}`;
   if (ctx.outbox.some((o) => o.alert?.markers.includes(marker))) return;
   const [claimed] = await ctx.tx
     .insert(stripeEvents)
@@ -237,6 +252,12 @@ async function queueConflictAlert(ctx: EventCtx, c: CustomerConflict): Promise<v
     .onConflictDoNothing()
     .returning({ id: stripeEvents.id });
   if (!claimed) return;
+  // One event can surface two kinds of the same broken link: both are claimed, one alert is sent.
+  const sameEvent = ctx.outbox.find((o) => o.alert?.markers.some((m) => m.startsWith("hui_alert:customer_link:") && m.endsWith(`:${subject}`)));
+  if (sameEvent) {
+    sameEvent.alert!.markers.push(marker);
+    return;
+  }
   console.warn(`stripe: customer link conflict (${c.kind}) in ${ctx.event.id}: accounts ${c.accountIds.join(", ")}; operator alerted`);
   ctx.outbox.push({
     email: customerLinkAlertEmail({ kind: c.kind, eventId: ctx.event.id, eventType: ctx.event.type, accountIds: c.accountIds }),
@@ -319,6 +340,8 @@ async function applyEvent(ctx: EventCtx): Promise<void> {
       if (!subscriptionId) return;
       const applied = await refetchAndApply(ctx, subscriptionId);
       if (!applied) return;
+      // Neither emails nor claims: a later renewal failure must still email.
+      if (isPlanChangeFailure(event.data.object, applied.sub)) return;
       const [claimed] = await tx
         .update(subscriptions)
         .set({ paymentFailedNotifiedAt: deps.now })

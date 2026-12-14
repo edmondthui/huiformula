@@ -58,7 +58,7 @@ describe("POST /api/stripe/webhook", () => {
     const charge = vi.spyOn(getStripe().charges, "retrieve").mockResolvedValue({ id: "ch_1" } as never);
     await deps.retrieveSubscription("sub_1");
     await deps.retrieveCharge("ch_1");
-    expect(sub).toHaveBeenCalledWith("sub_1", {}, { timeout: 5_000, maxNetworkRetries: 0 });
+    expect(sub).toHaveBeenCalledWith("sub_1", { expand: ["items.data.price.product"] }, { timeout: 5_000, maxNetworkRetries: 0 });
     expect(charge).toHaveBeenCalledWith("ch_1", {}, { timeout: 5_000, maxNetworkRetries: 0 });
     sub.mockRestore();
     charge.mockRestore();

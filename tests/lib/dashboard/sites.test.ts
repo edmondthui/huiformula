@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { DailyReadout } from "@/lib/daily/readout-types";
 import type { Db } from "@/lib/db/client";
 import { auditReports, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
+import { DAILY_RUN_PAUSED_MESSAGE } from "@/lib/daily/run-display";
 import { listSiteCards } from "@/lib/dashboard/sites";
 import { createTestDb } from "../../helpers/db";
 
@@ -106,6 +107,13 @@ describe("listSiteCards", () => {
     const cards = await listSiteCards(db, "acct", NOW, true);
     expect(cards[0].scoreReason).toBe("HUI couldn't reach the site");
     expect(cards[1].scoreReason).toBe("The site blocked HUI's crawler");
+  });
+
+  it("a run refused because the site was paused shows as skipped, not succeeded", async () => {
+    const s = await addSite({ dailyEnabled: true });
+    await db.insert(runs).values({ siteId: s.id, type: "daily", mode: "paid", tokenBudget: 0, status: "succeeded", error: DAILY_RUN_PAUSED_MESSAGE, localDate: "2026-12-13", finishedAt: hoursAgo(1) });
+    const [c] = await listSiteCards(db, "acct", NOW, true);
+    expect(c.daily.lastRunStatus).toBe("skipped");
   });
 
   it("reports the last daily run status even when it failed, while the score stays from the last success", async () => {
