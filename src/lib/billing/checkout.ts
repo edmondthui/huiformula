@@ -169,9 +169,9 @@ export async function createExclusiveCheckoutSession(
     const open = await stripe.checkout.sessions.list({ customer: params.customer, status: "open", limit: 10 }, IN_LOCK_STRIPE_OPTIONS);
     for (const s of open.data) {
       try {
-        await stripe.checkout.sessions.expire(s.id, IN_LOCK_STRIPE_OPTIONS);
+        await stripe.checkout.sessions.expire(s.id, {}, IN_LOCK_STRIPE_OPTIONS);
       } catch (err) {
-        const now = await stripe.checkout.sessions.retrieve(s.id, IN_LOCK_STRIPE_OPTIONS);
+        const now = await stripe.checkout.sessions.retrieve(s.id, {}, IN_LOCK_STRIPE_OPTIONS);
         if (now.status === "complete") return { kind: "already_subscribed" } as const;
         if (now.status === "open") throw err;
       }

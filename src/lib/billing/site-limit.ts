@@ -78,7 +78,7 @@ export async function syncAgencyExtraSites(db: Db, accountId: string, deps: Extr
       // Left Agency with the extra-site item still attached: remove it so it stops billing.
       // The mirror's extraSites says whether Stripe has one, so other plans cost no Stripe call.
       if (sub.extraSites === 0) return;
-      const live = await deps.stripe.subscriptions.retrieve(sub.id, IN_LOCK_STRIPE_OPTIONS);
+      const live = await deps.stripe.subscriptions.retrieve(sub.id, {}, IN_LOCK_STRIPE_OPTIONS);
       for (const item of live.items.data) if (isExtraSiteItem(item)) await del(item.id);
       return;
     }
@@ -89,7 +89,7 @@ export async function syncAgencyExtraSites(db: Db, accountId: string, deps: Extr
       .where(and(eq(sites.accountId, accountId), isNull(sites.pausedAt)));
     const quantity = extraSitesFor("agency", n);
 
-    const live = await deps.stripe.subscriptions.retrieve(sub.id, IN_LOCK_STRIPE_OPTIONS);
+    const live = await deps.stripe.subscriptions.retrieve(sub.id, {}, IN_LOCK_STRIPE_OPTIONS);
     let interval: Interval = sub.interval;
     const extras: { item: Stripe.SubscriptionItem; interval: Interval }[] = [];
     for (const item of live.items.data) {

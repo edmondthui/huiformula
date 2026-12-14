@@ -78,6 +78,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
 
   const [activeSites, params] = await Promise.all([activeSiteCount(db, user.id), searchParams ?? Promise.resolve({ plan: undefined })]);
   const notice = params.plan ? PLAN_NOTICE[params.plan] : undefined;
+  const paymentFailed = params.plan === "payment_failed";
   // A scheduled cancellation can end before the period does.
   const endsOn = sub.cancelAt ?? sub.currentPeriodEnd;
   return (
@@ -87,6 +88,16 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
         <p role="status" className="mt-2 text-sm">
           {notice}
         </p>
+      ) : null}
+      {paymentFailed ? (
+        <div role="alert" className="mt-2 text-sm text-destructive">
+          <p>Your card was declined, so your plan didn&apos;t change. Update your payment method and try again.</p>
+          <form action={openBillingPortal} className="mt-2">
+            <button type="submit" className="underline underline-offset-4">
+              Update payment method
+            </button>
+          </form>
+        </div>
       ) : null}
       <dl className="mt-4 divide-y">
         <Row label="Plan">{PLANS[sub.plan].name}</Row>

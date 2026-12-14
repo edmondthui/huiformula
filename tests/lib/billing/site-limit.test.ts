@@ -112,14 +112,16 @@ describe("enforceSiteLimit", () => {
   it("stamps paused_at from the database clock: every site paused in one transaction shares the transaction's now()", async () => {
     await setSub("starter");
     await addSites(4);
-    const { stamped, dbNow } = await db.transaction(async (tx) => {
+    const stats = await db.transaction(async (tx) => {
       const t = tx as unknown as Db;
       await enforceSiteLimit(t, "acct");
-      const rows = await t.select({ at: sites.pausedAt }).from(sites).where(isNotNull(sites.pausedAt));
-      const [{ now }] = (await t.execute(sql`select now() as now`)).rows as { now: string | Date }[];
-      return { stamped: rows.map((r) => r.at!.getTime()), dbNow: new Date(now).getTime() };
+      const [row] = await t
+        .select({ n: sql<number>`count(*)::int`, distinct: sql<number>`count(distinct ${sites.pausedAt})::int`, allNow: sql<boolean>`bool_and(${sites.pausedAt} = now())` })
+        .from(sites)
+        .where(isNotNull(sites.pausedAt));
+      return row;
     });
-    expect(stamped).toEqual([dbNow, dbNow, dbNow]);
+    expect(stats).toEqual({ n: 3, distinct: 1, allNow: true });
   });
 
   it("works inside a caller's transaction (the webhook passes one)", async () => {

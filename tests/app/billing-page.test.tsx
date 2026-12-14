@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { sites, subscriptions } from "@/lib/db/schema";
@@ -124,6 +124,14 @@ describe("/dashboard/billing", () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     render(await BillingOverview({ searchParams: Promise.resolve({ plan }) }));
     expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  it("?plan=payment_failed says the card was declined and offers the Portal", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
+    render(await BillingOverview({ searchParams: Promise.resolve({ plan: "payment_failed" }) }));
+    const notice = screen.getByRole("alert");
+    expect(notice.textContent).toContain("Your card was declined, so your plan didn't change. Update your payment method and try again.");
+    expect(within(notice).getByRole("button", { name: "Update payment method" })).toBeTruthy();
   });
 
   it("cancel_at earlier than the period end: Ends on uses cancel_at", async () => {

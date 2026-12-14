@@ -24,6 +24,7 @@ vi.mock("@/lib/billing/stripe", () => ({
 
 import { changePlan, openBillingPortal, startCheckout } from "@/app/billing/actions";
 
+const LOCKED = { timeout: 5_000, maxNetworkRetries: 0 };
 let db: Db;
 const form = (plan: string, interval: string) => { const f = new FormData(); f.set("plan", plan); f.set("interval", interval); return f; };
 
@@ -159,8 +160,8 @@ describe("startCheckout double submit", () => {
     await expect(startCheckout(form("pro", "month"))).rejects.toThrow("REDIRECT:https://checkout.stripe.com");
     stripe.checkout.sessions.list.mockResolvedValue({ data: [{ id: "cs_first", status: "open" }] });
     await expect(startCheckout(form("pro", "month"))).rejects.toThrow("REDIRECT:https://checkout.stripe.com");
-    expect(stripe.checkout.sessions.list).toHaveBeenLastCalledWith({ customer: "cus_new", status: "open", limit: 10 });
-    expect(stripe.checkout.sessions.expire).toHaveBeenCalledWith("cs_first");
+    expect(stripe.checkout.sessions.list).toHaveBeenLastCalledWith({ customer: "cus_new", status: "open", limit: 10 }, LOCKED);
+    expect(stripe.checkout.sessions.expire).toHaveBeenCalledWith("cs_first", {}, LOCKED);
     const expireOrder = stripe.checkout.sessions.expire.mock.invocationCallOrder[0]!;
     const secondCreateOrder = stripe.checkout.sessions.create.mock.invocationCallOrder[1]!;
     expect(expireOrder).toBeLessThan(secondCreateOrder);
@@ -218,8 +219,10 @@ describe("changePlan", () => {
     await subscribe("starter", "month");
     stripe.subscriptions.retrieve.mockResolvedValue(live("active", [{ id: "si_base", key: "hui_starter_monthly" }]));
     await expect(changePlan(form("pro", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
-    expect(stripe.subscriptions.retrieve).toHaveBeenCalledWith("sub_1");
+    expect(stripe.subscriptions.retrieve).toHaveBeenCalledWith("sub_1", {}, LOCKED);
     expect(updateCall()).toEqual([{ id: "si_base", price: "price_hui_pro_monthly" }]);
+    expect(stripe.subscriptions.update.mock.calls[0]![1].payment_behavior).toBe("pending_if_incomplete");
+    expect(stripe.subscriptions.update.mock.calls[0]![2]).toEqual(LOCKED);
     expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
   });
 
@@ -230,7 +233,7 @@ describe("changePlan", () => {
     expect(updateCall()).toEqual([{ id: "si_base", price: "price_hui_agency_annual" }]);
   });
 
-  it("agency -> pro: deletes every extra-site item", async () => {
+  it("agency -> pro (a downgrade): one update that deletes every extra-site item, default payment behavior", async () => {
     await subscribe("agency", "month", "active", 5);
     stripe.subscriptions.retrieve.mockResolvedValue(
       live("active", [
@@ -245,6 +248,53 @@ describe("changePlan", () => {
       { id: "si_extra", deleted: true },
       { id: "si_extra2", deleted: true },
     ]);
+    expect(stripe.subscriptions.update.mock.calls[0]![1]).not.toHaveProperty("payment_behavior");
+  });
+
+  it("agency monthly -> pro annual (charged now, and leaves Agency): the paid swap is a pending update, the deletions a second update", async () => {
+    await subscribe("agency", "month", "active", 3);
+    stripe.subscriptions.retrieve.mockResolvedValue(
+      live("active", [
+        { id: "si_base", key: "hui_agency_monthly" },
+        { id: "si_extra", key: "hui_agency_extra_site_monthly", quantity: 3 },
+      ]),
+    );
+    stripe.subscriptions.update.mockResolvedValue({ id: "sub_1", pending_update: null });
+    await expect(changePlan(form("pro", "year"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+    expect(stripe.subscriptions.update).toHaveBeenCalledTimes(2);
+    const [[, paid, paidOpts], [, cleanup, cleanupOpts]] = stripe.subscriptions.update.mock.calls as [string, Record<string, unknown>, unknown][];
+    expect(paid).toEqual({ items: [{ id: "si_base", price: "price_hui_pro_annual" }], proration_behavior: "always_invoice", payment_behavior: "pending_if_incomplete" });
+    expect(cleanup).toEqual({ items: [{ id: "si_extra", deleted: true }], proration_behavior: "always_invoice" });
+    expect(paidOpts).toEqual(LOCKED);
+    expect(cleanupOpts).toEqual(LOCKED);
+  });
+
+  it("an upgrade whose payment fails changes nothing (pending update) and says so", async () => {
+    await subscribe("agency", "month", "active", 3);
+    stripe.subscriptions.retrieve.mockResolvedValue(
+      live("active", [
+        { id: "si_base", key: "hui_agency_monthly" },
+        { id: "si_extra", key: "hui_agency_extra_site_monthly", quantity: 3 },
+      ]),
+    );
+    stripe.subscriptions.update.mockResolvedValue({ id: "sub_1", pending_update: { expires_at: 1, subscription_items: [] } });
+    await expect(changePlan(form("pro", "year"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=payment_failed");
+    // The extra-site item is not deleted when the paid part didn't apply.
+    expect(stripe.subscriptions.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("an upgrade refused with a card error also says the payment failed", async () => {
+    await subscribe("starter", "month");
+    stripe.subscriptions.retrieve.mockResolvedValue(live("active", [{ id: "si_base", key: "hui_starter_monthly" }]));
+    stripe.subscriptions.update.mockRejectedValue(Object.assign(new Error("Your card was declined."), { type: "StripeCardError" }));
+    await expect(changePlan(form("pro", "month"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=payment_failed");
+  });
+
+  it("a downgrade is never a pending update (pro annual -> starter annual)", async () => {
+    await subscribe("pro", "year");
+    stripe.subscriptions.retrieve.mockResolvedValue(live("active", [{ id: "si_base", key: "hui_pro_annual" }]));
+    await expect(changePlan(form("starter", "year"))).rejects.toThrow("REDIRECT:/dashboard/billing?plan=changed");
+    expect(stripe.subscriptions.update.mock.calls[0]![1]).not.toHaveProperty("payment_behavior");
   });
 
   it("agency monthly -> annual: swaps both items to annual prices", async () => {

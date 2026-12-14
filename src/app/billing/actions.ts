@@ -110,7 +110,8 @@ export async function openBillingPortal(): Promise<void> {
  * session, never from the form) to the chosen plan and interval in place, with one Stripe update.
  * Replaces the Portal's plan switch, which can't handle Agency's extra-site item. Only for an
  * active or trialing subscription: past_due goes to the Portal to fix the card first. Unknown
- * values change nothing. The webhook mirrors the result and applies the new site limit.
+ * values change nothing. An upgrade whose payment fails changes nothing and comes back with
+ * `?plan=payment_failed`. The webhook mirrors the result and applies the new site limit.
  */
 export async function changePlan(formData: FormData): Promise<void> {
   if (!isBillingConfigured()) redirect("/dashboard/billing");
