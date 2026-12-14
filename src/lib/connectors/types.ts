@@ -8,23 +8,55 @@ export type ReadResult =
   | { ok: true; value: string | null }
   | { ok: false; reason: string; transient: boolean };
 
+/** A write that went through. `note` is set when the owner should know something about it. */
+export interface WriteResult {
+  note: string | null;
+}
+
+/** robots.txt as HUI stores it and as the site serves it now (WordPress connector). */
+export interface RobotsInfo {
+  /** HUI's stored text; null while WordPress (and any SEO plugin) builds robots.txt. */
+  stored: string | null;
+  /** What `/robots.txt` returns now; null when it isn't a 200. */
+  served: string | null;
+  physical: boolean;
+  /** WordPress's "Discourage search engines" is on: stored text isn't served. */
+  discouraged: boolean;
+  /** `Sitemap: <url>` lines from what is served (else from the stored text). */
+  sitemaps: string[];
+}
+
 export interface Connector {
   platform: "wordpress" | "manual";
   supports(type: ChangeType, target?: ChangeTarget): boolean;
   resolve(url: string): Promise<ChangeTarget>;
   read(type: ChangeType, target: ChangeTarget): Promise<ReadResult>;
   /** `value: null` clears the field (back to "nothing set"), which is how an undo restores a null. */
-  write?(type: ChangeType, target: ChangeTarget, value: string | null): Promise<void>;
+  write?(type: ChangeType, target: ChangeTarget, value: string | null): Promise<WriteResult | void>;
+  /**
+   * HUI's stored text replaces everything WordPress and SEO plugins put in robots.txt, so a
+   * robots.txt proposal must carry the site's Sitemap lines over; this is where to get them.
+   */
+  robotsTxt?(): Promise<RobotsInfo>;
 }
 
 export class ConnectorError extends Error {
   readonly transient: boolean;
   readonly authFailed: boolean;
+  /**
+   * Set when a failed write left a known value on the site (possibly not the one from before
+   * the write); undefined when nothing is known.
+   */
+  readonly liveValue: string | null | undefined;
 
-  constructor(message: string, opts: { transient?: boolean; authFailed?: boolean } = {}) {
+  constructor(
+    message: string,
+    opts: { transient?: boolean; authFailed?: boolean; liveValue?: string | null } = {},
+  ) {
     super(message);
     this.name = "ConnectorError";
     this.transient = opts.transient ?? false;
     this.authFailed = opts.authFailed ?? false;
+    this.liveValue = opts.liveValue;
   }
 }

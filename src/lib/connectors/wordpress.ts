@@ -1,6 +1,9 @@
 /**
- * WordPress connector, page-level types. Core REST for content, excerpt, terms and slug; the
+ * WordPress connector. Page-level types: core REST for content, excerpt, terms and slug; the
  * HUI Connector plugin (`hui/v1`) for SEO meta, JSON-LD and the slug-change redirect.
+ * Site-level types: core settings for the tagline; plugin 1.1.0's redirects, robots, llms and
+ * templates endpoints for the rest. Everything but redirects needs an Administrator
+ * (`manage_options`); redirects need `edit_others_posts`, which connecting already requires.
  *
  * Safety rules that hold for every type:
  * - a post is only touched when its WordPress `link` is the target's URL (a restored or
@@ -30,8 +33,15 @@ import {
   urlMatches,
 } from "./content";
 import { linkedForm } from "./html-fields";
-import { sanitizeJsonLd, sanitizePlainText, sanitizeSectionHtml, sanitizeSlug } from "./sanitize";
-import { ConnectorError, type Connector, type ReadResult } from "./types";
+import {
+  sanitizeJsonLd,
+  sanitizeLlmsTxt,
+  sanitizePlainText,
+  sanitizeRobotsTxt,
+  sanitizeSectionHtml,
+  sanitizeSlug,
+} from "./sanitize";
+import { ConnectorError, type Connector, type ReadResult, type RobotsInfo, type WriteResult } from "./types";
 import { normalizeValue } from "./values";
 import { wpClient, WpError, wpOrigin, type WpClient } from "./wp-client";
 
@@ -57,11 +67,13 @@ type ContentType = (typeof CONTENT_TYPES)[number];
 
 /** Types that need nothing but core REST. */
 const CORE_TYPES: ChangeType[] = [...CONTENT_TYPES, "excerpt", "post_terms"];
-/** Everything this connector applies to one post or page. Site-level types are not here. */
+/** Everything this connector applies to one post or page. */
 export const PAGE_LEVEL_TYPES: ChangeType[] = [...CORE_TYPES, ...META_TYPES, "slug_change"];
+/** Types whose target is the whole site (`siteTarget()`; `redirect` adds `fromPath`). */
+export const SITE_LEVEL_TYPES: ChangeType[] = ["redirect", "robots_txt", "llms_txt", "site_tagline", "seo_template"];
 
-/** The redirects endpoint (used by `slug_change`) arrived in plugin 1.1.0. */
-const REDIRECTS_SINCE = "1.1.0";
+/** The redirects, robots, llms and templates endpoints arrived in plugin 1.1.0. */
+const SITE_ENDPOINTS_SINCE = "1.1.0";
 
 const META_FIELD: Record<MetaType, string> = {
   seo_title: "seo_title",
@@ -92,25 +104,53 @@ export function versionAtLeast(v: string | null, min: string): boolean {
   return true;
 }
 
-function allowedByStatus(
-  type: ChangeType,
-  s: { pluginVersion: string | null; seoPlugin: SeoPlugin | null },
-): boolean {
-  if (CORE_TYPES.includes(type)) return true;
-  if (!s.pluginVersion) return false;
-  // AIOSEO: the first per-post noindex switches off that post's site-wide robots defaults.
-  if (type === "noindex") return s.seoPlugin !== "aioseo";
-  if (type === "slug_change") return versionAtLeast(s.pluginVersion, REDIRECTS_SINCE);
-  return (META_TYPES as readonly ChangeType[]).includes(type);
-}
-
-/** The change types a connection can apply, from what `/hui/v1/status` said at connect time. */
-export function capabilitiesFor(status: {
+/** What `/hui/v1/status` (and `users/me`) said about the connection. */
+export interface ConnectionStatus {
   pluginVersion: string | null;
   seoPlugin: SeoPlugin | null;
   canManageOptions: boolean;
-}): ChangeType[] {
-  return PAGE_LEVEL_TYPES.filter((type) => allowedByStatus(type, status));
+  /** A real file in the site root shadows anything WordPress serves at that path. */
+  physicalRobotsTxt?: boolean;
+  physicalLlmsTxt?: boolean;
+}
+
+function allowedByStatus(type: ChangeType, s: ConnectionStatus): boolean {
+  if (CORE_TYPES.includes(type)) return true;
+  // Core settings; no plugin needed.
+  if (type === "site_tagline") return s.canManageOptions;
+  if (!s.pluginVersion) return false;
+  const siteEndpoints = versionAtLeast(s.pluginVersion, SITE_ENDPOINTS_SINCE);
+  switch (type) {
+    // AIOSEO: the first per-post noindex switches off that post's site-wide robots defaults.
+    case "noindex":
+      return s.seoPlugin !== "aioseo";
+    case "slug_change":
+    case "redirect":
+      return siteEndpoints;
+    case "robots_txt":
+      return siteEndpoints && s.canManageOptions && s.physicalRobotsTxt !== true;
+    case "llms_txt":
+      return siteEndpoints && s.canManageOptions && s.physicalLlmsTxt !== true;
+    case "seo_template":
+      return siteEndpoints && s.canManageOptions && (s.seoPlugin === "yoast" || s.seoPlugin === "rankmath");
+    default:
+      return (META_TYPES as readonly ChangeType[]).includes(type);
+  }
+}
+
+/** The change types a connection can apply, from what `/hui/v1/status` said on connect or refresh. */
+export function capabilitiesFor(status: ConnectionStatus): ChangeType[] {
+  return [...PAGE_LEVEL_TYPES, ...SITE_LEVEL_TYPES].filter((type) => allowedByStatus(type, status));
+}
+
+/** Every `Sitemap:` line in a robots.txt, as `Sitemap: <url>`. */
+export function sitemapLines(robots: string): string[] {
+  const out: string[] = [];
+  for (const line of robots.replace(/\r\n?/g, "\n").split("\n")) {
+    const m = /^\s*sitemap\s*:\s*(\S+)\s*$/i.exec(line);
+    if (m && !out.includes(`Sitemap: ${m[1]}`)) out.push(`Sitemap: ${m[1]}`);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- URLs
@@ -189,10 +229,23 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     Number.isInteger(t.objectId) &&
     t.objectId > 0;
 
+  /** A whole-site target on this site's host (`www.` ignored). */
+  function siteWide(t: ChangeTarget): boolean {
+    const url = parseUrl(t.url);
+    return t.objectType === "site" && url !== null && bareHost(url.hostname) === siteHost;
+  }
+
   function supports(type: ChangeType, target?: ChangeTarget): boolean {
-    if (!PAGE_LEVEL_TYPES.includes(type) || !conn.capabilities.includes(type)) return false;
+    const known = PAGE_LEVEL_TYPES.includes(type) || SITE_LEVEL_TYPES.includes(type);
+    if (!known || !conn.capabilities.includes(type)) return false;
     if (!allowedByStatus(type, conn)) return false;
     if (!target) return true;
+    if (SITE_LEVEL_TYPES.includes(type)) {
+      if (!siteWide(target)) return false;
+      if (type === "redirect") return redirectFrom(target) !== null;
+      if (type === "seo_template") return target.templateKey === "post" || target.templateKey === "page";
+      return true;
+    }
     if (!mapped(target)) return false;
     return type === "post_terms" ? target.objectType === "post" : true;
   }
@@ -699,12 +752,339 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     }
   }
 
+  // -------------------------------------------------------------- site: redirects
+
+  /** The target's `fromPath` as the plugin stores it; null unless it is a plain path that isn't the root. */
+  function redirectFrom(t: ChangeTarget): string | null {
+    const raw = t.fromPath?.trim() ?? "";
+    if (!raw.startsWith("/") || raw.startsWith("//") || /[\s?#\\]/.test(raw) || raw.includes("://")) return null;
+    const path = normPath(raw);
+    return path === "/" || path.length > 300 || /[\u0000-\u001f\u007f<>"]/.test(path) ? null : path;
+  }
+
+  const REDIRECT_CONFLICTS: Record<string, string> = {
+    hui_redirect_live_page: "That address is a live page on this site, so HUI won't redirect it.",
+    hui_redirect_loop: "A redirect can't point to its own address.",
+    hui_redirect_chain: "This would chain two redirects. Point the redirect at the final page instead.",
+    hui_redirects_full: "This site already has 500 HUI redirects. Remove one in WordPress first.",
+  };
+
+  async function readRedirect(from: string): Promise<string | null> {
+    const list = await client.get("/hui/v1/redirects");
+    if (!Array.isArray(list)) throw new ConnectorError(UNEXPECTED);
+    const entry = list.find((r) => isRecord(r) && r.from === from);
+    if (entry === undefined) return null;
+    if (typeof entry.to !== "string" || entry.to === "") throw new ConnectorError(UNEXPECTED);
+    return entry.to;
+  }
+
+  function redirectDestination(value: string): string {
+    const v = value.trim();
+    const url = parseUrl(v);
+    if (!url || url.username !== "" || url.password !== "" || v.length > 2000 || /[\s<>"'\\]/.test(v)) {
+      refuse("A redirect must point to an http(s) address on this site.");
+    }
+    if (bareHost(url.hostname) !== siteHost) refuse("A redirect must point to an address on this site.");
+    return v;
+  }
+
+  /** Sets (or with null, deletes) one redirect; returns what the plugin stored. */
+  async function putRedirect(from: string, to: string | null): Promise<string | null> {
+    if (to === null) {
+      const res = await client.del("/hui/v1/redirects", { from });
+      if (!isRecord(res) || typeof res.deleted !== "boolean") throw new ConnectorError(UNEXPECTED);
+      return null;
+    }
+    try {
+      const res = await client.post("/hui/v1/redirects", { from, to });
+      if (!isRecord(res) || res.from !== from || typeof res.to !== "string") throw new ConnectorError(UNEXPECTED);
+      return res.to;
+    } catch (err) {
+      const copy = err instanceof WpError && err.status === 409 && err.code ? REDIRECT_CONFLICTS[err.code] : undefined;
+      if (copy) refuse(copy);
+      throw err;
+    }
+  }
+
+  async function writeRedirect(t: ChangeTarget, value: string | null): Promise<void> {
+    const from = redirectFrom(t) ?? refuse("That isn't a path HUI can redirect.");
+    const to = empty(value) ? null : redirectDestination(value);
+    const before = await readRedirect(from);
+    if (before === to) return;
+    const stored = await putRedirect(from, to);
+    if (stored === to) return;
+    await putBack(
+      () => putRedirect(from, before).then(() => undefined),
+      "WordPress saved a different redirect from the one HUI sent",
+    );
+  }
+
+  /** Puts the old value back after WordPress stored something else, then fails either way. */
+  async function putBack(restoreOld: () => Promise<void>, what: string, liveValue?: string | null): Promise<never> {
+    try {
+      await restoreOld();
+    } catch {
+      throw new ConnectorError(`${what}, and HUI could not put the old value back.`, { liveValue });
+    }
+    throw new ConnectorError(`${what}, so HUI put the old value back.`);
+  }
+
+  // -------------------------------------------------------------- site: robots.txt, llms.txt
+
+  type SiteFile = "robots_txt" | "llms_txt";
+  interface FileState {
+    text: string | null;
+    physical: boolean;
+    discouraged: boolean;
+    serving: boolean;
+  }
+
+  const fileRoute = (type: SiteFile) => (type === "robots_txt" ? "/hui/v1/robots" : "/hui/v1/llms");
+  const fileName = (type: SiteFile) => (type === "robots_txt" ? "robots.txt" : "llms.txt");
+  const physicalMessage = (type: SiteFile) =>
+    `This site has a real ${fileName(type)} file, so HUI can't change it. Edit that file instead.`;
+
+  function toFileState(v: unknown): FileState {
+    if (!isRecord(v) || (v.text !== null && typeof v.text !== "string") || typeof v.physical !== "boolean") {
+      throw new ConnectorError(UNEXPECTED);
+    }
+    return {
+      text: v.text === "" ? null : (v.text as string | null),
+      physical: v.physical,
+      discouraged: v.discouraged === true,
+      serving: v.serving === true,
+    };
+  }
+
+  /** Unless `allowPhysical`, refuses while a real file shadows HUI's text. */
+  async function readFile(type: SiteFile, allowPhysical = false): Promise<FileState> {
+    const state = toFileState(await client.get(fileRoute(type)));
+    if (state.physical && !allowPhysical) refuse(physicalMessage(type));
+    return state;
+  }
+
+  async function postFile(type: SiteFile, text: string): Promise<FileState> {
+    try {
+      return toFileState(await client.post(fileRoute(type), { text }));
+    } catch (err) {
+      if (err instanceof WpError && err.code === "hui_physical_file") refuse(physicalMessage(type));
+      throw err;
+    }
+  }
+
+  /** The text to send ("" removes); refused when its sanitizer would have to change it. */
+  function fileText(type: SiteFile, value: string | null): string {
+    if (empty(value)) return "";
+    const clean = type === "robots_txt" ? sanitizeRobotsTxt(value) : sanitizeLlmsTxt(value);
+    if (clean === null || normalizeValue(type, clean) !== normalizeValue(type, value)) refuse(UNSAFE);
+    return normalizeValue(type, clean) ?? "";
+  }
+
+  const DISCOURAGED_NOTE =
+    'Saved, but WordPress isn\'t serving it: "Discourage search engines from indexing this site" is on (Settings > Reading). It goes live when that is turned off.';
+  const LLMS_UNREACHABLE =
+    "Your web server doesn't pass /llms.txt to WordPress, so nobody can see it. HUI removed what it saved. Ask your host to send requests for missing files to WordPress.";
+
+  async function writeFile(type: SiteFile, value: string | null): Promise<WriteResult> {
+    const text = fileText(type, value);
+    // Removing HUI's text (an undo) is always allowed, even once a real file has appeared.
+    const before = await readFile(type, text === "");
+    const saved = await postFile(type, text);
+    const undo = () => postFile(type, before.text ?? "").then(() => undefined);
+    if (normalizeValue(type, saved.text) !== normalizeValue(type, text)) {
+      return putBack(undo, `WordPress saved a different ${fileName(type)} from the one HUI sent`);
+    }
+    if (text === "") return { note: null };
+    if (type === "llms_txt") {
+      await verifyLlms(text, undo);
+      return { note: null };
+    }
+    if (!saved.serving) {
+      return {
+        note: saved.discouraged
+          ? DISCOURAGED_NOTE
+          : "Saved, but WordPress isn't serving it yet. Check robots.txt on your site.",
+      };
+    }
+    return { note: null };
+  }
+
+  /**
+   * The plugin answers /llms.txt from inside WordPress, which only works when the web server
+   * passes the request on. Check it as a visitor would (a query string gets past most
+   * caches); if it isn't served as saved, put the old text back.
+   */
+  async function verifyLlms(text: string, undo: () => Promise<void>): Promise<void> {
+    let res: { status: number; text: string };
+    try {
+      res = await client.getPublic("/llms.txt", { hui_check: Date.now() });
+    } catch (err) {
+      const back = await undo().then(() => true, () => false);
+      throw new ConnectorError(
+        back
+          ? "HUI couldn't check /llms.txt on your site, so it put the old llms.txt back. Try again later."
+          : "HUI couldn't check /llms.txt on your site, and couldn't put the old llms.txt back.",
+        { transient: err instanceof ConnectorError && err.transient },
+      );
+    }
+    if (res.status === 200 && normalizeValue("llms_txt", res.text) === normalizeValue("llms_txt", text)) return;
+    const back = await undo().then(() => true, () => false);
+    if (res.status === 200) {
+      refuse(
+        back
+          ? "/llms.txt on your site shows something other than what HUI saved (a cache or another plugin may answer it), so HUI put the old llms.txt back."
+          : "/llms.txt on your site shows something other than what HUI saved, and HUI couldn't put the old llms.txt back.",
+      );
+    }
+    refuse(
+      back
+        ? LLMS_UNREACHABLE
+        : "Your web server doesn't pass /llms.txt to WordPress, so nobody can see it, and HUI couldn't remove what it saved.",
+    );
+  }
+
+  async function robotsTxt(): Promise<RobotsInfo> {
+    if (!supports("robots_txt")) refuse("HUI can't read robots.txt settings on this WordPress site.");
+    const state = toFileState(await client.get("/hui/v1/robots"));
+    const live = await client.getPublic("/robots.txt");
+    const served = live.status === 200 ? live.text : null;
+    return {
+      stored: state.text,
+      served,
+      physical: state.physical,
+      discouraged: state.discouraged,
+      sitemaps: sitemapLines(served ?? state.text ?? ""),
+    };
+  }
+
+  // -------------------------------------------------------------- site: tagline
+
+  async function readTagline(): Promise<string | null> {
+    const settings = await client.get("/wp/v2/settings");
+    if (!isRecord(settings) || typeof settings.description !== "string") throw new ConnectorError(UNEXPECTED);
+    // WordPress stores the tagline HTML-escaped (`&amp;`).
+    const text = decodeEntities(settings.description);
+    return text.trim() === "" ? null : text;
+  }
+
+  async function writeTagline(value: string | null): Promise<void> {
+    let description = "";
+    if (!empty(value)) {
+      const clean = sanitizePlainText(value, 200);
+      if (clean === null || normalizeValue("site_tagline", clean) !== normalizeValue("site_tagline", value)) refuse(UNSAFE);
+      description = clean;
+    }
+    const before = await readTagline();
+    const saved = await client.post("/wp/v2/settings", { description });
+    if (!isRecord(saved) || typeof saved.description !== "string") throw new ConnectorError(UNEXPECTED);
+    const stored = decodeEntities(saved.description);
+    if (normalizeValue("site_tagline", stored) === normalizeValue("site_tagline", description)) return;
+    await putBack(
+      () => client.post("/wp/v2/settings", { description: before ?? "" }).then(() => undefined),
+      "WordPress saved a different tagline from the one HUI sent",
+    );
+  }
+
+  // -------------------------------------------------------------- site: title templates
+
+  type TemplateKey = "post" | "page";
+
+  async function readTemplate(key: TemplateKey): Promise<string | null> {
+    const state = await client.get("/hui/v1/templates");
+    if (!isRecord(state)) throw new ConnectorError(UNEXPECTED);
+    if (state.supported !== true) refuse("Title templates can only be changed with Yoast SEO or Rank Math.");
+    const v = state[key];
+    if (v !== null && typeof v !== "string") throw new ConnectorError(UNEXPECTED);
+    return v === "" ? null : v;
+  }
+
+  /** Sends one template; returns what is stored, or throws. A 500 `hui_write_failed` is returned as `failed`. */
+  async function postTemplate(key: TemplateKey, value: string | null): Promise<{ stored: string | null; failed: boolean }> {
+    try {
+      const res = await client.post("/hui/v1/templates", { [key]: value });
+      if (!isRecord(res) || (res[key] !== null && typeof res[key] !== "string")) throw new ConnectorError(UNEXPECTED);
+      const stored = res[key] as string | null;
+      return { stored: stored === "" ? null : stored, failed: false };
+    } catch (err) {
+      // The SEO plugin's option has already been written; what it holds now is read below.
+      if (err instanceof WpError && err.code === "hui_write_failed") return { stored: null, failed: true };
+      if (err instanceof WpError && err.code === "hui_templates_unsupported") {
+        refuse("Title templates can only be changed with Yoast SEO or Rank Math.");
+      }
+      throw err;
+    }
+  }
+
+  async function writeTemplate(t: ChangeTarget, value: string | null): Promise<void> {
+    const key = t.templateKey === "page" ? "page" : "post";
+    let template: string | null = null;
+    if (!empty(value)) {
+      const clean = sanitizePlainText(value, 300);
+      if (clean === null || clean !== value.trim()) refuse(UNSAFE);
+      template = clean;
+    }
+    const before = await readTemplate(key);
+    const sent = await postTemplate(key, template);
+    if (!sent.failed && sent.stored === template) return;
+
+    const what = `WordPress saved a different ${key} title template from the one HUI sent`;
+    let restored = false;
+    try {
+      const back = await postTemplate(key, before);
+      restored = !back.failed && back.stored === before;
+    } catch {
+      // reported below with what the site holds now
+    }
+    let live: string | null | undefined;
+    try {
+      live = await readTemplate(key);
+    } catch {
+      live = undefined;
+    }
+    if (restored && live === before) {
+      throw new ConnectorError(`${what}, so HUI put the old value back.`, { liveValue: live });
+    }
+    const shown = live === undefined ? "unknown" : live === null ? "empty (the SEO plugin's default)" : `"${live}"`;
+    throw new ConnectorError(`${what}, and HUI could not put the old value back. It is now ${shown}.`, {
+      liveValue: live,
+    });
+  }
+
   // -------------------------------------------------------------- read / write
+
+  async function readSite(type: ChangeType, t: ChangeTarget): Promise<string | null> {
+    switch (type) {
+      case "redirect":
+        return readRedirect(redirectFrom(t) ?? refuse(UNMAPPED));
+      case "robots_txt":
+      case "llms_txt":
+        return (await readFile(type)).text;
+      case "site_tagline":
+        return readTagline();
+      default:
+        return readTemplate(t.templateKey === "page" ? "page" : "post");
+    }
+  }
+
+  async function writeSite(type: ChangeType, t: ChangeTarget, value: string | null): Promise<WriteResult | void> {
+    switch (type) {
+      case "redirect":
+        return writeRedirect(t, value);
+      case "robots_txt":
+      case "llms_txt":
+        return writeFile(type, value);
+      case "site_tagline":
+        return writeTagline(value);
+      default:
+        return writeTemplate(t, value);
+    }
+  }
 
   async function read(type: ChangeType, target: ChangeTarget): Promise<ReadResult> {
     if (!supports(type)) return { ok: false, reason: "HUI can't read this on this WordPress site.", transient: false };
     if (!supports(type, target)) return { ok: false, reason: UNMAPPED, transient: false };
     try {
+      if (SITE_LEVEL_TYPES.includes(type)) return { ok: true, value: await readSite(type, target) };
       const post = await fetchPost(target, type === "slug_change");
       if ((META_TYPES as readonly ChangeType[]).includes(type)) {
         const res = await client.get(`/hui/v1/meta/${target.objectId}`);
@@ -725,9 +1105,10 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     }
   }
 
-  async function write(type: ChangeType, target: ChangeTarget, value: string | null): Promise<void> {
+  async function write(type: ChangeType, target: ChangeTarget, value: string | null): Promise<WriteResult | void> {
     if (!supports(type)) refuse("HUI can't make this change on this WordPress site.");
     if (!supports(type, target)) refuse(UNMAPPED);
+    if (SITE_LEVEL_TYPES.includes(type)) return writeSite(type, target, value);
     if ((META_TYPES as readonly ChangeType[]).includes(type)) return writeMeta(type as MetaType, target, value);
     if ((CONTENT_TYPES as readonly ChangeType[]).includes(type)) {
       return writeContent(type as ContentType, target, value);
@@ -737,5 +1118,5 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     return writeSlug(target, value);
   }
 
-  return { platform: "wordpress", supports, resolve, read, write };
+  return { platform: "wordpress", supports, resolve, read, write, robotsTxt };
 }

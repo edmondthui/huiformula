@@ -5,6 +5,8 @@ import {
   disconnectWordPress,
   getConnectionSummary,
   markConnectionError,
+  PLUGIN_UPDATE_MESSAGE,
+  refreshConnection,
 } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
 import { createSafeFetch } from "@/lib/crawl/safe-fetch";
@@ -61,8 +63,9 @@ describe("connectWordPress", () => {
     expect(decryptSecret(stored.secretEnc)).toBe(wp.password);
     expect(stored.lastCheckedAt).toBeInstanceOf(Date);
     expect(stored.capabilities).toEqual(expect.arrayContaining(["seo_title", "noindex", "slug_change", "image_alt", "post_terms"]));
+    // An Administrator with plugin 1.1.0 and Yoast gets every site-level type too.
     for (const type of ["robots_txt", "llms_txt", "site_tagline", "seo_template", "redirect"]) {
-      expect(stored.capabilities).not.toContain(type);
+      expect(stored.capabilities).toContain(type);
     }
   });
 
@@ -159,7 +162,8 @@ describe("connectWordPress", () => {
     expect(stored.pluginVersion).toBeNull();
     expect(stored.seoPlugin).toBeNull();
     expect([...stored.capabilities].sort()).toEqual(
-      ["broken_link_fix", "content_edit", "excerpt", "faq_section", "image_alt", "internal_link", "post_terms", "summary_block"],
+      // The tagline is core settings: an Administrator can change it without the plugin.
+      ["broken_link_fix", "content_edit", "excerpt", "faq_section", "image_alt", "internal_link", "post_terms", "site_tagline", "summary_block"],
     );
   });
 
@@ -288,7 +292,7 @@ describe("connectorForSite", () => {
     expect(t).toMatchObject({ objectType: "post", objectId: 11 });
     await c.write!("seo_title", t, "Hello");
     expect(wp.state.meta.get(11)!.seo_title).toBe("Hello");
-    expect(c.supports("robots_txt")).toBe(false);
+    expect(c.supports("robots_txt")).toBe(true);
   });
 
   it("falls back to manual and flags the connection when the password can't be decrypted", async () => {
@@ -297,5 +301,108 @@ describe("connectorForSite", () => {
     vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
     expect((await connectorForSite(db, siteId, wp.fetch)).platform).toBe("manual");
     expect((await row()).status).toBe("error");
+  });
+});
+
+describe("site-level capabilities and refreshConnection", () => {
+  const SITE_WIDE = ["robots_txt", "llms_txt", "site_tagline", "seo_template"];
+
+  it("plugin 1.0.0: no plugin site-level types, with the update note", async () => {
+    const wp = fakeWordPress({ plugin: { version: "1.0.0", seo: "yoast" } });
+    expect(PLUGIN_UPDATE_MESSAGE).toBe(
+      "Update the HUI Connector plugin to let HUI change robots.txt, llms.txt, redirects and title templates.",
+    );
+    expect(await connectWordPress(db, siteId, input(wp), wp.fetch)).toEqual({
+      ok: true,
+      pluginInstalled: true,
+      message: PLUGIN_UPDATE_MESSAGE,
+    });
+    const stored = await row();
+    for (const type of ["robots_txt", "llms_txt", "seo_template", "redirect", "slug_change"]) {
+      expect(stored.capabilities).not.toContain(type);
+    }
+    expect((await getConnectionSummary(db, siteId))!.note).toBe(PLUGIN_UPDATE_MESSAGE);
+  });
+
+  it("an Editor gets redirects but no site-wide type, and the connector knows it can't manage options", async () => {
+    const wp = fakeWordPress({ caps: { manage_options: false } });
+    await connectWordPress(db, siteId, input(wp), wp.fetch);
+    const stored = await row();
+    expect(stored.capabilities).toContain("redirect");
+    for (const type of SITE_WIDE) expect(stored.capabilities).not.toContain(type);
+    const c = await connectorForSite(db, siteId, wp.fetch);
+    for (const type of SITE_WIDE) expect(c.supports(type as never)).toBe(false);
+    expect((await getConnectionSummary(db, siteId))!.note).toBeNull();
+  });
+
+  it("leaves robots.txt out when the site has a real robots.txt", async () => {
+    const wp = fakeWordPress();
+    wp.state.robots.physical = true;
+    await connectWordPress(db, siteId, input(wp), wp.fetch);
+    const stored = await row();
+    expect(stored.capabilities).not.toContain("robots_txt");
+    expect(stored.capabilities).toContain("llms_txt");
+  });
+
+  it("refresh recomputes capabilities from the current status", async () => {
+    const wp = fakeWordPress({ plugin: { version: "1.0.0", seo: "yoast" } });
+    await connectWordPress(db, siteId, input(wp), wp.fetch);
+    const firstChecked = (await row()).lastCheckedAt!;
+    expect((await row()).capabilities).not.toContain("robots_txt");
+
+    wp.state.plugin = { version: "1.1.0", seo: "rankmath" };
+    wp.state.llms.physical = true;
+    wp.calls.length = 0;
+    const summary = await refreshConnection(db, siteId, wp.fetch);
+    expect(wp.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /wp-json/wp/v2/users/me",
+      "GET /wp-json/hui/v1/status",
+    ]);
+    expect(summary).toMatchObject({ status: "active", pluginVersion: "1.1.0", seoPlugin: "rankmath", note: null });
+    const stored = await row();
+    expect(stored.capabilities).toEqual(expect.arrayContaining(["robots_txt", "seo_template", "redirect", "slug_change"]));
+    expect(stored.capabilities).not.toContain("llms_txt");
+    expect(stored.lastCheckedAt!.getTime()).toBeGreaterThanOrEqual(firstChecked.getTime());
+
+    // The user was demoted to Editor.
+    wp.state.caps.manage_options = false;
+    await refreshConnection(db, siteId, wp.fetch);
+    for (const type of SITE_WIDE) expect((await row()).capabilities).not.toContain(type);
+  });
+
+  it("refresh marks the connection broken on a rejected login or lost capabilities", async () => {
+    const wp = fakeWordPress();
+    await connectWordPress(db, siteId, input(wp), wp.fetch);
+    wp.state.caps.edit_others_posts = false;
+    expect(await refreshConnection(db, siteId, wp.fetch)).toMatchObject({
+      status: "error",
+      lastError: "That WordPress user can't edit posts and pages. Use an Administrator or Editor account.",
+    });
+
+    const other = fakeWordPress({ password: "zzzz zzzz zzzz zzzz zzzz zzzz" });
+    await db.update(connections).set({ status: "active", lastError: null });
+    expect(await refreshConnection(db, siteId, other.fetch)).toMatchObject({
+      status: "error",
+      lastError: "WordPress didn't accept that username and application password.",
+    });
+  });
+
+  it("refresh keeps the stored connection as it is when WordPress is unreachable", async () => {
+    const wp = fakeWordPress();
+    await connectWordPress(db, siteId, input(wp), wp.fetch);
+    const before = await row();
+    wp.setIntercept(() => new Response("x", { status: 503 }));
+    expect(await refreshConnection(db, siteId, wp.fetch)).toMatchObject({ status: "active", lastError: null });
+    expect(await row()).toEqual(before);
+  });
+
+  it("refresh does nothing without an active connection", async () => {
+    const wp = fakeWordPress();
+    expect(await refreshConnection(db, siteId, wp.fetch)).toBeNull();
+    await connectWordPress(db, siteId, input(wp), wp.fetch);
+    await disconnectWordPress(db, siteId);
+    wp.calls.length = 0;
+    expect(await refreshConnection(db, siteId, wp.fetch)).toMatchObject({ status: "disconnected" });
+    expect(wp.calls).toHaveLength(0);
   });
 });

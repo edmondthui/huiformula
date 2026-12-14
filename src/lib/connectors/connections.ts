@@ -10,13 +10,17 @@ import type { Db } from "@/lib/db/client";
 import { connections, sites } from "@/lib/db/schema";
 import type { ChangeType } from "@/lib/queue/types";
 import { ConnectorError } from "./types";
-import { capabilitiesFor, type SeoPlugin } from "./wordpress";
-import { AUTH_MESSAGE, wpClient, WpError } from "./wp-client";
+import { capabilitiesFor, versionAtLeast, type ConnectionStatus, type SeoPlugin } from "./wordpress";
+import { AUTH_MESSAGE, wpClient, WpError, type WpClient } from "./wp-client";
 
 export const CAPABILITY_MESSAGE =
   "That WordPress user can't edit posts and pages. Use an Administrator or Editor account.";
 export const PLUGIN_MISSING_MESSAGE =
   "Connected. Install the HUI Connector plugin to let HUI change SEO titles, descriptions, canonicals, schema and redirects.";
+/** Settings note while the plugin is older than 1.1.0 (no site-level endpoints). */
+export const PLUGIN_UPDATE_MESSAGE =
+  "Update the HUI Connector plugin to let HUI change robots.txt, llms.txt, redirects and title templates.";
+const SITE_ENDPOINTS_SINCE = "1.1.0";
 export const SUBFOLDER_MESSAGE =
   "HUI can't connect to WordPress installed in a subfolder yet. Use a site where WordPress runs at the main address.";
 export const wrongHostMessage = (domain: string) =>
@@ -47,13 +51,20 @@ export interface ConnectionSummary {
   capabilities: ChangeType[];
   lastCheckedAt: Date | null;
   lastError: string | null;
+  /** Something for the owner to do in Settings (for example update the plugin); null when nothing. */
+  note: string | null;
 }
 
 export interface PluginStatus {
   pluginVersion: string | null;
   seoPlugin: SeoPlugin | null;
   canManageOptions: boolean;
+  physicalRobotsTxt: boolean;
+  physicalLlmsTxt: boolean;
 }
+
+const pluginNote = (pluginVersion: string | null): string | null =>
+  pluginVersion !== null && !versionAtLeast(pluginVersion, SITE_ENDPOINTS_SINCE) ? PLUGIN_UPDATE_MESSAGE : null;
 
 const bare = (host: string) => host.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
 
@@ -87,7 +98,13 @@ function normalizeWpUrl(input: string, site: { url: string; domain: string }): s
 
 /** Reads `/hui/v1/status`. A missing route (or a reply that isn't the plugin's) means "not installed". */
 export async function readPluginStatus(client: ReturnType<typeof wpClient>): Promise<PluginStatus> {
-  const none: PluginStatus = { pluginVersion: null, seoPlugin: null, canManageOptions: false };
+  const none: PluginStatus = {
+    pluginVersion: null,
+    seoPlugin: null,
+    canManageOptions: false,
+    physicalRobotsTxt: false,
+    physicalLlmsTxt: false,
+  };
   let status: unknown;
   try {
     status = await client.get("/hui/v1/status");
@@ -104,6 +121,27 @@ export async function readPluginStatus(client: ReturnType<typeof wpClient>): Pro
     pluginVersion: s.version,
     seoPlugin: SEO_PLUGINS.includes(s.seo as SeoPlugin) ? (s.seo as SeoPlugin) : "none",
     canManageOptions: s.canManageOptions === true,
+    physicalRobotsTxt: s.physicalRobotsTxt === true,
+    physicalLlmsTxt: s.physicalLlmsTxt === true,
+  };
+}
+
+/**
+ * Who the user is and what the plugin says: null when the user lacks the capabilities HUI
+ * needs. Without the plugin, `manage_options` comes from the user's own capabilities (the
+ * tagline needs only core settings).
+ */
+async function inspect(client: WpClient): Promise<ConnectionStatus | null> {
+  const me = await client.get("/wp/v2/users/me", { context: "edit" });
+  const caps = (typeof me === "object" && me !== null ? (me as Record<string, unknown>).capabilities : null) as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  if (!caps || typeof caps !== "object" || !REQUIRED_CAPS.every((cap) => caps[cap] === true)) return null;
+  const status = await readPluginStatus(client);
+  return {
+    ...status,
+    canManageOptions: status.pluginVersion !== null ? status.canManageOptions : caps.manage_options === true,
   };
 }
 
@@ -133,18 +171,12 @@ export async function connectWordPress(
     return { ok: false, error: "Enter your WordPress username and application password." };
   }
 
-  let status: PluginStatus;
+  let status: ConnectionStatus;
   try {
     const client = wpClient({ wpUrl, wpUser, password }, fetch);
-    const me = await client.get("/wp/v2/users/me", { context: "edit" });
-    const caps = (typeof me === "object" && me !== null ? (me as Record<string, unknown>).capabilities : null) as
-      | Record<string, unknown>
-      | null
-      | undefined;
-    if (!caps || typeof caps !== "object" || !REQUIRED_CAPS.every((cap) => caps[cap] === true)) {
-      return { ok: false, error: CAPABILITY_MESSAGE };
-    }
-    status = await readPluginStatus(client);
+    const inspected = await inspect(client);
+    if (!inspected) return { ok: false, error: CAPABILITY_MESSAGE };
+    status = inspected;
     // A test read: HUI must be able to see raw post content, or no content change can work.
     const posts = await client.get("/wp/v2/posts", { context: "edit", per_page: 1, _fields: "id,content" });
     if (!Array.isArray(posts)) return { ok: false, error: "HUI couldn't read posts from WordPress." };
@@ -173,7 +205,54 @@ export async function connectWordPress(
     .values({ siteId, ...values })
     .onConflictDoUpdate({ target: connections.siteId, set: values });
   const pluginInstalled = status.pluginVersion !== null;
-  return { ok: true, pluginInstalled, message: pluginInstalled ? null : PLUGIN_MISSING_MESSAGE };
+  return { ok: true, pluginInstalled, message: pluginInstalled ? pluginNote(status.pluginVersion) : PLUGIN_MISSING_MESSAGE };
+}
+
+/**
+ * Re-reads the user and `/hui/v1/status` and recomputes `capabilities` (plugin updated, user
+ * demoted, a real robots.txt added). Called before a proposal run. A rejected login or lost
+ * capabilities mark the connection broken; an unreachable WordPress leaves it as it was.
+ * Returns the summary afterwards, or null when the site has no connection.
+ */
+export async function refreshConnection(
+  db: Db,
+  siteId: string,
+  fetch: FetchLike = safeFetch,
+): Promise<ConnectionSummary | null> {
+  const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
+  if (!row) return null;
+  if (row.platform !== "wordpress" || row.status !== "active") return getConnectionSummary(db, siteId);
+  let password: string;
+  try {
+    password = decryptSecret(row.secretEnc);
+  } catch {
+    await markConnectionError(db, siteId, "HUI couldn't read the saved WordPress password. Connect WordPress again.");
+    return getConnectionSummary(db, siteId);
+  }
+  try {
+    const status = await inspect(wpClient({ wpUrl: row.wpUrl, wpUser: row.wpUser, password }, fetch));
+    if (!status) {
+      await markConnectionError(db, siteId, CAPABILITY_MESSAGE);
+    } else {
+      await db
+        .update(connections)
+        .set({
+          pluginVersion: status.pluginVersion,
+          seoPlugin: status.seoPlugin,
+          capabilities: capabilitiesFor(status),
+          lastCheckedAt: new Date(),
+        })
+        .where(eq(connections.siteId, siteId));
+    }
+  } catch (err) {
+    if (err instanceof ConnectorError && err.authFailed) {
+      await markConnectionError(db, siteId, AUTH_MESSAGE);
+    } else if (!(err instanceof ConnectorError)) {
+      throw err;
+    }
+    // Anything else (WordPress down, a redirect): keep the last known capabilities.
+  }
+  return getConnectionSummary(db, siteId);
 }
 
 /** Keeps the row (so Settings can show it was connected) but destroys the stored password. */
@@ -198,6 +277,7 @@ export async function getConnectionSummary(db: Db, siteId: string): Promise<Conn
     capabilities: row.capabilities,
     lastCheckedAt: row.lastCheckedAt,
     lastError: row.lastError,
+    note: row.status === "disconnected" ? null : pluginNote(row.pluginVersion),
   };
 }
 

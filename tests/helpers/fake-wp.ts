@@ -40,6 +40,10 @@ export interface FakeWpOptions {
   caps?: Record<string, boolean>;
 }
 
+/** What WordPress + an SEO plugin serve at /robots.txt when HUI has stored nothing. */
+export const DEFAULT_ROBOTS = (origin: string) =>
+  `User-agent: *\nDisallow: /wp-admin/\nAllow: /wp-admin/admin-ajax.php\n\nSitemap: ${origin}/sitemap_index.xml\n`;
+
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const wpError = (status: number, code: string, message: string, data: Record<string, unknown> = {}) =>
@@ -77,6 +81,12 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
     tags: new Map<number, string>(),
     redirects: new Map<string, string>(),
     pageOnFront: 0,
+    /** Stored raw, as WordPress does after `esc_html`. */
+    tagline: "Just another WordPress site",
+    robots: { text: null as string | null, physical: false, discouraged: false },
+    llms: { text: null as string | null, physical: false, /** false: the web server never passes /llms.txt to WordPress. */ reachable: true },
+    /** Title templates per SEO plugin option (only yoast and rankmath have any). */
+    templates: { post: "%%title%% %%sep%% %%sitename%%" as string | null, page: null as string | null },
     nextTermId: 100,
   };
   const calls: FakeCall[] = [];
@@ -130,9 +140,32 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
     return json(200, items);
   };
 
+  function fileState(robots: boolean) {
+    if (robots) {
+      const { text, physical, discouraged } = state.robots;
+      return { text, physical, discouraged, serving: text !== null && !physical && !discouraged };
+    }
+    const { text, physical } = state.llms;
+    return { text, physical, serving: text !== null && !physical };
+  }
+
+  function publicFile(path: string): Response {
+    const text = (body: string) => new Response(body, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
+    const notFound = () => new Response("<html>Not found</html>", { status: 404, headers: { "content-type": "text/html" } });
+    if (path === "/robots.txt") {
+      if (state.robots.physical) return text("User-agent: *\nDisallow: /private/\n");
+      if (state.robots.discouraged) return text("User-agent: *\nDisallow: /\n");
+      return text(state.robots.text !== null ? `${state.robots.text}\n` : DEFAULT_ROBOTS(origin));
+    }
+    if (state.llms.physical) return text("# Real file\n");
+    if (!state.llms.reachable || state.llms.text === null) return notFound();
+    return text(`${state.llms.text}\n`);
+  }
+
   function route(call: FakeCall, url: URL): Response {
     const q = url.searchParams;
     const path = call.path;
+    if (call.method === "GET" && (path === "/robots.txt" || path === "/llms.txt")) return publicFile(path);
     const expected = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
     if (call.authorization !== expected) {
       return wpError(401, "rest_not_logged_in", "You are not currently logged in.");
@@ -145,7 +178,17 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
 
     if (r === "/wp/v2/settings") {
       if (!state.caps.manage_options) return wpError(403, "rest_forbidden", "Sorry, you are not allowed to do that.");
-      return json(200, { show_on_front: state.pageOnFront ? "page" : "posts", page_on_front: state.pageOnFront });
+      if (call.method === "POST" && typeof body.description === "string") {
+        // sanitize_option('blogdescription'): kses, then esc_html.
+        const v = mangle ? mangle("description", body.description) : body.description;
+        state.tagline = v.replace(/<[^>]*>/g, "").replace(/&/g, "&amp;").replace(/'/g, "&#039;").replace(/"/g, "&quot;");
+      }
+      return json(200, {
+        title: "Shop",
+        description: state.tagline,
+        show_on_front: state.pageOnFront ? "page" : "posts",
+        page_on_front: state.pageOnFront,
+      });
     }
 
     const list = /^\/wp\/v2\/(posts|pages)$/.exec(r);
@@ -199,8 +242,8 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
         wp: "6.8",
         seo: state.plugin.seo,
         canManageOptions: state.caps.manage_options,
-        physicalRobotsTxt: false,
-        physicalLlmsTxt: false,
+        physicalRobotsTxt: state.robots.physical,
+        physicalLlmsTxt: state.llms.physical,
       });
     }
 
@@ -225,7 +268,53 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
       return json(200, { id, ...m });
     }
 
+    const siteWide = ["/hui/v1/robots", "/hui/v1/llms", "/hui/v1/templates", "/hui/v1/redirects"];
+    if (siteWide.includes(r) && /^1\.0\./.test(state.plugin.version)) {
+      return wpError(404, "rest_no_route", "No route was found matching the URL and request method.");
+    }
+
+    if (r === "/hui/v1/robots" || r === "/hui/v1/llms") {
+      if (!state.caps.manage_options) return wpError(403, "hui_forbidden", "Changing robots.txt or llms.txt needs an Administrator.");
+      const file = r === "/hui/v1/robots" ? state.robots : state.llms;
+      if (call.method === "POST") {
+        if (!("text" in body)) return wpError(400, "hui_no_fields", "Send text (an empty string removes it).");
+        const raw = body.text === null ? "" : String(body.text);
+        const text = (mangle ? mangle(r.slice(8), raw) : raw).replace(/\r\n?/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").trim();
+        if (text !== "" && file.physical) {
+          return wpError(409, "hui_physical_file", "A real file exists in the site root, so WordPress cannot serve this one.", { physical: true });
+        }
+        file.text = text === "" ? null : text;
+      }
+      return json(200, fileState(r === "/hui/v1/robots"));
+    }
+
+    if (r === "/hui/v1/templates") {
+      if (!state.caps.manage_options) return wpError(403, "hui_forbidden", "Changing SEO title templates needs an Administrator.");
+      const seo = state.plugin.seo;
+      const supported = seo === "yoast" || seo === "rankmath";
+      if (call.method === "POST") {
+        if (!supported) {
+          return wpError(409, "hui_templates_unsupported", "Title templates can only be changed with Yoast SEO or Rank Math.", { supported: false });
+        }
+        for (const which of ["post", "page"] as const) {
+          if (!(which in body)) continue;
+          const sent = body[which] === null ? "" : String(body[which]).trim();
+          const stored = mangle ? mangle(`template_${which}`, sent) : sent;
+          state.templates[which] = stored === "" ? null : stored;
+          if (stored !== sent) {
+            return wpError(500, "hui_write_failed", `The ${which} title template was not saved as sent.`, {
+              stored: { post: state.templates.post, page: state.templates.page },
+            });
+          }
+        }
+      }
+      return json(200, supported ? { supported, seo, post: state.templates.post, page: state.templates.page } : { supported, seo });
+    }
+
     if (r === "/hui/v1/redirects") {
+      if (!state.caps.edit_others_posts) {
+        return wpError(403, "hui_forbidden", "Managing redirects needs a user who can edit other people's posts (Editor or Administrator).");
+      }
       if (call.method === "GET") {
         return json(200, [...state.redirects.entries()].map(([from, to]) => ({ from, to, created: "2026-12-14T00:00:00Z" })));
       }
@@ -237,6 +326,7 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
         );
         if (live) return wpError(409, "hui_redirect_live_page", "That path is a published page on this site. Only missing pages can be redirected.");
         const toPath = normPath(new URL(to).pathname);
+        if (toPath === from) return wpError(409, "hui_redirect_loop", "A path cannot be redirected to itself.");
         for (const [otherFrom, otherTo] of state.redirects) {
           if (otherFrom === from) continue;
           if (otherFrom === toPath || normPath(new URL(otherTo).pathname) === from) {

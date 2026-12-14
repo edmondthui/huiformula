@@ -162,9 +162,11 @@ describe("capabilitiesFor / supports", () => {
     }
   });
 
-  it("offers every page-level type with plugin 1.1.0, and no site-level type", () => {
+  it("offers every type to an Administrator with plugin 1.1.0 and Yoast", () => {
     const { c } = setup();
-    for (const type of CHANGE_TYPES) expect(c.supports(type)).toBe(!SITE_LEVEL.includes(type));
+    for (const type of CHANGE_TYPES) expect(c.supports(type)).toBe(true);
+    // Site-level types need a whole-site target, not a page.
+    for (const type of SITE_LEVEL) expect(c.supports(type, { url: "https://shop.example/a/", objectType: "post", objectId: 1 })).toBe(false);
   });
 
   it("does not offer noindex on AIOSEO sites", () => {

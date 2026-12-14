@@ -69,7 +69,17 @@ export interface WpClient {
   get<T = unknown>(route: string, query?: Query): Promise<T>;
   post<T = unknown>(route: string, body: Record<string, unknown>, query?: Query): Promise<T>;
   del<T = unknown>(route: string, query?: Query): Promise<T>;
+  /**
+   * A public file at the site root, fetched like a visitor would (no Authorization header).
+   * Redirects are not followed: a 3xx comes back as its status with an empty body.
+   */
+  getPublic(file: PublicFile, query?: Query): Promise<{ status: number; text: string }>;
 }
+
+export type PublicFile = "/robots.txt" | "/llms.txt";
+const PUBLIC_FILES: PublicFile[] = ["/robots.txt", "/llms.txt"];
+/** Public files are small; a bigger reply is cut off rather than held in memory whole. */
+const PUBLIC_MAX_CHARS = 200_000;
 
 /** `https://host` for a connection URL; null unless it is exactly an https origin on the default port. */
 export function wpOrigin(wpUrl: string): string | null {
@@ -167,7 +177,13 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
       throw new WpError(authFailed ? AUTH_MESSAGE : FORBIDDEN_MESSAGE, status, code, { authFailed });
     }
     if (status === 429 || status >= 500) {
-      throw new WpError(`WordPress isn't responding right now (HTTP ${status}).`, status, code, { transient: true });
+      throw new WpError(
+        `WordPress isn't responding right now (HTTP ${status}).`,
+        status,
+        code,
+        { transient: true },
+        code?.startsWith("hui_") ? (err.data ?? null) : null,
+      );
     }
     const detail = code?.startsWith("hui_") ? plain(err.message, secrets) : "";
     throw new WpError(
@@ -179,8 +195,29 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
     );
   }
 
+  async function getPublic(file: PublicFile, query?: Query): Promise<{ status: number; text: string }> {
+    if (!PUBLIC_FILES.includes(file)) throw new ConnectorError("HUI built a WordPress request it won't send.");
+    const url = new URL(file, origin);
+    for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, String(v));
+    if (url.origin !== origin) throw new ConnectorError("HUI built a WordPress request it won't send.");
+    try {
+      const res = await fetch(url.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(WP_TIMEOUT_MS),
+        headers: { Accept: "text/plain" },
+      });
+      const text = res.status >= 300 && res.status < 400 ? "" : (await res.text()).slice(0, PUBLIC_MAX_CHARS);
+      return { status: res.status, text };
+    } catch (err) {
+      if (err instanceof BlockedRequestError) throw new ConnectorError(BLOCKED_MESSAGE);
+      throw new ConnectorError(`Could not reach ${file} on the site.`, { transient: true });
+    }
+  }
+
   return {
     origin,
+    getPublic,
     get: (route, query) => request("GET", route, query),
     post: (route, body, query) => request("POST", route, query, body),
     del: (route, query) => request("DELETE", route, query),
