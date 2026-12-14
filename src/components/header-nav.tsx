@@ -115,22 +115,25 @@ export function HeaderNav({ authPill, authMenuItem }: { authPill: React.ReactNod
     <>
       <ScrollProgress />
       <Shell scrolled={scrolled || open}>
-        <Brand />
-        <ul className="hidden items-center gap-1 xl:flex">
-          {LINKS.map((l) => (
-            <li key={l.href}><NavItem link={l} active={isActive(pathname, l.href)} /></li>
-          ))}
-        </ul>
+        {/* Two links read as part of the brand's group; centred, they floated in empty space. */}
+        <div className="flex min-w-0 items-center gap-6">
+          <Brand />
+          <ul className="hidden items-center gap-1 border-l border-ink-600/70 pl-5 lg:flex">
+            {LINKS.map((l) => (
+              <li key={l.href}><NavItem link={l} active={isActive(pathname, l.href)} /></li>
+            ))}
+          </ul>
+        </div>
         <div className="flex shrink-0 items-center gap-2">
           {authPill}
-          <AuditCta href={isHome ? "#audit" : "/#audit"} size="nav" className="hidden xl:inline-flex" label="Free SEO audit" />
+          <AuditCta href={isHome ? "#audit" : "/#audit"} size="nav" className="hidden lg:inline-flex" label="Free SEO audit" />
           <button
             type="button"
             aria-label={open ? "Close menu" : "Open menu"}
             aria-expanded={open}
             aria-controls="mobile-menu"
             onClick={() => setOpen((v) => !v)}
-            className="flex h-10 items-center justify-center gap-2 rounded-full border border-ink-500 bg-ink-900/70 px-3 text-fog-100 backdrop-blur-md transition-colors hover:border-accent-500/40 hover:text-accent-400 xl:hidden"
+            className="flex h-10 items-center justify-center gap-2 rounded-full border border-ink-500 bg-ink-900/70 px-3 text-fog-100 backdrop-blur-md transition-colors hover:border-accent-500/40 hover:text-accent-400 lg:hidden"
           >
             <span aria-hidden className="relative flex h-3 w-4 flex-col justify-between">
               <span className={cn("block h-0.5 w-full origin-center rounded-full bg-current transition-transform duration-300", open && "translate-y-[5px] rotate-45")} />
@@ -142,7 +145,7 @@ export function HeaderNav({ authPill, authMenuItem }: { authPill: React.ReactNod
         </div>
       </Shell>
       {open ? (
-        <div id="mobile-menu" className="fixed inset-x-4 top-[calc(var(--nav-height)+0.25rem)] z-40 sm:inset-x-6 xl:hidden">
+        <div id="mobile-menu" className="fixed inset-x-4 top-[calc(var(--nav-height)+0.25rem)] z-40 sm:inset-x-6 lg:hidden">
           <div className="glass-strong mx-auto max-w-7xl rounded-3xl p-3 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
             <ul className="flex flex-col gap-1">
               {LINKS.map((l) => (

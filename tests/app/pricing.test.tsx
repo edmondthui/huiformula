@@ -8,6 +8,8 @@ import PricingPage from "@/app/pricing/page";
 import { VerifyNotice } from "@/components/pricing/verify-notice";
 
 const card = (name: string) => screen.getByRole("heading", { level: 3, name }).closest("article") as HTMLElement;
+/** The card's big price, read as one string (amount and unit are separate spans), e.g. "$1,290/yr". */
+const price = (name: string) => card(name).querySelector("[data-price]")?.textContent;
 
 beforeEach(() => vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_123"));
 afterEach(() => vi.unstubAllEnvs());
@@ -17,7 +19,7 @@ describe("pricing page", () => {
     render(<PricingPage searchParams={Promise.resolve({})} />);
     for (let i = 0; i < 2; i++) {
       const dfy = card("Done-for-you");
-      expect(within(dfy).getByText("from $799/site/mo")).toBeTruthy();
+      expect(price("Done-for-you")).toBe("from $799/site/mo");
       expect(within(dfy).getByText("8 articles/site/month, human-reviewed")).toBeTruthy();
       expect(within(dfy).getByText("We run HUI for you: fixes, articles and a monthly report")).toBeTruthy();
       expect(dfy.querySelector("form")).toBeNull();
@@ -29,15 +31,16 @@ describe("pricing page", () => {
   it("defaults to Annual and shows annual prices", () => {
     render(<PricingPage searchParams={Promise.resolve({})} />);
     expect(screen.getByRole("radio", { name: "Annual" }).getAttribute("aria-checked")).toBe("true");
-    expect(within(card("Pro")).getByText(/\$1,290\/yr/)).toBeTruthy();
-    expect(within(card("Starter")).getByText(/\$490\/yr \(2 months free\)/)).toBeTruthy();
+    expect(price("Pro")).toBe("$1,290/yr");
+    expect(price("Starter")).toBe("$490/yr");
+    expect(screen.getByText("Annual billing: 2 months free")).toBeTruthy();
   });
 
   it("switches to Monthly", async () => {
     render(<PricingPage searchParams={Promise.resolve({})} />);
     await userEvent.click(screen.getByRole("radio", { name: "Monthly" }));
-    expect(within(card("Pro")).getByText(/\$129\/mo/)).toBeTruthy();
-    expect(within(card("Pro")).queryByText(/\/yr/)).toBeNull();
+    expect(price("Pro")).toBe("$129/mo");
+    expect(card("Pro").textContent).not.toMatch(/\/yr/);
     expect(within(card("Agency")).queryByText(/Founding Agency/)).toBeNull();
   });
 
@@ -53,7 +56,7 @@ describe("pricing page", () => {
     render(<PricingPage searchParams={Promise.resolve({})} />);
     await userEvent.click(screen.getByRole("radio", { name: "Monthly" }));
     const agency = card("Agency");
-    expect(within(agency).getByText("$279/mo")).toBeTruthy();
+    expect(price("Agency")).toBe("$279/mo");
     expect(within(agency).getByText("+$19/site/mo after 10 sites")).toBeTruthy();
     expect(within(agency).queryByText(/Founding Agency/)).toBeNull();
   });
@@ -71,7 +74,7 @@ describe("pricing page", () => {
     expect(document.activeElement).toBe(monthly);
     expect(monthly.getAttribute("tabindex")).toBe("0");
     expect(annual.getAttribute("tabindex")).toBe("-1");
-    expect(within(card("Pro")).getByText(/\$129\/mo/)).toBeTruthy();
+    expect(price("Pro")).toBe("$129/mo");
 
     await userEvent.keyboard("{ArrowRight}"); // wraps to the first
     expect(annual.getAttribute("aria-checked")).toBe("true");
@@ -105,7 +108,7 @@ describe("pricing page", () => {
   it("billing not configured: prices stay, Choose buttons become one waitlist form, Book a call stays", async () => {
     vi.stubEnv("STRIPE_SECRET_KEY", "");
     render(<PricingPage searchParams={Promise.resolve({})} />);
-    expect(within(card("Pro")).getByText(/\$1,290\/yr/)).toBeTruthy();
+    expect(price("Pro")).toBe("$1,290/yr");
     expect(screen.queryByRole("button", { name: /^Choose / })).toBeNull();
     for (const name of ["Starter", "Pro", "Agency"]) expect(card(name).querySelector("form")).toBeNull();
     expect(screen.getByText("Paid plans open soon. Leave your email and we'll tell you the day they do.")).toBeTruthy();
@@ -113,7 +116,7 @@ describe("pricing page", () => {
     expect(screen.getByRole("button", { name: "Notify me" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Book a call" }).getAttribute("href")).toBe("mailto:hello@huiformula.com?subject=Done-for-you");
     await userEvent.click(screen.getByRole("radio", { name: "Monthly" }));
-    expect(within(card("Pro")).getByText(/\$129\/mo/)).toBeTruthy();
+    expect(price("Pro")).toBe("$129/mo");
   });
 
   it("billing configured: every plan has its Choose button", () => {
