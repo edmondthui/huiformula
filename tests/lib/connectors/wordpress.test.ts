@@ -450,6 +450,18 @@ describe("content types", () => {
     await failure(c.write!("image_alt", t({ imageSrc: "https://shop.example/nope.jpg" }), "x"));
   });
 
+  it("image_alt: undoing back to no alt removes the attribute instead of leaving alt=\"\"", async () => {
+    const { c, t, post } = withPost();
+    const tt = t({ imageSrc: IMG });
+    await c.write!("image_alt", tt, "A burr grinder");
+    await c.write!("image_alt", tt, null);
+    expect(post.content).toBe(CONTENT);
+    expect(await c.read("image_alt", tt)).toEqual({ ok: true, value: null });
+    // An image that had a deliberate empty alt keeps it.
+    await c.write!("image_alt", tt, "");
+    expect(post.content).toBe(CONTENT.replace("<img src=", '<img alt="" src='));
+  });
+
   it("broken_link_fix: unwraps the link and can put it back", async () => {
     const { c, t, post } = withPost();
     const tt = t({ linkHref: "https://dead.example/gone", anchorText: "dead resource" });

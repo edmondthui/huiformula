@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { normalizeValue } from "@/lib/connectors/values";
+import { normalizeValue, robotsHides } from "@/lib/connectors/values";
+
+describe("robotsHides", () => {
+  it("only a whole noindex or none directive hides a page", () => {
+    for (const v of ["noindex", "NOINDEX, follow", "none", "index,none", "googlebot: noindex", "max-image-preview:large, noindex"]) expect(robotsHides(v)).toBe(true);
+    for (const v of [null, undefined, "", "index, follow", "max-image-preview:none", "max-snippet:-1, max-image-preview:none, max-video-preview:-1", "nofollow", "noarchive", "unavailable_after: none"]) {
+      expect(robotsHides(v)).toBe(false);
+    }
+  });
+});
 
 describe("normalizeValue", () => {
   it("passes null through and treats blank as null", () => {

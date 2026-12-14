@@ -211,6 +211,14 @@ describe("NO_LLMS_TXT", () => {
     snap(`${ORIGIN}/about/`, { title: null, metaDescription: null }),
   ];
 
+  it("a page with max-image-preview:none (what SEO plugins print by default) is not taken for hidden", () => {
+    const withPreview = pages.map((p) => (p.url === `${ORIGIN}/beans/` ? { ...p, robotsMeta: "index, follow, max-image-preview:none, max-snippet:-1" } : p));
+    const [spec] = deterministicDrafts([f("NO_LLMS_TXT")], withPreview, site());
+    const text = spec.build(null)!.value;
+    expect(text).toContain(`${ORIGIN}/beans/`);
+    expect(text).not.toContain(`${ORIGIN}/hidden/`);
+  });
+
   it("builds llms.txt from the crawl: name, home description, indexable 2xx pages", () => {
     const [spec] = deterministicDrafts([f("NO_LLMS_TXT")], pages, site());
     expect(spec).toMatchObject({ type: "llms_txt", url: `${ORIGIN}/` });

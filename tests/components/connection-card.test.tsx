@@ -1,10 +1,11 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ConnectionSummary } from "@/lib/connectors/connections";
 import type { ChangeType } from "@/lib/queue/types";
 
+const connectWp = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; wpUrl?: string; wpUser?: string }> => ({})));
 vi.mock("@/app/sites/[siteId]/settings/actions", () => ({
-  connectWp: vi.fn(async () => ({})),
+  connectWp,
   disconnectWp: vi.fn(),
   saveAutoTypes: vi.fn(),
 }));
@@ -36,13 +37,35 @@ describe("ConnectionCard", () => {
     expect((screen.getByLabelText("Username") as HTMLInputElement).defaultValue).toBe("");
     const pw = screen.getByLabelText("Application Password") as HTMLInputElement;
     expect(pw.type).toBe("password");
-    expect(pw.autocomplete).toBe("off");
+    expect(pw.autocomplete).toBe("new-password");
     expect(pw.defaultValue).toBe("");
     expect(pw.maxLength).toBe(200);
     expect(screen.getByText("Create one in WordPress under Users → Profile → Application Passwords.")).toBeTruthy();
     expect(screen.getByRole("link", { name: /HUI Connector plugin/ }).getAttribute("href")).toBe("/downloads/hui-connector.zip");
     expect(screen.getByRole("button", { name: "Connect WordPress" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+  });
+
+  it("after a refusal the address and username come back as typed; the password field stays empty", async () => {
+    connectWp.mockResolvedValueOnce({ error: "WordPress didn't accept that username and application password.", wpUrl: "https://www.shop.example", wpUser: "edmond" });
+    card(null);
+    fireEvent.change(screen.getByLabelText("WordPress address"), { target: { value: "https://www.shop.example" } });
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "edmond" } });
+    fireEvent.change(screen.getByLabelText("Application Password"), { target: { value: PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/didn't accept/));
+    expect((screen.getByLabelText("WordPress address") as HTMLInputElement).defaultValue).toBe("https://www.shop.example");
+    expect((screen.getByLabelText("Username") as HTMLInputElement).defaultValue).toBe("edmond");
+    expect((screen.getByLabelText("Application Password") as HTMLInputElement).defaultValue).toBe("");
+    expect(document.body.innerHTML).not.toContain(PASSWORD);
+  });
+
+  it("the plugin download line names every fix type that needs the plugin", () => {
+    card(null);
+    const line = screen.getByRole("link", { name: /HUI Connector plugin/ }).parentElement!.textContent!;
+    for (const word of ["SEO titles", "descriptions", "canonicals", "search visibility", "structured data", "redirects", "URL changes", "robots.txt", "llms.txt", "title templates"]) {
+      expect(line).toContain(word);
+    }
   });
 
   it("a disconnected connection shows the form again", () => {

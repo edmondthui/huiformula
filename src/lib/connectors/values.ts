@@ -78,6 +78,22 @@ function normalizeTextFile(raw: string): string {
     .trimEnd();
 }
 
+const VALUED_DIRECTIVE = /^(max-snippet|max-image-preview|max-video-preview|unavailable_after)\s*:/;
+
+/**
+ * True when a robots meta or X-Robots-Tag value hides the page: a whole `noindex` or `none`
+ * directive (optionally for one crawler, `googlebot: noindex`). `max-image-preview:none` and
+ * the like are not.
+ */
+export function robotsHides(value: string | null | undefined): boolean {
+  return (value ?? "")
+    .toLowerCase()
+    .split(",")
+    .map((d) => d.trim())
+    .filter((d) => !VALUED_DIRECTIVE.test(d))
+    .some((d) => /^(noindex|none)$/.test(d.replace(/^[a-z0-9_-]+\s*:\s*/, "")));
+}
+
 function normalizeNoindex(raw: string): string {
   const v = raw.trim().toLowerCase();
   return /\bnoindex\b/.test(v) || v === "true" || v === "1" ? "noindex" : "index";

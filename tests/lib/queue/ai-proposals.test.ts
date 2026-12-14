@@ -443,7 +443,7 @@ describe("prompts", () => {
     const thin = snap("/thin/", { wordCount: 100, h2: ["About us"] });
     const broken = snap("/gone/", { status: 404 });
     const linker = snap("/linker/", { internalLinks: [broken.url] });
-    const connector = fake({ read: (type) => ({ ok: true, value: type === "content_edit" ? "<p>We roast.</p>" : null }) });
+    const connector = fake({ platform: "wordpress", read: (type) => ({ ok: true, value: type === "content_edit" ? "<p>We roast.</p>" : null }) });
     const { calls, generate } = fakeGenerate(() => ({}));
     await proposer(generate).propose(
       ctxFor([...findings, f("THIN_CONTENT", "/thin/"), f("INVALID_JSON_LD", "/p1/"), f("BROKEN_PAGE", "/gone/")], [page, thin, broken, linker], connector),
@@ -655,8 +655,13 @@ describe("redirects", () => {
         { fromUrl: `${ORIGIN}/unlinked/`, toUrl: `${ORIGIN}/beans/` },
       ],
     }));
-    const res = await proposer(generate).propose(ctxFor(pages.filter((p) => p.status === 404).map((p) => f("BROKEN_PAGE", new URL(p.url).pathname)), pages));
+    const broken = pages.filter((p) => p.status === 404).map((p) => f("BROKEN_PAGE", new URL(p.url).pathname));
+    const res = await proposer(generate).propose(ctxFor(broken, pages, fake({ platform: "wordpress" })));
     expect(callsTo(calls, P.REDIRECT_SYSTEM)[0].prompt).not.toContain("/unlinked/");
+    // Where HUI can't add redirects (a manual site), the draft could never be stored: no call is paid for.
+    const manual = fakeGenerate(() => ({ redirects: [] }));
+    await proposer(manual.generate).propose(ctxFor(broken, pages, fake({ platform: "manual" })));
+    expect(callsTo(manual.calls, P.REDIRECT_SYSTEM)).toHaveLength(0);
     expect(byType(res.drafts, "redirect")).toEqual([
       expect.objectContaining({ target: { ...siteTarget(`${ORIGIN}/`), fromPath: "/old-beans" }, proposedValue: `${ORIGIN}/beans/`, findingCode: "BROKEN_PAGE" }),
     ]);
@@ -893,7 +898,7 @@ describe("review round 1", () => {
       snap("/mugs/"),
     ];
     const { calls, generate } = fakeGenerate(() => ({ redirects: [{ fromUrl: `${ORIGIN}/old/`, toUrl: "https://other.example/beans/" }] }));
-    const res = await proposer(generate).propose(ctxFor([f("BROKEN_PAGE", "/old/")], pages));
+    const res = await proposer(generate).propose(ctxFor([f("BROKEN_PAGE", "/old/")], pages, fake({ platform: "wordpress" })));
     expect(callsTo(calls, P.REDIRECT_SYSTEM)[0].prompt).not.toContain("other.example");
     expect(byType(res.drafts, "redirect")).toEqual([]);
   });

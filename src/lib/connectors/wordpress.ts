@@ -26,7 +26,7 @@ import {
   markedBlockState,
   phraseState,
   replaceSection,
-  setImageAlt,
+  removeImageAlt, setImageAlt,
   setMarkedBlock,
   unlinkPhrase,
   unwrapLink,
@@ -481,7 +481,8 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     switch (type) {
       case "image_alt":
         if (!t.imageSrc) return null;
-        return setImageAlt(raw, t.imageSrc, sanitizeAlt(value), siteBase);
+        // null: back to no alt attribute at all (an undo); "" keeps a deliberate empty alt.
+        return value === null ? removeImageAlt(raw, t.imageSrc, siteBase) : setImageAlt(raw, t.imageSrc, sanitizeAlt(value), siteBase);
       case "broken_link_fix": {
         if (!t.linkHref || empty(value)) return null;
         const link = getLink(raw, t.linkHref, siteBase);

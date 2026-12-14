@@ -42,7 +42,8 @@ export function connectionNotes(s: ConnectionSummary): string[] {
 function PluginDownload() {
   return (
     <p className="text-sm text-muted-foreground">
-      For SEO titles, descriptions, canonicals, schema and redirects, install the{" "}
+      For SEO titles, descriptions, canonicals, search visibility, structured data, redirects, URL changes, robots.txt, llms.txt and title
+      templates, install the{" "}
       <a href={PLUGIN_ZIP} className="underline underline-offset-4" download>
         HUI Connector plugin (.zip)
       </a>{" "}

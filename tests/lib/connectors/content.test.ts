@@ -6,6 +6,7 @@ import {
   getSection,
   linkPhrase,
   replaceSection,
+  removeImageAlt,
   setImageAlt,
   setMarkedBlock,
   unlinkPhrase,
@@ -88,6 +89,16 @@ describe("image alt", () => {
     expect(setImageAlt(html, src, "Bee", BASE)).toBe(
       '<p>x</p><img alt="Bee" src="/wp-content/uploads/b.png">',
     );
+  });
+
+  it("removeImageAlt takes the attribute away (not alt=\"\"), wherever it sits, and leaves the rest as written", () => {
+    expect(removeImageAlt('<p>x</p><img src="/a.jpg" alt="Old alt" width="3">', "/a.jpg")).toBe('<p>x</p><img src="/a.jpg" width="3">');
+    expect(removeImageAlt('<img alt="Old" src="/a.jpg"/>', "/a.jpg")).toBe('<img src="/a.jpg"/>');
+    expect(removeImageAlt("<img src='/a.jpg'\n  alt=''>", "/a.jpg")).toBe("<img src='/a.jpg'>");
+    expect(removeImageAlt('<img src="/a.jpg">', "/a.jpg")).toBe('<img src="/a.jpg">');
+    expect(getImageAlt(removeImageAlt('<img src="/a.jpg" alt="x">', "/a.jpg")!, "/a.jpg")).toEqual({ alt: null });
+    expect(removeImageAlt('<img src="/a.jpg" alt="1"><img src="/a.jpg" alt="2">', "/a.jpg")).toBeNull();
+    expect(removeImageAlt('<img src="/a.jpg" alt="1">', "/nope.jpg")).toBeNull();
   });
 
   it("refuses two identical srcs and missing images", () => {

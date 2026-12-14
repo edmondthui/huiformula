@@ -15,6 +15,9 @@ import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 /** What the connect form shows after a refused connect. Never holds the password. */
 export interface ConnectWpState {
   error?: string;
+  /** What was typed, given back after a refusal so the form isn't emptied. Never the password. */
+  wpUrl?: string;
+  wpUser?: string;
 }
 
 const MAX_URL = 300;
@@ -73,7 +76,7 @@ export async function connectWp(siteId: string, _prev: ConnectWpState, formData:
   if (appPassword.length > MAX_PASSWORD) return { error: "That application password is too long." };
 
   const result = await connectWordPress(db, siteId, { wpUrl, wpUser, appPassword });
-  if (!result.ok) return { error: sanitizeError(result.error, [appPassword, appPassword.trim()]) };
+  if (!result.ok) return { error: sanitizeError(result.error, [appPassword, appPassword.trim()]), wpUrl, wpUser };
 
   // A new login may apply fewer types than the last one: keep only what it can still apply.
   const [settings] = await db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId));

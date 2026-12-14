@@ -110,14 +110,15 @@ describe("connectWp", () => {
 
   it("a refusal comes back as state, without the password", async () => {
     const res = await connectWp(siteId, {}, form({ appPassword: "wrong pass word 1234" }));
-    expect(res).toEqual({ error: "WordPress didn't accept that username and application password." });
+    // The address and username come back so the form isn't emptied; the password never does.
+    expect(res).toEqual({ error: "WordPress didn't accept that username and application password.", wpUrl: wp.origin, wpUser: wp.user });
     expect(JSON.stringify(res)).not.toContain("wrong pass word 1234");
     expect(await conn()).toBeUndefined();
   });
 
   it("another host's address is refused before any request", async () => {
     const res = await connectWp(siteId, {}, form({ wpUrl: "https://evil.example" }));
-    expect(res).toEqual({ error: "That address isn't this site. Use the WordPress address for shop.example." });
+    expect(res).toMatchObject({ error: "That address isn't this site. Use the WordPress address for shop.example.", wpUrl: "https://evil.example" });
     expect(wp.calls).toHaveLength(0);
   });
 

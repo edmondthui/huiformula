@@ -55,6 +55,12 @@ describe("AiKeyPanel", () => {
     expect(screen.getByText(/\$0\.0123 \(estimated\)/)).toBeTruthy();
     expect(screen.getByText("Cost estimate unavailable")).toBeTruthy();
   });
+  it("names run types as the product does", () => {
+    render(<AiKeyPanel {...base} summary={summary} runs={[run({ type: "audit" }), run({ runId: "r2", type: "proposal" })]} />);
+    expect(screen.getByText("Full audit")).toBeTruthy();
+    expect(screen.getByText("Proposed fixes")).toBeTruthy();
+    expect(screen.queryByText("proposal")).toBeNull();
+  });
   it("shows flash messages", () => {
     render(<AiKeyPanel {...base} flash="saved" />);
     expect(screen.getByRole("status").textContent).toMatch(/saved/i);

@@ -13,6 +13,9 @@ const PROVIDERS: ReadonlyArray<{ id: ProviderId; label: string }> = [
   { id: "openai_compatible", label: "OpenAI-compatible" },
 ];
 
+/** Product names for the runs that use the owner's key. */
+const RUN_TYPE_LABEL: Partial<Record<string, string>> = { audit: "Full audit", proposal: "Proposed fixes" };
+
 const FLASH: Record<string, { text: string; error?: boolean }> = {
   saved: { text: "Your AI key was checked and saved." },
   removed: { text: "Your AI key was removed." },
@@ -117,7 +120,7 @@ export function AiKeyPanel({
                 <tr key={r.runId} className="border-t">
                   <td className="py-1 pr-3">{r.createdAt.toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" })}</td>
                   <td className="py-1 pr-3">{r.siteDomain}</td>
-                  <td className="py-1 pr-3">{r.type}</td>
+                  <td className="py-1 pr-3">{RUN_TYPE_LABEL[r.type] ?? r.type}</td>
                   <td className="py-1 pr-3">{r.tokensUsed.toLocaleString("en-US")}</td>
                   <td className="py-1">{cost(r.estimatedCostUsd)}</td>
                 </tr>

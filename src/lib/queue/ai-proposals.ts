@@ -29,7 +29,7 @@ import { escapeHtml } from "@/lib/connectors/content";
 import { linkedForm } from "@/lib/connectors/html-fields";
 import { sanitizePlainText } from "@/lib/connectors/sanitize";
 import { ConnectorError } from "@/lib/connectors/types";
-import { normalizeValue } from "@/lib/connectors/values";
+import { normalizeValue, robotsHides } from "@/lib/connectors/values";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, auditReports, gscWindows, runs } from "@/lib/db/schema";
@@ -89,7 +89,7 @@ const collapse = (s: string) => s.replace(/\s+/g, " ").trim();
 const termKey = (s: string) => collapse(s).toLowerCase();
 const is2xx = (p: PageSnapshot) => p.status >= 200 && p.status <= 299;
 const isHtml = (p: PageSnapshot) => p.contentType === null || /html/i.test(p.contentType);
-const noindex = (p: PageSnapshot) => [p.robotsMeta, p.xRobotsTag].some((v) => /\b(noindex|none)\b/i.test(v ?? ""));
+const noindex = (p: PageSnapshot) => [p.robotsMeta, p.xRobotsTag].some(robotsHides);
 const canonicalElsewhere = (p: PageSnapshot) => p.canonical !== null && p.canonical.trim() !== "" && trimSlash(p.canonical.trim()) !== trimSlash(p.url);
 /** Live HTML pages whose URL fits a prompt unclipped (the model echoes URLs back). */
 const live = (p: PageSnapshot) => is2xx(p) && isHtml(p) && !noindex(p) && estimateTokens(p.url) <= P.URL_MAX_TOKENS;
@@ -383,7 +383,8 @@ function plan(ctx: PlanContext): Plan {
     broken.push(p);
   }
   const candidates = ok.filter((p) => onSite(p) && p.url.length <= 200 && !canonicalElsewhere(p) && new URL(p.url).search === "").slice(0, PROPOSAL_CAPS.redirectCandidates);
-  const redirects = broken.length > 0 && candidates.length > 0 ? { broken, candidates } : null;
+  // Only where HUI can add the redirect itself: elsewhere the draft could never be stored (a redirect can't be read from a page).
+  const redirects = canDo(ctx, "redirect") && broken.length > 0 && candidates.length > 0 ? { broken, candidates } : null;
 
   const slugs = canDo(ctx, "slug_change")
     ? ok

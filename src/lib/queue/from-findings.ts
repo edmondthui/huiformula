@@ -8,7 +8,7 @@ import * as cheerio from "cheerio";
 import { AI_CRAWLERS } from "@/lib/crawl/robots";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import { sanitizeLlmsTxt, sanitizeRobotsTxt } from "@/lib/connectors/sanitize";
-import { normalizeValue } from "@/lib/connectors/values";
+import { normalizeValue, robotsHides } from "@/lib/connectors/values";
 import { sitemapLines } from "@/lib/connectors/wordpress";
 import { checkEditedValue } from "./items";
 import type { ChangeTarget, ChangeType } from "./types";
@@ -51,7 +51,7 @@ const trimSlash = (u: string) => u.replace(/\/+$/, "");
 const collapse = (s: string) => s.replace(/\s+/g, " ").trim();
 const is2xx = (p: PageSnapshot) => p.status >= 200 && p.status <= 299;
 /** `noindex`, or `none` (= noindex, nofollow), in the robots meta tag or header. */
-const noindex = (p: PageSnapshot) => [p.robotsMeta, p.xRobotsTag].some((v) => /\b(noindex|none)\b/i.test(v ?? ""));
+const noindex = (p: PageSnapshot) => [p.robotsMeta, p.xRobotsTag].some(robotsHides);
 /** The page names another URL as its main version. */
 const canonicalElsewhere = (p: PageSnapshot) => p.canonical !== null && p.canonical.trim() !== "" && trimSlash(p.canonical.trim()) !== trimSlash(p.url);
 const isHtml = (p: PageSnapshot) => p.contentType === null || /html/i.test(p.contentType);

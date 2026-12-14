@@ -262,6 +262,21 @@ export function setImageAlt(html: string, src: string, alt: string, baseUrl?: st
   return splice(html, at, at, ` ${attr}`);
 }
 
+/**
+ * Takes the image's `alt` attribute away (an undo back to "no alt attribute"; `alt=""` would
+ * mark the image as decorative instead). The html as it is when there is none; null when the
+ * image isn't there exactly once.
+ */
+export function removeImageAlt(html: string, src: string, baseUrl?: string): string | null {
+  const img = findImage(html, src, baseUrl);
+  if (!img) return null;
+  const existing = img.sourceCodeLocation!.attrs?.alt;
+  if (!existing) return html;
+  let start = existing.startOffset;
+  while (start > 0 && /\s/.test(html[start - 1])) start--;
+  return splice(html, start, existing.endOffset, "");
+}
+
 // ---------------------------------------------------------------- links
 
 function findLinks(root: HNode, href: string, baseUrl?: string): HNode[] {
