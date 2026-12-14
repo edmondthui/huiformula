@@ -102,7 +102,7 @@ describe("wpClient", () => {
 
   it("treats a 403 that rejects the login, or has no REST error, as authFailed", async () => {
     const { wp, conn } = setup();
-    for (const code of ["rest_not_logged_in", "incorrect_password", "invalid_username", "application_passwords_disabled"]) {
+    for (const code of ["rest_not_logged_in", "rest_cannot_access", "incorrect_password", "invalid_username", "application_passwords_disabled"]) {
       wp.setIntercept(() => wp.wpError(403, code, "no"));
       expect((await failure(wpClient(conn, wp.fetch).get("/wp/v2/posts"))).authFailed).toBe(true);
     }

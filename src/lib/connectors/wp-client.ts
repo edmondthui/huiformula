@@ -24,6 +24,9 @@ export const FORBIDDEN_MESSAGE = "WordPress didn't let that user do this.";
  */
 const AUTH_CODES = new Set([
   "rest_not_logged_in",
+  // Security plugins send this when REST is blocked for the request's user (for example the
+  // Authorization header was stripped): every request fails, not one item.
+  "rest_cannot_access",
   "incorrect_password",
   "invalid_username",
   "invalid_email",
