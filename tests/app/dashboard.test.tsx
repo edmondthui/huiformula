@@ -86,4 +86,15 @@ describe("DashboardContent", () => {
     render(await DashboardContent({ add: { reason: "bogus" } }));
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("links Your AI key for beta users only", async () => {
+    getSessionUser.mockResolvedValue({ id: "u2", email: "beta@example.com" });
+    listSiteCards.mockResolvedValue([site]);
+    const a = render(await DashboardContent());
+    expect(screen.getByRole("link", { name: "Your AI key" }).getAttribute("href")).toBe("/account/ai");
+    a.unmount();
+    getSessionUser.mockResolvedValue({ id: "u1", email: "me@example.com" });
+    render(await DashboardContent());
+    expect(screen.queryByRole("link", { name: "Your AI key" })).toBeNull();
+  });
 });

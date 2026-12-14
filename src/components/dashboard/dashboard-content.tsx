@@ -8,6 +8,14 @@ import { isBetaUser } from "@/lib/beta";
 import { listSiteCards, type SiteCard as SiteCardData } from "@/lib/dashboard/sites";
 import { db } from "@/lib/db/client";
 
+function AiKeyLink() {
+  return (
+    <p className="text-sm">
+      <Link href="/account/ai" className="font-medium underline underline-offset-4">Your AI key</Link>
+    </p>
+  );
+}
+
 export function DashboardView({ cards, beta, add }: { cards: SiteCardData[]; beta: boolean; add?: { reason?: AddSiteReason; siteId?: string } }) {
   if (cards.length === 0) {
     return (
@@ -15,7 +23,10 @@ export function DashboardView({ cards, beta, add }: { cards: SiteCardData[]; bet
         <h1 className="font-heading text-2xl font-semibold">Audit your first site</h1>
         <p className="mt-2 text-sm text-muted-foreground">HUI scores your site and shows what to fix first.</p>
         {beta ? (
-          <AddSiteForm reason={add?.reason} siteId={add?.siteId} />
+          <>
+            <AddSiteForm reason={add?.reason} siteId={add?.siteId} />
+            <AiKeyLink />
+          </>
         ) : (
           <Link href="/#audit" className="mt-4 inline-flex h-10 items-center rounded-full bg-cta px-5 text-sm font-semibold text-cta-foreground hover:bg-cta-hover">
             Run a free audit
@@ -33,6 +44,7 @@ export function DashboardView({ cards, beta, add }: { cards: SiteCardData[]; bet
         ))}
       </ul>
       {beta ? <AddSiteForm reason={add?.reason} siteId={add?.siteId} /> : null}
+      {beta ? <AiKeyLink /> : null}
     </div>
   );
 }
