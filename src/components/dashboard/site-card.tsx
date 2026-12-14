@@ -35,7 +35,7 @@ function dailyLabel(daily: SiteCardData["daily"]): string {
 
 export function SiteCard({ card }: { card: SiteCardData }) {
   return (
-    <li className="rounded-xl border bg-card px-5 py-4">
+    <li className="rounded-xl border bg-card px-5 py-4 tiny:py-3">
       <h2 className="font-heading text-lg font-semibold">
         <Link href={`/sites/${card.siteId}`} className="break-all underline-offset-4 hover:underline">
           {card.domain}

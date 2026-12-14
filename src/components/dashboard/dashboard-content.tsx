@@ -29,7 +29,7 @@ function AiKeyLink() {
 export function DashboardView({ cards, paid, inactive = false, add }: { cards: SiteCardData[]; paid: boolean; inactive?: boolean; add?: AddSiteNotice }) {
   if (cards.length === 0) {
     return (
-      <section className="rounded-xl border bg-card px-5 py-8">
+      <section className="rounded-xl border bg-card px-5 py-8 short:py-6 squat:py-6">
         <h1 className="font-heading text-2xl font-semibold">Audit your first site</h1>
         <p className="mt-2 text-sm text-muted-foreground">HUI scores your site and shows what to fix first.</p>
         {inactive ? <InactiveNotice /> : null}
@@ -47,10 +47,10 @@ export function DashboardView({ cards, paid, inactive = false, add }: { cards: S
     );
   }
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 short:space-y-4 tiny:space-y-3 squat:space-y-4">
       <h1 className="font-heading text-2xl font-semibold">Your sites</h1>
       {inactive ? <InactiveNotice /> : null}
-      <ul className="space-y-4">
+      <ul className="space-y-4 short:space-y-3 tiny:space-y-2 squat:space-y-3">
         {cards.map((c) => (
           <SiteCard key={c.siteId} card={c} />
         ))}

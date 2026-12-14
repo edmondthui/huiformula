@@ -58,7 +58,7 @@ export function AddSiteForm({ notice: n }: { notice?: AddSiteNotice }) {
   const confirming = n?.reason === "confirm_extra_site" && !!n.url;
   return (
     <>
-      <form action={addSite} className="mt-4 space-y-3 rounded-xl border bg-card px-5 py-4">
+      <form action={addSite} className="mt-4 space-y-3 rounded-xl border bg-card px-5 py-4 short:mt-3 tiny:py-3">
         <label htmlFor="add-site-url" className="block text-sm font-medium">Add a site</label>
         <div className="flex flex-col gap-2 sm:flex-row">
           <input

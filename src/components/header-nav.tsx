@@ -11,12 +11,8 @@ import { AuditCta } from "@/components/home/audit-cta";
 type NavLink = { href: string; label: string; featured?: boolean };
 
 const LINKS: NavLink[] = [
-  { href: "/", label: "Home" },
-  { href: "/#how", label: "How it works" },
-  { href: "/#benefits", label: "What you get" },
   { href: "/case-studies/snack-plushies", label: "Case study", featured: true },
   { href: "/pricing", label: "Pricing" },
-  { href: "/#faq", label: "FAQ" },
 ];
 
 // Every link carries a 1px border (transparent unless styled) so the active state never changes its size.
