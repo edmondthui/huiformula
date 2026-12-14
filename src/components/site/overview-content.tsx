@@ -1,4 +1,6 @@
+import { LatestAuditCard } from "@/components/site/latest-audit";
 import { DailyReadoutView, MissedRunBanner, ScoreTrend } from "@/components/site/readout";
+import { latestAuditFor } from "@/lib/dashboard/sites";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView } from "@/lib/daily/view";
 import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
@@ -10,9 +12,11 @@ export async function OverviewContent({ params }: { params: Promise<{ siteId: st
   const { user } = await requireSiteContext(siteId, `/sites/${siteId}`);
   const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, hasPaidAccess(await getAccountEntitlement(db, user)));
   if (!view) notFound();
+  const audit = await latestAuditFor(db, siteId);
   return (
     <div className="space-y-6">
       {view.missedRun ? <MissedRunBanner missedRun={view.missedRun} /> : null}
+      <LatestAuditCard audit={audit} />
       {view.latestReadout ? (
         <DailyReadoutView readout={view.latestReadout} />
       ) : (
