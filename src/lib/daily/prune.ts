@@ -1,11 +1,24 @@
-import { and, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
-import { dailyReadouts, freeAuditClaims, gscDailyTotals, pageChanges, pageSnapshots, session, verification } from "@/lib/db/schema";
+import {
+  articles,
+  dailyReadouts,
+  freeAuditClaims,
+  gscDailyTotals,
+  interviewMessages,
+  pageChanges,
+  pageSnapshots,
+  runs,
+  session,
+  verification,
+} from "@/lib/db/schema";
 
 const BATCH = 5000;
 const DAY_MS = 86_400_000;
 const CHANGES_RETENTION_DAYS = 90;
 const READOUTS_RETENTION_DAYS = 90;
+/** Interview transcripts: 90 days after publishing; unfinished interviews: 90 days untouched. */
+const TRANSCRIPT_RETENTION_DAYS = 90;
 const GSC_TOTALS_RETENTION_DAYS = 480;
 /** Free audit claims hold the requester's IP address: kept 12 months. */
 const CLAIMS_RETENTION_DAYS = 365;
@@ -39,12 +52,14 @@ async function untilEmpty(deleteBatch: () => Promise<number>): Promise<number> {
  * snapshots of audit runs other than each site's latest 2 (only pipeline.ts writes them, nothing
  * reads them), page changes and daily readouts older than 90 days (keeping each site's latest
  * readout), Search Console daily totals older than 480 days, free audit claims older than 12 months,
- * and Better Auth sessions and verification tokens that have expired.
+ * Better Auth sessions and verification tokens that have expired, interview transcripts of articles
+ * published more than 90 days ago (the article row stays), and unfinished interviews untouched for
+ * 90 days (deleted with their article row, which frees the topic).
  */
 export async function pruneSiteData(
   db: Db,
   now: Date,
-): Promise<{ snapshots: number; changes: number; readouts: number; claims: number; sessions: number; verifications: number }> {
+): Promise<{ snapshots: number; changes: number; readouts: number; claims: number; sessions: number; verifications: number; transcripts: number; interviews: number }> {
   const cutoff = (days: number) => new Date(now.getTime() - days * DAY_MS);
 
   const snapshots = await untilEmpty(async () => {
@@ -130,5 +145,48 @@ export async function pruneSiteData(
     return rows.length;
   });
 
-  return { snapshots, changes, readouts, claims, sessions, verifications };
+  const transcriptsCutoff = cutoff(TRANSCRIPT_RETENTION_DAYS);
+  const transcripts = await untilEmpty(async () => {
+    const rows = await db
+      .delete(interviewMessages)
+      .where(
+        inArray(
+          interviewMessages.id,
+          db
+            .select({ id: interviewMessages.id })
+            .from(interviewMessages)
+            .where(
+              sql`${interviewMessages.articleId} IN (SELECT id FROM articles WHERE status = 'published' AND updated_at < ${transcriptsCutoff.toISOString()}::timestamptz)`,
+            )
+            .limit(BATCH),
+        ),
+      )
+      .returning({ id: interviewMessages.id });
+    return rows.length;
+  });
+
+  // Same order as deleteArticle in lib/articles/items.ts: clear the run links, then messages, then the row.
+  const interviews = await untilEmpty(async () => {
+    const stale = await db
+      .select({ id: articles.id })
+      .from(articles)
+      .where(
+        and(
+          eq(articles.status, "interviewing"),
+          sql`coalesce((SELECT max(created_at) FROM interview_messages WHERE article_id = ${articles.id}), ${articles.createdAt}) < ${transcriptsCutoff.toISOString()}::timestamptz`,
+        ),
+      )
+      .limit(500);
+    if (stale.length === 0) return 0;
+    const ids = stale.map((a) => a.id);
+    await db.transaction(async (tx) => {
+      await tx.update(runs).set({ articleId: null }).where(inArray(runs.articleId, ids));
+      await tx.update(articles).set({ runId: null }).where(inArray(articles.id, ids));
+      await tx.delete(interviewMessages).where(inArray(interviewMessages.articleId, ids));
+      await tx.delete(articles).where(inArray(articles.id, ids));
+    });
+    return ids.length;
+  });
+
+  return { snapshots, changes, readouts, claims, sessions, verifications, transcripts, interviews };
 }

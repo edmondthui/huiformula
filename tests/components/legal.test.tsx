@@ -29,6 +29,13 @@ describe("legal pages", () => {
     ).toBe("https://developers.google.com/terms/api-services-user-data-policy");
   });
 
+  it("describes the voice and story files and the 90-day transcript rule", () => {
+    render(<PrivacyPage />);
+    expect(screen.getAllByText(/voice file/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/story file/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/transcript.*90 days/)).toBeTruthy();
+  });
+
   it("renders the terms of service", () => {
     render(<TermsPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Terms of Service" })).toBeTruthy();
