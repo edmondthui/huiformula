@@ -21,6 +21,30 @@ describe("pageKind", () => {
   ])("%s -> %s", (url, kind) => expect(pageKind(url, site)).toBe(kind));
 });
 
+describe("pageKind edge cases", () => {
+  const site = "https://shop.example/";
+  it.each([
+    ["https://shop.example/collections/news/products/x", "product"],
+    ["https://shop.example/collections/blog", "collection"],
+    ["https://shop.example/blog/page/2", "collection"],
+    ["https://shop.example/blog/tag/x", "collection"],
+    ["https://shop.example/blog/category/x", "collection"],
+    ["https://shop.example/blogs/news/tagged/x", "collection"],
+    ["https://shop.example/2024/", "collection"],
+    ["https://shop.example/2024/05/", "collection"],
+  ])("%s -> %s", (url, kind) => expect(pageKind(url, site)).toBe(kind));
+  it("unparseable or relative URLs are other", () => {
+    expect(pageKind("/blog/x", site)).toBe("other");
+    expect(pageKind("not a url", site)).toBe("other");
+  });
+  it("is relative to the site's base path (GitHub project pages)", () => {
+    const gh = "https://user.github.io/repo/";
+    expect(pageKind("https://user.github.io/repo/", gh)).toBe("home");
+    expect(pageKind("https://user.github.io/repo/blog/x", gh)).toBe("article");
+    expect(pageKind("https://user.github.io/other/blog/x", gh)).toBe("other");
+  });
+});
+
 it("isBlogLikePath matches /blogs/ and dated paths", () => {
   expect(isBlogLikePath("/blogs/news/x")).toBe(true);
   expect(isBlogLikePath("/2023/01/x")).toBe(true);

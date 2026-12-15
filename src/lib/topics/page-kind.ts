@@ -28,28 +28,61 @@ function pathOf(url: string): string {
   }
 }
 
-export function pageKind(url: string, siteUrl: string): PageKind {
-  void siteUrl;
-  const segs = pathOf(url)
+function segmentsOf(path: string): string[] {
+  return path
     .split("/")
     .filter(Boolean)
-    .map((s) => s.toLowerCase());
+    .map((s) => {
+      try {
+        return decodeURIComponent(s).toLowerCase();
+      } catch {
+        return s.toLowerCase();
+      }
+    });
+}
+
+/** Segments after a blog listing name that mean a pagination or taxonomy page, not a post. */
+const TAXONOMY_SEGMENTS = new Set(["page", "tag", "tagged", "category", "categories", "author"]);
+const YEAR_RE = /^(19|20)\d\d$/;
+
+export function pageKind(url: string, siteUrl: string): PageKind {
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return "other";
+  }
+  let segs = segmentsOf(path);
+  const base = segmentsOf(pathOf(siteUrl));
+  if (base.length > 0) {
+    if (!base.every((b, i) => segs[i] === b)) return "other";
+    segs = segs.slice(base.length);
+  }
   if (segs.length === 0) return "home";
   const first = segs[0];
 
-  // Blog-like: an article when a post segment follows the listing segment, otherwise the blog index.
-  const at = segs.findIndex((s) => BLOG_SEGMENTS.has(s) || s === "blogs");
-  if (at >= 0) {
-    const rest = segs.length - at - 1;
-    const need = segs[at] === "blogs" ? 2 : 1;
-    return rest >= need ? "article" : "collection";
-  }
-  if (isBlogLikePath(`/${segs.join("/")}/`)) return "article";
-
-  if (LISTING_SEGMENTS.has(first)) return "collection";
+  // The first segment decides before any blog-like segment further down (/collections/news/products/x).
+  if (first === "collections") return segs[2] === "products" && segs.length > 3 ? "product" : "collection";
+  if (first === "category" || first === "product-category") return "collection";
   if (first === "products" || first === "product") return "product";
   if (first === "pages") return "page";
   if (OTHER_SEGMENTS.has(first)) return "other";
+
+  // Blog-like: an article only with a post segment after the listing name (and no pagination/taxonomy).
+  const at = segs.findIndex((s) => BLOG_SEGMENTS.has(s) || s === "blogs");
+  if (at >= 0) {
+    const post = segs.slice(at + (segs[at] === "blogs" ? 2 : 1));
+    if (post.length === 0 || TAXONOMY_SEGMENTS.has(post[0])) return "collection";
+    return "article";
+  }
+  // Dated archive: an article needs a slug after the date parts.
+  const y = segs.findIndex((s) => YEAR_RE.test(s));
+  if (y >= 0) {
+    let i = y + 1;
+    while (i < segs.length && /^\d{1,2}$/.test(segs[i])) i++;
+    return i < segs.length ? "article" : "collection";
+  }
+
   return segs.length <= 2 ? "page" : "other";
 }
 
