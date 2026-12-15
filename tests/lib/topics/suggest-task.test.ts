@@ -20,7 +20,7 @@ vi.mock("@/lib/db/client", () => ({
     return h.db;
   },
 }));
-vi.mock("@/lib/topics/suggest", () => ({ suggestTopics: h.suggest, TOPICS_TOKEN_BUDGET: 40_000 }));
+vi.mock("@/lib/topics/suggest", () => ({ suggestTopics: h.suggest, TOPICS_TOKEN_BUDGET: 60_000 }));
 
 import { TOPICS_FAILED_COPY } from "@/lib/topics/enqueue";
 import { suggestTopicsTask } from "@/trigger/suggest-topics";

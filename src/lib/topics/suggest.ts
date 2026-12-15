@@ -32,7 +32,7 @@ import { BLOG_LIKE_SQL, IMPROVABLE, pageKind, samePageKey, slugKey, type PageKin
 import { INTENTS, queryKey, TOPIC_KINDS, TOPIC_LIMITS, type Intent, type TopicKind } from "./types";
 
 export const TOPICS_TOKEN_BUDGET = 60_000;
-export const TOPICS_OUTPUT_TOKENS = 4_000;
+export const TOPICS_OUTPUT_TOKENS = 6_000;
 /** Context caps. */
 export const TOPIC_CONTEXT_CAPS = { pages: 100, h2sPerPage: 5, sitemapOnly: 300, queries: 50 } as const;
 
@@ -296,29 +296,32 @@ async function gscQueries(
     .from(gscWindows)
     .where(and(eq(gscWindows.siteId, siteId), eq(gscWindows.window, "current")));
   if (!window) return { queries: [], ranking };
-  const byQuery = new Map<string, { query: string; impressions: number; position: number; page: string }>();
+  // `position` is the query's overall best; `page`/`pagePosition` come from its best on-site row only.
+  const byQuery = new Map<string, { query: string; impressions: number; position: number; page: string; pagePosition: number }>();
   for (const row of window.rows) {
     if (typeof row.query !== "string" || row.query.trim() === "") continue;
     if (!Number.isFinite(row.impressions) || !Number.isFinite(row.position)) continue;
     const page = typeof row.page === "string" && isSitePage(row.page, siteUrl) ? canonical(row.page) : "";
-    const entry = byQuery.get(row.query);
-    if (entry) {
-      entry.impressions += row.impressions;
-      if (row.position < entry.position || (entry.page === "" && page !== "" && row.position === entry.position)) {
-        entry.position = row.position;
-        if (page !== "") entry.page = page;
-      }
-    } else {
-      byQuery.set(row.query, { query: row.query, impressions: row.impressions, position: row.position, page });
+    let entry = byQuery.get(row.query);
+    if (!entry) {
+      entry = { query: row.query, impressions: 0, position: row.position, page: "", pagePosition: Infinity };
+      byQuery.set(row.query, entry);
+    }
+    entry.impressions += row.impressions;
+    entry.position = Math.min(entry.position, row.position);
+    if (page !== "" && row.position < entry.pagePosition) {
+      entry.page = page;
+      entry.pagePosition = row.position;
     }
   }
   for (const q of byQuery.values()) {
     const key = queryKey(q.query);
     if (key === "" || q.page === "") continue;
     const best = ranking.get(key);
-    if (!best || q.position < best.position) ranking.set(key, { page: q.page, position: q.position });
+    if (!best || q.pagePosition < best.position) ranking.set(key, { page: q.page, position: q.pagePosition });
   }
   const queries = [...byQuery.values()]
+    .map(({ query, impressions, position, page }) => ({ query, impressions, position, page }))
     .filter((q) => q.position > 10)
     .sort((a, b) => b.impressions - a.impressions)
     .slice(0, TOPIC_CONTEXT_CAPS.queries);

@@ -102,7 +102,7 @@ describe("suggestTopics", () => {
     expect(res).toEqual({ outcome: "ran", inserted: 3 });
     expect(calls).toHaveLength(1);
     expect(calls[0].system).toBe(TOPICS_SYSTEM);
-    expect(calls[0].maxOutputTokens).toBe(4_000);
+    expect(calls[0].maxOutputTokens).toBe(6_000);
     const rows = await db.select().from(articleTopics).where(eq(articleTopics.siteId, siteId));
     expect(rows).toHaveLength(3);
     for (const row of rows) {
@@ -289,6 +289,30 @@ describe("buildTopicContext", () => {
     expect(c.ranking.get("ranks well on one page")).toEqual({ page: `${ORIGIN}/a/`, position: 5 });
     expect(c.ranking.get("exactly ten")).toEqual({ page: `${ORIGIN}/`, position: 10 });
     expect(c.ranking.has("previous only")).toBe(false);
+  });
+
+  it("takes the ranking page and its position from the best on-site row, in either row order", async () => {
+    const off = "https://other.example/x";
+    await currentGsc([
+      // Off-host row first (best overall), then the site's row.
+      gscRow("off first", 10, 3, off),
+      gscRow("off first", 10, 14, `${ORIGIN}/blog/a`),
+      // Site row first, then a better off-host row.
+      gscRow("site first", 10, 12, `${ORIGIN}/blog/b`),
+      gscRow("site first", 10, 2, off),
+    ]);
+    const c = await context();
+    expect(c.ranking.get("off first")).toEqual({ page: `${ORIGIN}/blog/a`, position: 14 });
+    expect(c.ranking.get("site first")).toEqual({ page: `${ORIGIN}/blog/b`, position: 12 });
+  });
+
+  it("keeps blog pages when a crawl has more than 100 other pages", async () => {
+    const pages = Array.from({ length: 110 }, (_, i) => snap(`/p${i}/`));
+    pages.push(snap("/blog/a-long-post-slug-that-sorts-last-by-length"));
+    await crawlRun("audit", pages);
+    const c = await context();
+    expect(c.pages).toHaveLength(100);
+    expect(c.pages[0]).toMatchObject({ url: `${ORIGIN}/blog/a-long-post-slug-that-sorts-last-by-length`, kind: "article" });
   });
 
   it("aggregates a query's rows (sum impressions, min position)", async () => {
