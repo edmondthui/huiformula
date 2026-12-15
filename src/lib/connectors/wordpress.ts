@@ -694,7 +694,7 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
 
   // -------------------------------------------------------------- new posts
 
-  async function createPost(input: NewPost): Promise<{ id: number; link: string }> {
+  async function createPost(input: NewPost): Promise<{ id: number; link: string; status?: string }> {
     const body: Record<string, unknown> = {
       title: input.title,
       content: input.html,
@@ -703,11 +703,39 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
       status: input.status,
     };
     if (input.categoryId !== null) body.categories = [input.categoryId];
-    const made = await client.post("/wp/v2/posts", body, { _fields: "id,link" });
+    const made = await client.post("/wp/v2/posts", body, { _fields: "id,link,status" });
     if (!isRecord(made) || !Number.isInteger(made.id) || (made.id as number) <= 0 || typeof made.link !== "string") {
       throw new ConnectorError(UNEXPECTED);
     }
-    return { id: made.id as number, link: made.link };
+    // WordPress may store another status than asked (a Contributor's post goes to `pending`).
+    return { id: made.id as number, link: made.link, ...(typeof made.status === "string" ? { status: made.status } : {}) };
+  }
+
+  /** WordPress's `date_gmt` (`2026-12-15T10:00:00`, no zone) as a Date; null when missing or malformed. */
+  function gmtDate(v: unknown): Date | null {
+    if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(v)) return null;
+    const d = new Date(`${v}Z`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  async function findPostBySlug(slug: string): Promise<{ id: number; link: string; title: string; dateGmt: Date | null }[]> {
+    const found = await client.get("/wp/v2/posts", { slug, status: "any", context: "edit", per_page: 10, _fields: "id,link,slug,title,date_gmt" });
+    if (!Array.isArray(found)) throw new ConnectorError(UNEXPECTED);
+    return found
+      .filter((p): p is Record<string, unknown> => isRecord(p) && Number.isInteger(p.id) && (p.id as number) > 0 && typeof p.link === "string" && p.slug === slug)
+      .map((p) => ({ id: p.id as number, link: p.link as string, title: rawOf(p.title) ?? "", dateGmt: gmtDate(p.date_gmt) }));
+  }
+
+  async function postStatus(id: number): Promise<string | null> {
+    if (!Number.isInteger(id) || id <= 0) refuse(UNMAPPED);
+    try {
+      const post = await client.get(`/wp/v2/posts/${id}`, { context: "edit", _fields: "id,status" });
+      if (!isRecord(post) || post.id !== id || typeof post.status !== "string") throw new ConnectorError(UNEXPECTED);
+      return post.status;
+    } catch (err) {
+      if (err instanceof WpError && (err.status === 404 || err.status === 410)) return null;
+      throw err;
+    }
   }
 
   async function trashPost(id: number): Promise<"trashed" | "gone"> {
@@ -1249,5 +1277,5 @@ export function wordpressConnector(conn: WordPressConn, fetch?: FetchLike): Conn
     return writeSlug(target, value);
   }
 
-  return { platform: "wordpress", supports, resolve, read, write, robotsTxt, categories, categoryOptions, createPost, trashPost };
+  return { platform: "wordpress", supports, resolve, read, write, robotsTxt, categories, categoryOptions, createPost, findPostBySlug, postStatus, trashPost };
 }

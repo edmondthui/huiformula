@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { Badge, Notice, Panel, TEXT_LINK } from "@/components/app/ui";
 import { ArticleChat, ChatTranscript } from "@/components/site/article-chat";
 import { ArticleProgress } from "@/components/site/article-progress";
+import { CategoryFallback, CategorySelect } from "@/components/site/article-category-picker";
 import { ArticleReview } from "@/components/site/article-review";
 import { ARTICLE_STATUS_BADGE } from "@/components/site/article-status";
 import { AutoRefresh } from "@/components/site/auto-refresh";
@@ -79,13 +80,24 @@ async function voicePending(siteId: string, view: ArticleView): Promise<boolean>
   return true;
 }
 
+/** WordPress's categories for the Edit form (at most CATEGORIES_TIMEOUT_MS); the chosen one is kept when they don't come. */
+async function CategoryPicker({ siteId, categoryId }: { siteId: string; categoryId: number | null }) {
+  const categories = await articleCategories(db, siteId);
+  return categories ? <CategorySelect categories={categories} categoryId={categoryId} /> : <CategoryFallback categoryId={categoryId} />;
+}
+
 /** Rendered inside the Articles `GatedTab`, so only for a paid owner of the site. */
 async function ArticleContent({ params, searchParams }: { params: Promise<{ siteId: string; articleId: string }>; searchParams: Promise<Query> }) {
   const [{ siteId, articleId }, query] = await Promise.all([params, searchParams]);
-  const found = await buildArticleView(db, siteId, articleId);
-  if (!found) notFound();
-  // The Edit form's category picker: only while the article can be edited and approved to WordPress.
-  const view = found.status === "ready" && found.platform === "wordpress" ? { ...found, categories: await articleCategories(db, siteId) } : found;
+  const view = await buildArticleView(db, siteId, articleId);
+  if (!view) notFound();
+  // The Edit form's category picker, streamed in its own boundary: WordPress can be slow, the article isn't.
+  const categoryPicker =
+    view.status === "ready" && view.platform === "wordpress" ? (
+      <Suspense fallback={<CategoryFallback categoryId={view.categoryId} />}>
+        <CategoryPicker siteId={siteId} categoryId={view.categoryId} />
+      </Suspense>
+    ) : undefined;
   const q = typeof query.q === "string" && Object.hasOwn(FLASH, query.q) && stillPending(query.q, view) ? FLASH[query.q] : null;
   const badge = ARTICLE_STATUS_BADGE[view.status];
 
@@ -132,7 +144,7 @@ async function ArticleContent({ params, searchParams }: { params: Promise<{ site
             </Notice>
           ) : null}
           {view.status === "ready" || view.status === "publishing" || view.status === "published" || view.status === "failed" ? (
-            <ArticleReview siteId={siteId} view={view} />
+            <ArticleReview siteId={siteId} view={view} categoryPicker={categoryPicker} />
           ) : null}
 
           {view.messages.length > 0 ? (

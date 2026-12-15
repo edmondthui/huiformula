@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { articleTopics, articles, connections, interviewMessages, runSteps, runs, sites, siteWritingProfiles } from "@/lib/db/schema";
 import type { Connector } from "@/lib/connectors/types";
-import { articleCategories, buildArticleView, voiceWait } from "@/lib/dashboard/article";
+import { articleCategories, buildArticleView, CATEGORIES_TIMEOUT_MS, voiceWait } from "@/lib/dashboard/article";
 import { createTestDb } from "../../helpers/db";
 
 let db: Db;
@@ -48,7 +48,7 @@ describe("buildArticleView", () => {
       { articleId: id, role: "assistant", content: "What do you do?", createdAt: at(2000) },
     ]);
     const v = await buildArticleView(db, siteId, id);
-    expect(v).toMatchObject({ status: "interviewing", readyToWrite: true, needsReply: true, voiceBuilt: false, progress: null, platform: "manual", categories: null });
+    expect(v).toMatchObject({ status: "interviewing", readyToWrite: true, needsReply: true, voiceBuilt: false, progress: null, platform: "manual" });
     expect(v!.topic).toEqual({ title: expect.stringMatching(/^Plush care/), intent: "commercial" });
     expect(v!.messages.map((m) => [m.role, m.content])).toEqual([
       ["assistant", "What do you do?"],
@@ -153,5 +153,18 @@ describe("articleCategories", () => {
     expect(await articleCategories(db, siteId, wordpress(async () => list))).toEqual(list);
     expect(await articleCategories(db, siteId, wordpress(async () => { throw new Error("down"); }))).toBeNull();
     expect(await articleCategories(db, siteId, async () => ({ platform: "manual" }) as unknown as Connector)).toBeNull();
+  });
+
+  it("gives up after its timeout so a slow WordPress never holds the picker", async () => {
+    vi.useFakeTimers();
+    try {
+      const slow = async () => ({ platform: "wordpress", categoryOptions: () => new Promise(() => {}) }) as unknown as Connector;
+      const result = articleCategories(db, siteId, slow);
+      await vi.advanceTimersByTimeAsync(CATEGORIES_TIMEOUT_MS);
+      expect(await result).toBeNull();
+      expect(CATEGORIES_TIMEOUT_MS).toBe(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

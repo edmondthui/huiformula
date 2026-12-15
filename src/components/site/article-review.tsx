@@ -1,7 +1,7 @@
 "use client";
 
 import { CheckCircle2, ExternalLink, XCircle } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 import { Badge, Detail, DetailList, INPUT, Notice, Panel, TEXT_LINK } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import {
   saveEdits,
   unpublish,
 } from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
+import { CategoryFallback } from "@/components/site/article-category-picker";
 import { ARTICLE_STATUS_BADGE } from "@/components/site/article-status";
 import { PARTIAL_PUBLISH_COPY } from "@/lib/articles/types";
 import type { ArticleView } from "@/lib/dashboard/article";
@@ -96,7 +97,7 @@ function ExportButtons({ html, slug }: { html: string; slug: string | null }) {
   );
 }
 
-function EditForm({ siteId, view }: { siteId: string; view: ArticleView }) {
+function EditForm({ siteId, view, categoryPicker }: { siteId: string; view: ArticleView; categoryPicker?: ReactNode }) {
   return (
     <details className="group rounded-xl border border-ink-700 [&_summary::-webkit-details-marker]:hidden">
       <summary className="cursor-pointer list-none px-4 py-3 text-sm font-medium text-fog-200 hover:text-fog-100">Edit</summary>
@@ -113,21 +114,7 @@ function EditForm({ siteId, view }: { siteId: string; view: ArticleView }) {
           Slug
           <input name="slug" required maxLength={75} defaultValue={view.slug ?? ""} className={`${INPUT} font-mono`} />
         </label>
-        {view.categories ? (
-          <label className="grid gap-1 text-xs font-medium text-fog-400">
-            Category
-            <select name="categoryId" defaultValue={view.categoryId === null ? "" : String(view.categoryId)} className={INPUT}>
-              <option value="">WordPress&apos;s default category</option>
-              {view.categories.map((c) => (
-                <option key={c.id} value={String(c.id)}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : view.categoryId !== null ? (
-          <input type="hidden" name="categoryId" value={String(view.categoryId)} />
-        ) : null}
+        {categoryPicker ?? <CategoryFallback categoryId={view.categoryId} />}
         <label className="grid gap-1 text-xs font-medium text-fog-400">
           Body (HTML)
           <textarea name="html" required rows={16} defaultValue={view.html ?? ""} className={`${INPUT} h-auto py-2 font-mono text-xs leading-relaxed`} />
@@ -142,10 +129,11 @@ function EditForm({ siteId, view }: { siteId: string; view: ArticleView }) {
 }
 
 /**
+ * `categoryPicker`: the Edit form's category field, streamed in by the page (see article-category-picker).
  * A written article: notices, the actions for its status, title/meta/slug, a preview of the
  * (sanitized) body, the self-review checklist and the plan it was written from.
  */
-export function ArticleReview({ siteId, view }: { siteId: string; view: ArticleView }) {
+export function ArticleReview({ siteId, view, categoryPicker }: { siteId: string; view: ArticleView; categoryPicker?: ReactNode }) {
   const { status } = view;
   const ready = status === "ready";
   const failed = status === "failed";
@@ -222,7 +210,7 @@ export function ArticleReview({ siteId, view }: { siteId: string; view: ArticleV
             </DetailList>
           </Panel>
 
-          {ready ? <EditForm siteId={siteId} view={view} /> : null}
+          {ready ? <EditForm siteId={siteId} view={view} categoryPicker={categoryPicker} /> : null}
 
           <Panel title="Preview" level={3} action={<Badge tone={ARTICLE_STATUS_BADGE[status].tone}>{ARTICLE_STATUS_BADGE[status].label}</Badge>}>
             <article className="article-preview max-w-none space-y-4 text-[15px] leading-relaxed text-fog-200 [&_a]:text-accent-400 [&_a]:underline [&_h2]:mt-6 [&_h2]:text-xl [&_h2]:font-semibold [&_h2]:text-fog-100 [&_h3]:mt-4 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:text-fog-100 [&_li]:ml-5 [&_ol]:list-decimal [&_ul]:list-disc">

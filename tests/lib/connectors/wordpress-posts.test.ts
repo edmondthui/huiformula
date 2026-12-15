@@ -110,3 +110,26 @@ describe("categoryOptions", () => {
     ]);
   });
 });
+
+describe("findPostBySlug", () => {
+  it("finds posts of any status but trash, with their raw title and UTC date", async () => {
+    const { wp, c } = setup();
+    wp.addPost({ id: 12, slug: "wash-a-plush", status: "draft", title: "Wash & dry", dateGmt: "2026-12-15T10:00:00" });
+    wp.addPost({ id: 13, slug: "wash-a-plush", status: "trash", title: "Old" });
+    wp.addPost({ id: 14, slug: "other", status: "publish" });
+    const found = await c.findPostBySlug!("wash-a-plush");
+    expect(found).toEqual([{ id: 12, link: wp.linkOf(wp.state.posts.get(12)!), title: "Wash & dry", dateGmt: new Date("2026-12-15T10:00:00Z") }]);
+    const url = new URL(wp.calls.at(-1)!.url);
+    expect(Object.fromEntries(url.searchParams)).toEqual({ slug: "wash-a-plush", status: "any", context: "edit", per_page: "10", _fields: "id,link,slug,title,date_gmt" });
+  });
+});
+
+describe("postStatus", () => {
+  it("reads a post's status; null when it no longer exists", async () => {
+    const { wp, c } = setup();
+    wp.addPost({ id: 12, slug: "a", status: "private" });
+    expect(await c.postStatus!(12)).toBe("private");
+    expect(new URL(wp.calls.at(-1)!.url).searchParams.get("_fields")).toBe("id,status");
+    expect(await c.postStatus!(99)).toBeNull();
+  });
+});

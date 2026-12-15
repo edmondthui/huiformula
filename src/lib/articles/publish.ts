@@ -9,7 +9,7 @@
  * run changes nothing. Errors shown to the owner are WordPress's (already fixed or scrubbed by the
  * client) scrubbed again of the site's password, or fixed copy. Nothing here logs article text.
  */
-import { and, eq, isNull, lt } from "drizzle-orm";
+import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { markConnectionError } from "@/lib/connectors/connections";
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
@@ -19,12 +19,14 @@ import type { Db } from "@/lib/db/client";
 import { articles, sites } from "@/lib/db/schema";
 import { secretsFor } from "@/lib/queue/apply";
 import type { ChangeTarget } from "@/lib/queue/types";
-import { PUBLISH_COPY } from "./copy";
+import { changedPostNote, PUBLISH_COPY } from "./copy";
 import { PARTIAL_PUBLISH_COPY } from "./types";
 
 /** A `publishing` article untouched this long is given back to the owner (the task retries for a few minutes at most). */
 export const PUBLISH_STUCK_AFTER_MS = 30 * 60_000;
 const MAX_ERROR = 300;
+/** Clock skew allowed between HUI and WordPress when adopting a post an earlier attempt created. */
+export const ADOPT_SKEW_MS = 5 * 60_000;
 
 export type PublishAction = "publish" | "unpublish" | "retry_meta";
 
@@ -46,11 +48,15 @@ async function shownError(db: Db, siteId: string, err: ConnectorError, fallback:
   return clean || fallback;
 }
 
-/** Approve (WordPress): `ready` → `publishing`. False when the article isn't ready (a double submit, another tab). */
+/**
+ * Approve (WordPress): `ready` → `publishing`. False when the article isn't ready (a double submit,
+ * another tab). `publishStartedAt` keeps the first attempt's time until a publish succeeds, so a
+ * re-approve after a failed or stuck publish still finds the post that attempt may have created.
+ */
 export async function startPublishing(db: Db, siteId: string, articleId: string, now = new Date()): Promise<boolean> {
   const rows = await db
     .update(articles)
-    .set({ status: "publishing", error: null, updatedAt: now })
+    .set({ status: "publishing", error: null, publishStartedAt: sql`coalesce(${articles.publishStartedAt}, ${now.toISOString()}::timestamptz)`, updatedAt: now })
     .where(and(eq(articles.id, articleId), eq(articles.siteId, siteId), eq(articles.status, "ready")))
     .returning({ id: articles.id });
   return rows.length > 0;
@@ -92,6 +98,31 @@ async function markPartial(db: Db, articleId: string): Promise<void> {
 }
 
 /**
+ * The post an earlier attempt of this publish created: same slug, same title, dated no earlier than
+ * the publish began (less clock skew). Null when there is none, or the site can't be searched: a
+ * refused search (not a transient one) doesn't block publishing.
+ */
+async function adoptablePost(
+  connector: Connector,
+  slug: string,
+  title: string,
+  startedAt: Date | null,
+): Promise<{ id: number; link: string } | null> {
+  if (!connector.findPostBySlug) return null;
+  const since = (startedAt ?? new Date()).getTime() - ADOPT_SKEW_MS;
+  try {
+    const posts = await connector.findPostBySlug(slug);
+    return posts.find((p) => p.title === title && p.dateGmt !== null && p.dateGmt.getTime() >= since) ?? null;
+  } catch (err) {
+    if (err instanceof ConnectorError && !err.transient && !err.authFailed) {
+      console.warn("publish: existing post search refused", err.name);
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
  * Creates the post for a `publishing` article (status from the site's "When you approve" setting,
  * the article's category or WordPress's default), stores its id and link, marks it `published`,
  * then writes the meta description. A meta failure keeps it `published` with the partial note.
@@ -108,6 +139,7 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
       slug: articles.slug,
       html: articles.html,
       categoryId: articles.categoryId,
+      publishStartedAt: articles.publishStartedAt,
       publishStatus: sites.articlePublishStatus,
     })
     .from(articles)
@@ -127,16 +159,19 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
   const html = row.html ? sanitizeSectionHtml(row.html) : "";
   if (!row.title || !row.metaDescription || !row.slug || html.trim() === "") return backToReady(PUBLISH_COPY.incomplete);
 
-  let made: { id: number; link: string };
+  const status = row.publishStatus === "publish" ? "publish" : "draft";
+  let made: { id: number; link: string; status?: string };
   try {
-    made = await connector.createPost({
+    // A post an earlier attempt created (its reply lost, or the run died before storing it) is
+    // adopted, never created twice.
+    made = (await adoptablePost(connector, row.slug, row.title, row.publishStartedAt)) ?? (await connector.createPost({
       title: row.title,
       html,
       slug: row.slug,
       excerpt: row.metaDescription,
-      status: row.publishStatus === "publish" ? "publish" : "draft",
+      status,
       categoryId: row.categoryId,
-    });
+    }));
   } catch (err) {
     if (err instanceof ConnectorError && !err.transient) return backToReady(await shownError(db, row.siteId, err, PUBLISH_COPY.failed));
     throw err;
@@ -145,7 +180,16 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
   const now = new Date();
   const stored = await db
     .update(articles)
-    .set({ status: "published", wpPostId: made.id, wpPostUrl: httpUrl(made.link), error: null, publishNote: null, updatedAt: now })
+    .set({
+      status: "published",
+      wpPostId: made.id,
+      wpPostUrl: httpUrl(made.link),
+      wpPostStatus: made.status ?? status,
+      publishStartedAt: null,
+      error: null,
+      publishNote: null,
+      updatedAt: now,
+    })
     .where(and(eq(articles.id, articleId), eq(articles.status, "publishing")))
     .returning({ id: articles.id });
   if (stored.length === 0) {
@@ -187,11 +231,12 @@ export async function retryPublishMeta(db: Db, articleId: string, connector: Con
 /**
  * Unpublish (WordPress): moves the post to the trash, then the article back to `ready` with the
  * post cleared. A post already deleted or trashed in WordPress: `was_gone`, with a note saying so.
+ * A post whose status the owner changed there (draft, private, …) is still trashed, with a note.
  * A refusal keeps the article `published` with the error; a transient failure is thrown.
  */
 export async function unpublishArticle(db: Db, articleId: string, connector: Connector): Promise<"unpublished" | "was_gone" | "failed"> {
   const [row] = await db
-    .select({ siteId: articles.siteId, status: articles.status, wpPostId: articles.wpPostId })
+    .select({ siteId: articles.siteId, status: articles.status, wpPostId: articles.wpPostId, wpPostStatus: articles.wpPostStatus })
     .from(articles)
     .where(eq(articles.id, articleId));
   if (!row || row.status !== "published" || row.wpPostId === null) return "failed";
@@ -204,15 +249,32 @@ export async function unpublishArticle(db: Db, articleId: string, connector: Con
 
   if (connector.platform !== "wordpress" || !connector.trashPost) return keepPublished(PUBLISH_COPY.notConnected);
   let outcome: "trashed" | "gone";
+  /** The status the owner gave the post in WordPress, when it isn't the one HUI published it with. */
+  let changedTo: string | null = null;
   try {
-    outcome = await connector.trashPost(postId);
+    // Read it first: deleted or already in the trash (an earlier reply lost) counts as gone.
+    const live = connector.postStatus ? await connector.postStatus(postId) : undefined;
+    if (live === null || live === "trash") {
+      outcome = "gone";
+    } else {
+      outcome = await connector.trashPost(postId);
+      if (outcome === "trashed" && live !== undefined && row.wpPostStatus !== null && live !== row.wpPostStatus) changedTo = live;
+    }
   } catch (err) {
     if (err instanceof ConnectorError && !err.transient) return keepPublished(await shownError(db, row.siteId, err, PUBLISH_COPY.unpublishFailed));
     throw err;
   }
   await db
     .update(articles)
-    .set({ status: "ready", wpPostId: null, wpPostUrl: null, error: null, publishNote: outcome === "gone" ? PUBLISH_COPY.gone : null, updatedAt: new Date() })
+    .set({
+      status: "ready",
+      wpPostId: null,
+      wpPostUrl: null,
+      wpPostStatus: null,
+      error: null,
+      publishNote: outcome === "gone" ? PUBLISH_COPY.gone : changedTo !== null ? changedPostNote(changedTo) : null,
+      updatedAt: new Date(),
+    })
     .where(stillPublished);
   return outcome === "gone" ? "was_gone" : "unpublished";
 }

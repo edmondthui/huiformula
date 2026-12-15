@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { PUBLISH_COPY } from "@/lib/articles/copy";
+import { changedPostNote, PUBLISH_COPY } from "@/lib/articles/copy";
 import {
   abandonPublish,
   markPublishedManually,
@@ -138,6 +138,57 @@ describe("publishArticle", () => {
   });
 });
 
+describe("publishArticle never duplicates a post", () => {
+  /** WordPress stores the post, then the reply is lost (`answer`: a 503, or a dropped connection). */
+  function loseCreateReply(wp: ReturnType<typeof wordpress>["wp"], answer: "503" | "throw") {
+    wp.setIntercept((call) => {
+      if (call.method !== "POST" || call.path !== "/wp-json/wp/v2/posts") return undefined;
+      wp.addPost({ id: 900, slug: String(call.body!.slug), title: String(call.body!.title), status: "draft", dateGmt: new Date().toISOString().slice(0, 19) });
+      wp.setIntercept(null);
+      if (answer === "throw") throw new Error("socket hang up");
+      return wp.wpError(503, "down", "Down");
+    });
+  }
+
+  it("a retry adopts the post an attempt created whose reply was lost", async () => {
+    const { wp, c } = wordpress();
+    loseCreateReply(wp, "503");
+    const id = await addArticle("ready");
+    await startPublishing(db, siteId, id);
+    await expect(publishArticle(db, id, c)).rejects.toMatchObject({ transient: true });
+    expect(await publishArticle(db, id, c)).toBe("published");
+    expect(wp.state.posts.size).toBe(1);
+    expect(await article(id)).toMatchObject({ status: "published", wpPostId: 900, wpPostUrl: wp.linkOf(wp.state.posts.get(900)!), wpPostStatus: "draft", publishStartedAt: null });
+    expect(wp.state.meta.get(900)!.meta_description).toBe("How to wash a plush.");
+  });
+
+  it("re-approving after a publish that gave up adopts the post too", async () => {
+    const { wp, c } = wordpress();
+    loseCreateReply(wp, "throw");
+    const id = await addArticle("ready");
+    await startPublishing(db, siteId, id, new Date(Date.now() - 20 * 60_000));
+    await expect(publishArticle(db, id, c)).rejects.toMatchObject({ transient: true });
+    await abandonPublish(db, id, "publish");
+    expect((await article(id)).status).toBe("ready");
+    expect(await startPublishing(db, siteId, id)).toBe(true);
+    expect(await publishArticle(db, id, c)).toBe("published");
+    expect(wp.state.posts.size).toBe(1);
+    expect((await article(id)).wpPostId).toBe(900);
+  });
+
+  it("never adopts a post with another title, or one older than this publish", async () => {
+    const { wp, c } = wordpress();
+    wp.addPost({ id: 800, slug: "wash-a-plush", title: "Someone else's post", status: "publish", dateGmt: new Date().toISOString().slice(0, 19) });
+    wp.addPost({ id: 801, slug: "wash-a-plush", title: "Wash a plush", status: "publish", dateGmt: "2025-01-01T00:00:00" });
+    const id = await addArticle("ready");
+    await startPublishing(db, siteId, id);
+    await publishArticle(db, id, c);
+    const row = await article(id);
+    expect([800, 801]).not.toContain(row.wpPostId);
+    expect(wp.state.posts.size).toBe(3);
+  });
+});
+
 describe("retryPublishMeta", () => {
   it("retry_meta writes only the meta", async () => {
     const { wp, c } = wordpress();
@@ -174,6 +225,25 @@ describe("unpublishArticle", () => {
     const id = await addArticle("published", { wpPostId: 40, wpPostUrl: "https://shop.example/wash-a-plush/" });
     expect(await unpublishArticle(db, id, c)).toBe("was_gone");
     expect(await article(id)).toMatchObject({ status: "ready", wpPostId: null, wpPostUrl: null, publishNote: PUBLISH_COPY.gone });
+  });
+
+  it("says so when the owner had changed the post's status in WordPress, and still trashes it", async () => {
+    const { wp, c } = wordpress();
+    wp.addPost({ id: 40, slug: "wash-a-plush", status: "private" });
+    const id = await addArticle("published", { wpPostId: 40, wpPostStatus: "publish" });
+    expect(await unpublishArticle(db, id, c)).toBe("unpublished");
+    expect(wp.state.posts.get(40)!.status).toBe("trash");
+    expect(await article(id)).toMatchObject({ status: "ready", wpPostId: null, publishNote: changedPostNote("private") });
+    expect(changedPostNote("private")).toBe("This post had been changed in WordPress (it was private). HUI moved it to the trash.");
+  });
+
+  it("a post already in the trash (an earlier reply was lost) counts as gone", async () => {
+    const { wp, c } = wordpress();
+    wp.addPost({ id: 40, slug: "wash-a-plush", status: "trash" });
+    const id = await addArticle("published", { wpPostId: 40, wpPostStatus: "draft" });
+    expect(await unpublishArticle(db, id, c)).toBe("was_gone");
+    expect(wp.writes()).toHaveLength(0);
+    expect((await article(id)).publishNote).toBe(PUBLISH_COPY.gone);
   });
 
   it("a refused trash keeps the article published with the error", async () => {

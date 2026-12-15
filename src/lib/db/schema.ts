@@ -595,6 +595,13 @@ export const articles = pgTable(
     readyToWriteAt: timestamp("ready_to_write_at", { withTimezone: true }),
     categoryId: integer("category_id"),
     publishNote: text("publish_note"),
+    /**
+     * When the article first entered `publishing` since it was last published; kept through a
+     * failed or stuck publish, so a re-approve can adopt a post an earlier attempt created.
+     */
+    publishStartedAt: timestamp("publish_started_at", { withTimezone: true }),
+    /** The WordPress status of the post HUI published (`draft`, `publish`, …), to notice an owner's change on Unpublish. */
+    wpPostStatus: text("wp_post_status"),
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     decidedAt: timestamp("decided_at", { withTimezone: true }),

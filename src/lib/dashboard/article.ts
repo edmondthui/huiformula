@@ -60,8 +60,6 @@ export interface ArticleView {
   /** The category chosen in Edit; null = WordPress's default. */
   categoryId: number | null;
   platform: "wordpress" | "manual";
-  /** WordPress categories for the Edit form's picker (see `articleCategories`); null = no picker. */
-  categories: { id: number; name: string }[] | null;
 }
 
 /** The steps every writing run takes; `voice_bootstrap` and `profile_update` show only when they ran. */
@@ -149,26 +147,38 @@ export async function buildArticleView(db: Db, siteId: string, articleId: string
     onWordPress: row.wpPostId !== null,
     categoryId: row.categoryId,
     platform: connection && connection.status !== "disconnected" ? "wordpress" : "manual",
-    categories: null,
   };
 }
 
+/** How long the Edit form's picker waits for WordPress's categories (the client's own limit is 20 s). */
+export const CATEGORIES_TIMEOUT_MS = 5_000;
+
 /**
  * The site's WordPress categories for the Edit form's picker; null for a site HUI can't publish to,
- * or when WordPress didn't answer (the picker is then left out and WordPress's default is used).
+ * or when WordPress didn't answer within CATEGORIES_TIMEOUT_MS (the picker is then left out and
+ * the chosen category, or WordPress's default, is kept).
  */
 export async function articleCategories(
   db: Db,
   siteId: string,
   connectorFor: (db: Db, siteId: string) => Promise<Connector> = connectorForSite,
 ): Promise<{ id: number; name: string }[] | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("categories timed out")), CATEGORIES_TIMEOUT_MS);
+  });
   try {
-    const connector = await connectorFor(db, siteId);
-    if (connector.platform !== "wordpress" || !connector.categoryOptions) return null;
-    return await connector.categoryOptions();
+    const load = async () => {
+      const connector = await connectorFor(db, siteId);
+      if (connector.platform !== "wordpress" || !connector.categoryOptions) return null;
+      return await connector.categoryOptions();
+    };
+    return await Promise.race([load(), timeout]);
   } catch (err) {
     console.warn("article: categories unavailable", err instanceof Error ? err.name : "unknown");
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -15,6 +15,8 @@ const actions = vi.hoisted(() => ({
 }));
 vi.mock("@/app/(app)/sites/[siteId]/articles/[articleId]/actions", () => actions);
 
+import { Suspense, use } from "react";
+import { CategoryFallback, CategorySelect } from "@/components/site/article-category-picker";
 import { ArticleReview } from "@/components/site/article-review";
 
 function view(over: Partial<ArticleView> = {}): ArticleView {
@@ -42,7 +44,6 @@ function view(over: Partial<ArticleView> = {}): ArticleView {
     onWordPress: false,
     categoryId: null,
     platform: "wordpress",
-    categories: null,
     ...over,
   };
 }
@@ -168,16 +169,45 @@ describe("ArticleReview", () => {
   });
 
   it("Edit has a category picker when WordPress's categories are known", () => {
-    const { unmount } = show({ categories: [{ id: 1, name: "Uncategorized" }, { id: 4, name: "Care" }], categoryId: 4 });
+    const categories = [{ id: 1, name: "Uncategorized" }, { id: 4, name: "Care" }];
+    render(<ArticleReview siteId="s1" view={view({ categoryId: 4 })} categoryPicker={<CategorySelect categories={categories} categoryId={4} />} />);
     const picker = screen.getByRole("combobox", { name: "Category" }) as HTMLSelectElement;
     expect(picker.value).toBe("4");
+    expect(picker.form).toBe(screen.getByRole("button", { name: "Save changes" }).closest("form"));
     expect([...picker.options].map((o) => [o.value, o.text])).toEqual([
       ["", "WordPress's default category"],
       ["1", "Uncategorized"],
       ["4", "Care"],
     ]);
-    unmount();
-    show();
+  });
+
+  it("renders the review while the categories are still loading, keeping the chosen category", () => {
+    const never = new Promise<never>(() => {});
+    function Pending(): null {
+      use(never);
+      return null;
+    }
+    const { container } = render(
+      <ArticleReview
+        siteId="s1"
+        view={view({ categoryId: 4 })}
+        categoryPicker={
+          <Suspense fallback={<CategoryFallback categoryId={4} />}>
+            <Pending />
+          </Suspense>
+        }
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "Category" })).toBeNull();
+    const hidden = container.querySelector('input[type="hidden"][name="categoryId"]') as HTMLInputElement;
+    expect(hidden.value).toBe("4");
+  });
+
+  it("without a picker, Edit keeps the chosen category in a hidden field", () => {
+    const { container } = show({ categoryId: 4 });
+    expect(screen.queryByRole("combobox", { name: "Category" })).toBeNull();
+    expect((container.querySelector('input[name="categoryId"]') as HTMLInputElement).value).toBe("4");
   });
 });

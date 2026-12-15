@@ -6,6 +6,8 @@ export interface FakePost {
   id: number;
   type: "post" | "page";
   title?: string;
+  /** WordPress's `date_gmt`: UTC, no zone suffix. */
+  dateGmt?: string;
   slug: string;
   status: string;
   content: string;
@@ -135,6 +137,7 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
       status: p.status,
       link: linkOf(p),
       title: { raw: p.title ?? "", rendered: p.title ?? "" },
+      date_gmt: p.dateGmt ?? "2026-01-01T00:00:00",
       content: { raw: p.content, rendered: p.content },
       excerpt: { raw: p.excerpt, rendered: p.excerpt },
       ...(p.type === "post" ? { categories: p.categories, tags: p.tags } : {}),
@@ -243,7 +246,9 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
     const list = /^\/wp\/v2\/(posts|pages)$/.exec(r);
     if (list && call.method === "GET") {
       const type = list[1] === "posts" ? "post" : "page";
-      let items = [...state.posts.values()].filter((p) => p.type === type && p.status === "publish");
+      // `status=any` is every status but trash (and auto-drafts); the default is published only.
+      const wanted = q.get("status") ?? "publish";
+      let items = [...state.posts.values()].filter((p) => p.type === type && (wanted === "any" ? p.status !== "trash" : p.status === wanted));
       const slug = q.get("slug");
       if (slug !== null) items = items.filter((p) => p.slug === slug);
       return json(200, items.slice(0, Number(q.get("per_page") ?? 10)).map((p) => shape(p, q.get("_fields"))));
@@ -257,6 +262,7 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
         id: state.nextPostId++,
         slug: taken ? `${wanted}-2` : wanted,
         title: typeof body.title === "string" ? body.title : "",
+        dateGmt: new Date().toISOString().slice(0, 19),
         status: typeof body.status === "string" ? body.status : "draft",
         content: typeof body.content === "string" ? body.content : "",
         excerpt: typeof body.excerpt === "string" ? body.excerpt : "",

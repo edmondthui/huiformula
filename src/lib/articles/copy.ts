@@ -61,3 +61,9 @@ export const PUBLISH_COPY = {
   stuck: "Publishing didn't finish. Check WordPress for this post before you approve it again.",
   unpublishFailed: "HUI couldn't move this post to WordPress's trash. Try again.",
 } as const;
+
+/** Unpublish found the post's status changed in WordPress (moved to draft, made private, …); it was still trashed. */
+export function changedPostNote(status: string): string {
+  const shown = /^[a-z][a-z_-]{0,19}$/.test(status) ? status : "changed";
+  return `This post had been changed in WordPress (it was ${shown}). HUI moved it to the trash.`;
+}
