@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import type { Db } from "@/lib/db/client";
 import { articleTopics, gscConnections, runs, sites, type RunStatus } from "@/lib/db/schema";
@@ -91,4 +91,39 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
     gscConnected: Boolean(gsc),
     counts,
   };
+}
+
+const SUGGESTING_MAX_AGE_MS = 10 * 60 * 1000;
+const SUGGESTING_MAX_AHEAD_MS = 60 * 1000;
+/** A run may record a `started_at` slightly before the click's `since` (clock skew between hosts). */
+const RUN_START_SLACK_MS = 5_000;
+
+/**
+ * The click time `suggestMore` put on its `q=suggesting` redirect (`since`, ms), when it is a plain
+ * safe integer from the last 10 minutes and at most a minute ahead of `now`; else null. Untrusted.
+ */
+export function parseSuggestingSince(query: { [key: string]: string | string[] | undefined }, now = new Date()): Date | null {
+  if (query.q !== "suggesting" || typeof query.since !== "string" || !/^\d{1,16}$/.test(query.since)) return null;
+  const ms = Number(query.since);
+  if (!Number.isSafeInteger(ms)) return null;
+  const age = now.getTime() - ms;
+  if (age > SUGGESTING_MAX_AGE_MS || age < -SUGGESTING_MAX_AHEAD_MS) return null;
+  return new Date(ms);
+}
+
+/** Whether a topics run of this site that started at or after `since` (less 5s) has succeeded or failed. */
+export async function topicsRunFinishedSince(db: Db, siteId: string, since: Date): Promise<boolean> {
+  const [row] = await db
+    .select({ id: runs.id })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.siteId, siteId),
+        eq(runs.type, "topics"),
+        inArray(runs.status, ["succeeded", "failed"]),
+        gte(runs.startedAt, new Date(since.getTime() - RUN_START_SLACK_MS)),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
 }

@@ -6,7 +6,7 @@ import { AutoRefresh } from "@/components/site/auto-refresh";
 import { Spinner } from "@/components/site/run-now-button";
 import { TopicRow } from "@/components/site/topic-row";
 import { addTopic, suggestMore } from "@/app/sites/[siteId]/articles/actions";
-import { loadTopicsView, parseTopicFilters, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
+import { loadTopicsView, parseSuggestingSince, parseTopicFilters, topicsRunFinishedSince, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
 import { db } from "@/lib/db/client";
 import { INTENT_HINTS, INTENT_LABELS, INTENTS, TOPIC_LIMITS, TOPIC_STATUSES, type TopicStatus } from "@/lib/topics/types";
 
@@ -50,8 +50,11 @@ function href(siteId: string, f: TopicFilters): string {
 export async function TopicsContent({ params, searchParams }: { params: Promise<{ siteId: string }>; searchParams: Promise<Query> }) {
   const [{ siteId }, query] = await Promise.all([params, searchParams]);
   const filters = parseTopicFilters(query);
-  const view = await loadTopicsView(db, siteId, filters);
-  return <TopicsBody siteId={siteId} filters={filters} view={view} q={typeof query.q === "string" ? query.q : undefined} />;
+  // Just after "Suggest", before the task has written its run row: keep showing the run as under way
+  // (and refreshing) until a topics run that started after the click has finished.
+  const since = parseSuggestingSince(query);
+  const [view, finished] = await Promise.all([loadTopicsView(db, siteId, filters), since ? topicsRunFinishedSince(db, siteId, since) : true]);
+  return <TopicsBody siteId={siteId} filters={filters} view={view} handedOff={!finished} q={typeof query.q === "string" ? query.q : undefined} />;
 }
 
 function Filters({ siteId, filters, view }: { siteId: string; filters: TopicFilters; view: TopicsView }) {
@@ -144,12 +147,13 @@ function SuggestingTopics() {
   );
 }
 
-function TopicsBody({ siteId, filters, view, q }: { siteId: string; filters: TopicFilters; view: TopicsView; q: string | undefined }) {
+function TopicsBody({ siteId, filters, view, handedOff, q }: { siteId: string; filters: TopicFilters; view: TopicsView; handedOff: boolean; q: string | undefined }) {
   const message = q !== undefined && Object.hasOwn(FLASH, q) ? FLASH[q] : null;
   const run = view.latestRun;
-  const inFlight = run?.status === "queued" || run?.status === "running";
+  const inFlight = run?.status === "queued" || run?.status === "running" || handedOff;
   // A run that failed for want of a key says the same thing as the no-key line: show it once.
-  const runError = run?.status === "failed" && run.error && !(run.error === NO_KEY_COPY && !view.hasKey) ? run.error : null;
+  // While handed off, a failed latest run is an older one: its error no longer applies.
+  const runError = !handedOff && run?.status === "failed" && run.error && !(run.error === NO_KEY_COPY && !view.hasKey) ? run.error : null;
   const total = view.counts.suggested + view.counts.accepted + view.counts.rejected;
   const filtered = Boolean(filters.intent || filters.status);
 

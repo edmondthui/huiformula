@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, articleTopics, gscConnections, runs, sites } from "@/lib/db/schema";
-import { loadTopicsView, parseTopicFilters } from "@/lib/dashboard/topics";
+import { loadTopicsView, parseSuggestingSince, parseTopicFilters, topicsRunFinishedSince } from "@/lib/dashboard/topics";
 import { createTestDb } from "../../helpers/db";
 
 let db: Db;
@@ -86,5 +86,40 @@ describe("loadTopicsView", () => {
   it("a revoked Search Console connection is not connected", async () => {
     await db.insert(gscConnections).values({ siteId, accountId: "acct", googleEmail: "a@b.c", refreshTokenEnc: "x", status: "revoked" });
     expect((await loadTopicsView(db, siteId, {})).gscConnected).toBe(false);
+  });
+});
+
+describe("parseSuggestingSince", () => {
+  const now = new Date("2026-12-14T12:00:00Z");
+  const ms = (d: number) => String(now.getTime() + d);
+  it("accepts q=suggesting with a since in the last 10 minutes (up to a minute ahead)", () => {
+    expect(parseSuggestingSince({ q: "suggesting", since: ms(-60_000) }, now)).toEqual(new Date(now.getTime() - 60_000));
+    expect(parseSuggestingSince({ q: "suggesting", since: ms(-10 * 60_000) }, now)).toEqual(new Date(now.getTime() - 10 * 60_000));
+    expect(parseSuggestingSince({ q: "suggesting", since: ms(59_000) }, now)).not.toBeNull();
+  });
+  it("rejects other codes, stale, future, garbage and unsafe values", () => {
+    expect(parseSuggestingSince({ q: "added", since: ms(0) }, now)).toBeNull();
+    expect(parseSuggestingSince({ q: "suggesting" }, now)).toBeNull();
+    expect(parseSuggestingSince({ q: "suggesting", since: ms(-10 * 60_000 - 1) }, now)).toBeNull();
+    expect(parseSuggestingSince({ q: "suggesting", since: ms(61_000) }, now)).toBeNull();
+    for (const bad of ["abc", "1e12", "-5", "12.5", "", " 1", "99999999999999999999"]) {
+      expect(parseSuggestingSince({ q: "suggesting", since: bad }, now)).toBeNull();
+    }
+    expect(parseSuggestingSince({ q: "suggesting", since: [ms(0)] }, now)).toBeNull();
+  });
+});
+
+describe("topicsRunFinishedSince", () => {
+  const since = at(10);
+  const add = (over: Partial<typeof runs.$inferInsert>) => db.insert(runs).values({ siteId, type: "topics", mode: "paid", tokenBudget: 1, ...over });
+  it("true once a topics run of this site that started at or after since - 5s has succeeded or failed", async () => {
+    expect(await topicsRunFinishedSince(db, siteId, since)).toBe(false);
+    await add({ status: "succeeded", startedAt: new Date(since.getTime() - 6_000) }); // before the click
+    await add({ status: "running", startedAt: new Date(since.getTime() + 1_000) }); // still going
+    await add({ status: "failed", startedAt: since, siteId: otherSiteId }); // another site
+    await add({ status: "succeeded", type: "daily", startedAt: since }); // not a topics run
+    expect(await topicsRunFinishedSince(db, siteId, since)).toBe(false);
+    await add({ status: "failed", startedAt: new Date(since.getTime() - 4_000) });
+    expect(await topicsRunFinishedSince(db, siteId, since)).toBe(true);
   });
 });

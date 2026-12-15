@@ -18,6 +18,8 @@ vi.mock("next/navigation", () => ({
   notFound: () => { throw new Error("NOT_FOUND"); },
   useRouter: () => ({ refresh: () => {} }),
 }));
+// A visible marker, so tests can tell whether the page keeps refreshing itself.
+vi.mock("@/components/site/auto-refresh", () => ({ AutoRefresh: () => <span data-testid="auto-refresh" /> }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 // The real queries run against a fresh PGlite database per test.
 vi.mock("@/lib/db/client", () => ({
@@ -148,6 +150,49 @@ describe("Articles page", () => {
     expect(block.textContent).toContain("This usually takes under a minute. New topics appear here when it finishes.");
     expect(screen.queryByText("No topics yet.")).toBeNull();
     expect((screen.getByRole("button", { name: "Suggest more topics" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  describe("right after Suggest (q=suggesting&since), before the run row exists", () => {
+    const suggestButtons = () => screen.getAllByRole("button", { name: /^Suggest/ }) as HTMLButtonElement[];
+
+    it("shows the in-progress block with AutoRefresh and disables Suggest", async () => {
+      await page({ q: "suggesting", since: String(Date.now()) });
+      expect(screen.getByText("Suggesting topics…")).toBeTruthy();
+      expect(screen.getByTestId("auto-refresh")).toBeTruthy();
+      expect(suggestButtons().map((b) => b.textContent)).toEqual(["Suggest more topics"]);
+      expect(suggestButtons()[0].disabled).toBe(true);
+      expect(screen.queryByText("No topics yet.")).toBeNull();
+    });
+
+    it("hides an older failed run's error while the new one is handed off", async () => {
+      const since = Date.now();
+      await db.insert(runs).values({ siteId, type: "topics", mode: "paid", tokenBudget: 1, status: "failed", error: "Topic suggestions didn't finish. Try again.", startedAt: new Date(since - 60_000) });
+      await page({ q: "suggesting", since: String(since) });
+      expect(screen.getByText("Suggesting topics…")).toBeTruthy();
+      expect(screen.queryByText("Topic suggestions didn't finish. Try again.")).toBeNull();
+    });
+
+    it("renders normally once a topics run started after since has finished", async () => {
+      const since = Date.now();
+      await db.insert(runs).values({ siteId, type: "topics", mode: "paid", tokenBudget: 1, status: "succeeded", startedAt: new Date(since + 2_000) });
+      await topic("Fresh topic");
+      await page({ q: "suggesting", since: String(since) });
+      expect(screen.queryByText("Suggesting topics…")).toBeNull();
+      expect(screen.queryByTestId("auto-refresh")).toBeNull();
+      expect(screen.getByText("Fresh topic")).toBeTruthy();
+      expect(suggestButtons()[0].disabled).toBe(false);
+    });
+
+    it.each([
+      ["stale", String(Date.now() - 11 * 60_000)],
+      ["garbage", "soon"],
+      ["far future", String(Date.now() + 5 * 60_000)],
+    ])("a %s since renders normally", async (_label, since) => {
+      await page({ q: "suggesting", since });
+      expect(screen.queryByText("Suggesting topics…")).toBeNull();
+      expect(screen.queryByTestId("auto-refresh")).toBeNull();
+      expect(screen.getByText("No topics yet.")).toBeTruthy();
+    });
   });
 
   it("a failed latest run shows its error", async () => {

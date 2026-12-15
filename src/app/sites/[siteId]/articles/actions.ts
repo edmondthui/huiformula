@@ -23,13 +23,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SUGGEST_LIMIT = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function back(siteId: string, filters: ArticleFilters | undefined, q: string): never {
+function back(siteId: string, filters: ArticleFilters | undefined, q: string, since?: number): never {
   const params = new URLSearchParams();
   const intent = filters?.intent;
   const status = filters?.status;
   if (typeof intent === "string" && (INTENTS as readonly string[]).includes(intent)) params.set("intent", intent);
   if (typeof status === "string" && (TOPIC_STATUSES as readonly string[]).includes(status)) params.set("status", status);
   params.set("q", q);
+  if (since !== undefined) params.set("since", String(since));
   redirect(`/sites/${siteId}/articles?${params.toString()}`);
 }
 
@@ -119,6 +120,8 @@ export async function suggestMore(siteId: string, filters?: ArticleFilters): Pro
   if (runs.inFlight) back(siteId, filters, "running");
   if (runs.count >= SUGGEST_LIMIT) back(siteId, filters, "limit");
   let started = true;
+  // The tab shows "suggesting" from this time until a topics run that started after it has finished.
+  const since = Date.now();
   try {
     // The run's row only exists once the task starts, so clicks before then see the same count:
     // keyed on it, they share one idempotency key and Trigger keeps a single run.
@@ -127,5 +130,6 @@ export async function suggestMore(siteId: string, filters?: ArticleFilters): Pro
     started = false;
     console.error("suggest topics hand-off failed:", err instanceof Error ? err.name : "unknown error");
   }
-  back(siteId, filters, started ? "suggesting" : "not_started");
+  if (started) back(siteId, filters, "suggesting", since);
+  back(siteId, filters, "not_started");
 }

@@ -177,6 +177,23 @@ describe("suggestMore", () => {
     );
   });
 
+  it("the q=suggesting redirect carries since = the enqueue time in ms, after the filters", async () => {
+    const before = Date.now();
+    const err = await suggestMore(siteId, { intent: "commercial", status: "bogus" }).catch((e: Error) => e);
+    const after = Date.now();
+    const m = /^REDIRECT:\/sites\/[^?]+\/articles\?intent=commercial&q=suggesting&since=(\d+)$/.exec((err as Error).message);
+    expect(m).not.toBeNull();
+    const since = Number(m![1]);
+    expect(since).toBeGreaterThanOrEqual(before);
+    expect(since).toBeLessThanOrEqual(after);
+  });
+
+  it("a refused or failed hand-off carries no since", async () => {
+    trigger.mockRejectedValueOnce(new Error("down"));
+    const err = await suggestMore(siteId).catch((e: Error) => e);
+    expect((err as Error).message).toBe(articles("not_started"));
+  });
+
   it("clicks before the run row exists share one idempotency key; a later run gets a new one", async () => {
     const keyOf = (call: number) => (trigger.mock.calls[call][2] as { idempotencyKey: string }).idempotencyKey;
     // Double click: the task has not started yet, so no runs row exists between the two calls.
