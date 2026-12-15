@@ -207,9 +207,9 @@ export interface KeyRun {
 }
 
 /** Run types that use the owner's key (the same runs `monthlyTokensUsed` counts). */
-const KEY_RUN_TYPES: RunType[] = ["audit", "proposal", "topics"];
+const KEY_RUN_TYPES: RunType[] = ["audit", "proposal", "topics", "voice", "article", "interview"];
 
-/** The last runs that used the owner's key (paid audits, proposal runs and topic suggestions), newest first. */
+/** The last runs that used the owner's key (paid audits, proposals, topic suggestions, voice, article and interview runs), newest first. */
 export async function recentKeyRuns(db: Db, accountId: string, limit: number): Promise<KeyRun[]> {
   const rows = await db
     .select({
@@ -221,7 +221,7 @@ export async function recentKeyRuns(db: Db, accountId: string, limit: number): P
     })
     .from(runs)
     .innerJoin(sites, eq(sites.id, runs.siteId))
-    // Daily checks are stored with mode 'paid' too but use no AI: only audits, proposal and topics runs spend on the key.
+    // Daily checks are stored with mode 'paid' too but use no AI: only KEY_RUN_TYPES spend on the key.
     .where(and(eq(sites.accountId, accountId), eq(runs.mode, "paid"), inArray(runs.type, KEY_RUN_TYPES), isNotNull(runs.startedAt)))
     .orderBy(desc(runs.startedAt))
     .limit(limit);

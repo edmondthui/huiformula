@@ -3,21 +3,17 @@ import { and, eq, inArray } from "drizzle-orm";
 import { TokenBudget } from "@/lib/ai/budget";
 import { loadProviderConfig } from "@/lib/ai/credentials";
 import { getModel } from "@/lib/ai/providers";
+import { VOICE_FAILED_COPY } from "@/lib/articles/copy";
 import { VOICE_TOKEN_BUDGET } from "@/lib/articles/types";
-import { buildVoice, type VoiceOutcome } from "@/lib/articles/voice";
+import { buildVoice } from "@/lib/articles/voice";
 import { isRetryableError } from "@/lib/audit/pipeline";
 import { db } from "@/lib/db/client";
 import { runs, sites } from "@/lib/db/schema";
 
 const MAX_ATTEMPTS = 2;
 
-/** Fixed, owner-facing copy for a voice run that did not build a voice (never provider text). */
-export const VOICE_FAILED_COPY: Record<Exclude<VoiceOutcome, "built" | "too_little_text">, string> = {
-  no_key: "Add your AI key in Settings so HUI can learn your voice.",
-  over_cap: "Your monthly AI token cap is reached. HUI will learn your voice when you raise the cap or next month.",
-  budget_hit: "Learning your voice stopped at its token budget. Try again.",
-  failed: "HUI couldn't learn your voice from your site. Try again.",
-};
+/** Fixed, owner-facing copy for a voice run that did not build a voice (lives in copy.ts so the reaper can use it). */
+export { VOICE_FAILED_COPY };
 
 export interface BuildVoicePayload {
   siteId: string;

@@ -148,15 +148,55 @@ describe("markWriting / markFailed", () => {
     return r.id;
   }
 
-  it("markWriting links the run and keeps the first cap time", async () => {
+  it("markWriting links the run and keeps the first cap time (a retry of the same run is allowed)", async () => {
     const a = await addArticle("queued");
     const runId = await addRun();
-    await markWriting(db, a.id, runId, NOW);
+    expect(await markWriting(db, a.id, runId, NOW, 5)).toBe("writing");
     const later = new Date("2027-01-20T00:00:00Z");
-    await markWriting(db, a.id, runId, later);
+    expect(await markWriting(db, a.id, runId, later, 5)).toBe("writing");
     const [row] = await db.select().from(articles).where(eq(articles.id, a.id));
     expect(row).toMatchObject({ status: "writing", runId });
     expect(row.countsTowardCapAt).toEqual(NOW);
+  });
+
+  it("markWriting starts only from queued", async () => {
+    const runId = await addRun();
+    for (const status of ["interviewing", "ready", "failed"] as const) {
+      const a = await addArticle(status);
+      expect(await markWriting(db, a.id, runId, NOW, 5)).toBe("not_writable");
+      expect((await db.select().from(articles).where(eq(articles.id, a.id)))[0].status).toBe(status);
+    }
+    const other = await addArticle("writing", { runId: await addRun() });
+    expect(await markWriting(db, other.id, runId, NOW, 5)).toBe("not_writable");
+    expect(await markWriting(db, "00000000-0000-4000-8000-000000000000", runId, NOW, 5)).toBe("not_writable");
+  });
+
+  it("cap race: two queued articles at cap-1, the second markWriting is cap_full and not counted", async () => {
+    await addArticle("ready", { countsTowardCapAt: NOW });
+    const first = await addArticle("queued");
+    const second = await addArticle("queued");
+    const results = await Promise.all([markWriting(db, first.id, await addRun(), NOW, 2), markWriting(db, second.id, await addRun(), NOW, 2)]);
+    expect(results.sort()).toEqual(["cap_full", "writing"]);
+    expect(await articlesCountedThisMonth(db, siteId, "America/New_York", NOW)).toBe(2);
+    // A rewrite already counted never hits the cap again.
+    const rewrite = await addArticle("queued", { countsTowardCapAt: NOW, html: "<p>x</p>" });
+    expect(await markWriting(db, rewrite.id, await addRun(), NOW, 2)).toBe("writing");
+  });
+
+  it("markFailed only from queued or writing; the run guard and custom copy", async () => {
+    const ready = await addArticle("ready");
+    expect(await markFailed(db, ready.id, NOW)).toBe(false);
+    expect((await db.select().from(articles).where(eq(articles.id, ready.id)))[0].status).toBe("ready");
+
+    const mine = await addRun();
+    const theirs = await addRun();
+    const busy = await addArticle("writing", { runId: theirs });
+    expect(await markFailed(db, busy.id, NOW, { runId: mine })).toBe(false);
+    expect(await markFailed(db, busy.id, NOW, { runId: theirs, error: "Custom copy." })).toBe(true);
+    expect((await db.select().from(articles).where(eq(articles.id, busy.id)))[0]).toMatchObject({ status: "failed", error: "Custom copy." });
+
+    const queued = await addArticle("queued", { runId: theirs });
+    expect(await markFailed(db, queued.id, NOW, { runId: mine })).toBe(true);
   });
 
   it("a failed run before ready frees the slot; Rewrite/Unpublish never do", async () => {

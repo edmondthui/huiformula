@@ -14,7 +14,14 @@ const PROVIDERS: ReadonlyArray<{ id: ProviderId; label: string }> = [
 ];
 
 /** Product names for the runs that use the owner's key. */
-const RUN_TYPE_LABEL: Partial<Record<string, string>> = { audit: "Full audit", proposal: "Proposed fixes", topics: "Topic suggestions" };
+const RUN_TYPE_LABEL: Partial<Record<string, string>> = {
+  audit: "Full audit",
+  proposal: "Proposed fixes",
+  topics: "Topic suggestions",
+  voice: "Learning your voice",
+  article: "Article writing",
+  interview: "Interview reply",
+};
 
 const FLASH: Record<string, { text: string; error?: boolean }> = {
   saved: { text: "Your AI key was checked and saved." },

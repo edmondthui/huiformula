@@ -3,7 +3,7 @@
  * scoped by `siteId`: an article of another site matches nothing and the call returns false.
  * `updated_at` has no automatic update, so each write sets it.
  */
-import { and, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { articleTopics, articles, interviewMessages, runs, sites } from "@/lib/db/schema";
 import { localDateAndHour } from "@/lib/daily/dispatch";
@@ -110,25 +110,64 @@ async function siteTimezone(db: Db, siteId: string): Promise<string> {
   return s?.timezone ?? "UTC";
 }
 
-/** Writing began: `writing`, linked to its run; the cap slot is taken once (a Rewrite keeps the first). */
-export async function markWriting(db: Db, articleId: string, runId: string, now: Date): Promise<void> {
-  await db
-    .update(articles)
-    .set({ status: "writing", runId, error: null, countsTowardCapAt: sql`coalesce(${articles.countsTowardCapAt}, ${now})`, updatedAt: now })
-    .where(eq(articles.id, articleId));
+export type MarkWritingResult = "writing" | "cap_full" | "not_writable";
+
+/**
+ * Writing begins: `writing`, linked to its run; the cap slot is taken once (a Rewrite keeps the
+ * first). Only from `queued` (a retried article arrives as `queued`), or `writing` for this same
+ * run (a retried attempt of it). Several interviews can pass `startArticle`'s cap check and start
+ * writing together, so the cap is checked again here with the site row locked: an article not yet
+ * counted is refused (`cap_full`, nothing changes) when the month is full.
+ */
+export async function markWriting(db: Db, articleId: string, runId: string, now: Date, articlesPerSite: number): Promise<MarkWritingResult> {
+  return db.transaction(async (tx) => {
+    const [found] = await tx.select({ siteId: articles.siteId }).from(articles).where(eq(articles.id, articleId));
+    if (!found) return "not_writable";
+    // Lock order: the site, then the article. Every markWriting of the site waits here.
+    const [site] = await tx.select({ timezone: sites.timezone }).from(sites).where(eq(sites.id, found.siteId)).for("update");
+    const [row] = await tx
+      .select({ status: articles.status, runId: articles.runId, countsTowardCapAt: articles.countsTowardCapAt })
+      .from(articles)
+      .where(eq(articles.id, articleId))
+      .for("update");
+    if (!row || !site) return "not_writable";
+    if (row.status !== "queued" && !(row.status === "writing" && row.runId === runId)) return "not_writable";
+    if (row.countsTowardCapAt === null && (await articlesCountedThisMonth(tx as unknown as Db, found.siteId, site.timezone, now)) >= articlesPerSite) {
+      return "cap_full";
+    }
+    await tx
+      .update(articles)
+      .set({ status: "writing", runId, error: null, countsTowardCapAt: sql`coalesce(${articles.countsTowardCapAt}, ${now})`, updatedAt: now })
+      .where(eq(articles.id, articleId));
+    return "writing";
+  });
 }
 
-/** The run failed: fixed copy, and the cap slot is freed unless the article had ever reached `ready`. */
-export async function markFailed(db: Db, articleId: string, now: Date): Promise<void> {
-  await db
+/**
+ * The run failed: fixed copy (`error`, default ARTICLE_FAILED_COPY), and the cap slot is freed
+ * unless the article had ever reached `ready`. Only from `queued` or `writing`; with `runId`, only
+ * when the article is still `queued` or is `writing` for that run (a stale run never fails a newer
+ * one). Returns false when nothing matched.
+ */
+export async function markFailed(db: Db, articleId: string, now: Date, opts: { error?: string; runId?: string } = {}): Promise<boolean> {
+  const rows = await db
     .update(articles)
     .set({
       status: "failed",
-      error: ARTICLE_FAILED_COPY,
+      error: opts.error ?? ARTICLE_FAILED_COPY,
       countsTowardCapAt: sql`case when ${articles.html} is not null then ${articles.countsTowardCapAt} else null end`,
       updatedAt: now,
     })
-    .where(eq(articles.id, articleId));
+    .where(
+      and(
+        eq(articles.id, articleId),
+        opts.runId === undefined
+          ? inArray(articles.status, ["queued", "writing"])
+          : or(eq(articles.status, "queued"), and(eq(articles.status, "writing"), eq(articles.runId, opts.runId))),
+      ),
+    )
+    .returning({ id: articles.id });
+  return rows.length > 0;
 }
 
 /** Deletes an article and its transcript in one transaction, detaching runs that point at it. Returns false when nothing matched. */

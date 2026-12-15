@@ -1,4 +1,6 @@
-import { and, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { ARTICLE_RUN_COPY, INTERVIEW_FAILED_COPY, VOICE_FAILED_COPY } from "@/lib/articles/copy";
+import { markFailed } from "@/lib/articles/items";
 import type { Db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { PROPOSAL_FAILED_MESSAGE } from "@/lib/queue/copy";
@@ -139,18 +141,30 @@ async function stuckReason(
 const TASK_RUN_FAILED_COPY = {
   proposal: PROPOSAL_FAILED_MESSAGE,
   topics: TOPICS_FAILED_COPY.failed,
+  voice: VOICE_FAILED_COPY.failed,
+  article: ARTICLE_RUN_COPY.failed,
+  interview: INTERVIEW_FAILED_COPY,
 } as const;
 type TaskRunType = keyof typeof TASK_RUN_FAILED_COPY;
 const TASK_RUN_TYPES = Object.keys(TASK_RUN_FAILED_COPY) as TaskRunType[];
 
 /**
- * Proposal and topics runs (owner's key) are created by their own task (propose-changes,
- * suggest-topics), so a row exists only once its Trigger run has started. One left queued/running
- * whose Trigger run has ended (crash without onFailure), is gone, or never got capacity blocks
- * "Propose fixes now" or the automatic topics trigger for the site: fail it with its type's fixed
+ * Proposal, topics, voice and article runs (owner's key) are created by their own task
+ * (propose-changes, suggest-topics, build-voice, write-article), so a row exists only once its
+ * Trigger run has started. One left queued/running whose Trigger run has ended (crash without
+ * onFailure), is gone, or never got capacity blocks "Propose fixes now", the automatic topics
+ * trigger or the article for the site: fail it with its type's fixed
  * copy. Not re-triggered: the row does not record its payload. No claim or spend to release. The
  * update is guarded on the row still being queued/running. MIN_AGE_MS (10 min) is already past
  * suggest-topics's maxDuration (300s); an EXECUTING run is left alone whatever its age.
+ * A reaped article run also fails its article (fixed copy, cap slot freed) unless the article has
+ * moved on to another run.
+ *
+ * Interview runs are one streamed chat reply each, started by the chat route with no Trigger run
+ * (no trigger_run_id, so they always count as stuck once old). One still `running` after 10
+ * minutes is a stream that died without reporting back (a reply is capped at 600 tokens and the
+ * route at 60 seconds): it is failed and charged its estimate (its token_budget), the same rule as
+ * a failed stream without usage, so it stops reserving budget and blocking the next turn.
  */
 async function reapStuckTaskRuns(
   db: Db,
@@ -159,7 +173,7 @@ async function reapStuckTaskRuns(
 ): Promise<string[]> {
   const cutoff = new Date(now.getTime() - MIN_AGE_MS);
   const candidates = await db
-    .select({ id: runs.id, type: runs.type, triggerRunId: runs.triggerRunId, enqueuedAt: runs.enqueuedAt })
+    .select({ id: runs.id, type: runs.type, triggerRunId: runs.triggerRunId, enqueuedAt: runs.enqueuedAt, articleId: runs.articleId })
     .from(runs)
     .where(
       and(
@@ -181,10 +195,17 @@ async function reapStuckTaskRuns(
     if (reason === null) continue;
     const done = await db
       .update(runs)
-      .set({ status: "failed", error: TASK_RUN_FAILED_COPY[run.type as TaskRunType], internalError: `reaper: ${reason}`, finishedAt: now })
+      .set({
+        status: "failed",
+        error: TASK_RUN_FAILED_COPY[run.type as TaskRunType],
+        internalError: `reaper: ${reason}`,
+        finishedAt: now,
+        ...(run.type === "interview" ? { tokensUsed: sql`greatest(${runs.tokensUsed}, ${runs.tokenBudget})` } : {}),
+      })
       .where(and(eq(runs.id, run.id), inArray(runs.status, ["queued", "running"])))
       .returning({ id: runs.id });
     if (done.length === 0) continue;
+    if (run.type === "article" && run.articleId) await markFailed(db, run.articleId, now, { runId: run.id });
     console.warn(`reaper: failed stuck run ${run.id}`);
     failed.push(run.id);
   }

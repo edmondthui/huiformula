@@ -249,6 +249,17 @@ async function latestCrawl(db: Db, siteId: string, siteUrl: string): Promise<{ u
   return { urls: rows.map((r) => r.url).filter(Boolean), homeLang: home?.lang ?? null };
 }
 
+/** The article language: the site's setting, else the homepage's crawled `lang`, else "en". */
+const pickLanguage = (setting: string | null, homeLang: string | null): string => plain(setting ?? homeLang ?? "", 35) || "en";
+
+/** The language a site's articles (and interviews) are written in. */
+export async function siteArticleLanguage(db: Db, siteId: string): Promise<string> {
+  const [site] = await db.select({ url: sites.url, articleLanguage: sites.articleLanguage }).from(sites).where(eq(sites.id, siteId));
+  if (!site) return "en";
+  if (site.articleLanguage) return pickLanguage(site.articleLanguage, null);
+  return pickLanguage(null, (await latestCrawl(db, siteId, site.url)).homeLang);
+}
+
 // ------------------------------------------------------------------ the run
 
 type Stop = Exclude<WriteOutcome["status"], "ready">;
@@ -296,7 +307,7 @@ export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<W
   const answers = messages.filter((m) => m.role === "owner").map((m) => m.content.trim()).filter((a) => a !== "");
 
   const crawl = await latestCrawl(db, opts.siteId, row.siteUrl);
-  const language = plain(row.articleLanguage ?? crawl.homeLang ?? "", 35) || "en";
+  const language = pickLanguage(row.articleLanguage, crawl.homeLang);
   const ctx: WriteContext = {
     siteUrl: row.siteUrl,
     language,

@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "../../helpers/db";
 import type { Db } from "@/lib/db/client";
-import { freeAuditClaims, platformSpendDaily, runs, sites } from "@/lib/db/schema";
+import { articleTopics, articles, freeAuditClaims, platformSpendDaily, runs, sites } from "@/lib/db/schema";
+import { ARTICLE_RUN_COPY, INTERVIEW_FAILED_COPY, VOICE_FAILED_COPY } from "@/lib/articles/copy";
+import { ARTICLE_FAILED_COPY } from "@/lib/articles/types";
 import { requestFreeAudit, FREE_TOKEN_BUDGET } from "@/lib/free-audit/gate";
 import { REAPED_NON_FREE_MESSAGE, REAPED_RUN_MESSAGE, reapStuckRuns, type TriggerRunInfo } from "@/lib/free-audit/reaper";
 import { PROPOSAL_FAILED_MESSAGE } from "@/lib/queue/copy";
@@ -335,5 +337,46 @@ describe("reapStuckRuns: runs on the owner's key (paid)", () => {
     await db.update(runs).set({ startedAt: minsAgo(20), enqueuedAt: minsAgo(20) }).where(eq(runs.id, recent));
     expect((await reap()).failed).toEqual([recent]);
     expect(await get(recent)).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY.failed });
+  });
+  async function withArticle(status: "queued" | "writing") {
+    const runId = await paidRun({ type: "article", status: "running", claimedBy: "run_t", startedAt: minsAgo(30), enqueuedAt: minsAgo(30) });
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    const [t] = await db
+      .insert(articleTopics)
+      .values({ siteId: run.siteId, title: "T", targetQuery: `q${runId}`, queryKey: `q${runId}`, intent: "informational", source: "manual", status: "accepted" })
+      .returning();
+    const [a] = await db.insert(articles).values({ siteId: run.siteId, topicId: t.id, status, runId, countsTowardCapAt: NOW }).returning();
+    await db.update(runs).set({ articleId: a.id }).where(eq(runs.id, runId));
+    return { runId, articleId: a.id };
+  }
+
+  it("a stuck article run is failed with the article copy and its article is failed and uncounted", async () => {
+    const { runId, articleId } = await withArticle("writing");
+    info = { status: "EXECUTING", createdAt: minsAgo(30) };
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    info = { status: "CRASHED", createdAt: minsAgo(30) };
+    expect(await reap()).toEqual({ requeued: [], failed: [runId] });
+    expect(await get(runId)).toMatchObject({ status: "failed", error: ARTICLE_RUN_COPY.failed });
+    const [a] = await db.select().from(articles).where(eq(articles.id, articleId));
+    expect(a).toMatchObject({ status: "failed", error: ARTICLE_FAILED_COPY, countsTowardCapAt: null });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a stuck voice run is failed with the voice copy", async () => {
+    const id = await paidRun({ type: "voice", status: "running", startedAt: minsAgo(30), enqueuedAt: minsAgo(30) });
+    info = null;
+    expect((await reap()).failed).toEqual([id]);
+    expect(await get(id)).toMatchObject({ status: "failed", error: VOICE_FAILED_COPY.failed });
+  });
+
+  it("an interview turn left running (stream died) is failed and charged its estimate; a recent one is left", async () => {
+    const recent = await paidRun({ type: "interview", status: "running", tokenBudget: 900, triggerRunId: null, enqueuedAt: null, startedAt: minsAgo(2) });
+    const old = await paidRun({ type: "interview", status: "running", tokenBudget: 900, triggerRunId: null, enqueuedAt: null, startedAt: minsAgo(20) });
+    const retrieve = vi.fn();
+    const res = await reapStuckRuns({ db, now: NOW, enqueue, notify, retrieveTriggerRun: retrieve });
+    expect(res).toEqual({ requeued: [], failed: [old] });
+    expect(retrieve).not.toHaveBeenCalled();
+    expect(await get(old)).toMatchObject({ status: "failed", error: INTERVIEW_FAILED_COPY, tokensUsed: 900 });
+    expect((await get(recent)).status).toBe("running");
   });
 });
