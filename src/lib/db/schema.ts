@@ -15,12 +15,13 @@ import { relations, sql } from "drizzle-orm";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import type { ProviderId } from "@/lib/ai/providers";
+import type { Intent, TopicStatus } from "@/lib/topics/types";
 import type { ChangeStatus, ChangeTarget, ChangeType } from "@/lib/queue/types";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
-export type RunType = "audit" | "daily" | "proposal";
+export type RunType = "audit" | "daily" | "proposal" | "topics";
 export type RunMode = "free" | "beta" | "paid";
 export type RunStatus = "queued" | "running" | "succeeded" | "failed";
 export type RunStepStatus = "ok" | "failed" | "skipped_budget";
@@ -516,3 +517,29 @@ export const siteSettings = pgTable("site_settings", {
   autoTypes: jsonb("auto_types").$type<ChangeType[]>().notNull().default([]),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const articleTopics = pgTable(
+  "article_topics",
+  {
+    id: id(),
+    siteId: uuid("site_id")
+      .notNull()
+      .references(() => sites.id),
+    title: text("title").notNull(),
+    targetQuery: text("target_query").notNull(),
+    queryKey: text("query_key").notNull(),
+    intent: text("intent").$type<Intent>().notNull(),
+    reason: text("reason").notNull().default(""),
+    source: text("source").$type<"ai" | "manual">().notNull(),
+    status: text("status").$type<TopicStatus>().notNull().default("suggested"),
+    sourceRunId: uuid("source_run_id").references(() => runs.id),
+    intentEdited: boolean("intent_edited").notNull().default(false),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("article_topics_site_query_uq").on(t.siteId, t.queryKey),
+    index("article_topics_site_status_idx").on(t.siteId, t.status),
+  ],
+);
