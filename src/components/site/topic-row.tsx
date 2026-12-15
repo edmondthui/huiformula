@@ -4,7 +4,7 @@ import { useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { Badge, SELECT, type Tone } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
-import { acceptTopic, changeIntent, rejectTopic, restoreTopic, type ArticleFilters } from "@/app/sites/[siteId]/articles/actions";
+import { acceptTopic, changeIntent, rejectTopic, restoreTopic, type ArticleFilters } from "@/app/(app)/sites/[siteId]/articles/actions";
 import type { TopicRowData } from "@/lib/dashboard/topics";
 import { INTENT_HINTS, INTENT_LABELS, INTENTS, isIntent, type Intent, type TopicStatus } from "@/lib/topics/types";
 

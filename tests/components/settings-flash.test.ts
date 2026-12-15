@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@/app/sites/[siteId]/actions", () => ({ selectGscProperty: vi.fn() }));
+vi.mock("@/app/(app)/sites/[siteId]/actions", () => ({ selectGscProperty: vi.fn() }));
 vi.mock("@/lib/db/client", () => ({ db: {} }));
 
 import { settingsFlash } from "@/components/site/settings-content";

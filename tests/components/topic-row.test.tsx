@@ -11,7 +11,7 @@ const actions = vi.hoisted(() => ({
   addTopic: vi.fn(async () => {}),
   suggestMore: vi.fn(async () => {}),
 }));
-vi.mock("@/app/sites/[siteId]/articles/actions", () => actions);
+vi.mock("@/app/(app)/sites/[siteId]/articles/actions", () => actions);
 
 import { TopicRow } from "@/components/site/topic-row";
 

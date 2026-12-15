@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AiKeyPanel } from "@/components/account/ai-key-form";
 import type { CredentialSummary, KeyRun } from "@/lib/ai/credentials";
 
-vi.mock("@/app/account/ai/actions", () => ({ saveAiKey: async () => ({}), removeAiKey: async () => {} }));
+vi.mock("@/app/(app)/account/ai/actions", () => ({ saveAiKey: async () => ({}), removeAiKey: async () => {} }));
 
 const summary: CredentialSummary = {
   provider: "anthropic", model: "claude-sonnet-4-5", writerModel: null, baseUrl: null,

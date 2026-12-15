@@ -17,7 +17,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/lib/free-audit/enqueue", () => ({ enqueueAuditRunFromWeb: enqueue }));
 
-import { runFullAudit } from "@/app/sites/[siteId]/loop/audit-actions";
+import { runFullAudit } from "@/app/(app)/sites/[siteId]/loop/audit-actions";
 import { BETA_SAMPLE_SIZE, estimateAuditTokens, estimateAuditTokenSplit } from "@/lib/audit/estimate";
 import { estimateCostUsd } from "@/lib/ai/prices";
 import { buildFullAuditState, startPaidAudit } from "@/lib/dashboard/full-audit";

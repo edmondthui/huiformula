@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Badge, type Tone } from "@/components/app/ui";
-import { approve, markItemDone, refresh, reject, undo } from "@/app/sites/[siteId]/queue/actions";
+import { approve, markItemDone, refresh, reject, undo } from "@/app/(app)/sites/[siteId]/queue/actions";
 import { CANT_CHECK, MARKED_DONE_BY_YOU, STALE_COPY } from "@/lib/queue/copy";
 import type { DiffLine, QueueItemView, Shown } from "@/lib/dashboard/queue";
 

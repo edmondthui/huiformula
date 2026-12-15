@@ -2,8 +2,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { FullAuditState } from "@/lib/dashboard/full-audit";
 
-vi.mock("@/app/sites/[siteId]/loop/audit-actions", () => ({ runFullAudit: vi.fn(async () => {}) }));
-vi.mock("@/app/sites/[siteId]/queue/actions", () => ({ proposeNow: vi.fn(async () => {}) }));
+vi.mock("@/app/(app)/sites/[siteId]/loop/audit-actions", () => ({ runFullAudit: vi.fn(async () => {}) }));
+vi.mock("@/app/(app)/sites/[siteId]/queue/actions", () => ({ proposeNow: vi.fn(async () => {}) }));
 
 import { FullAuditButton } from "@/components/site/full-audit-button";
 

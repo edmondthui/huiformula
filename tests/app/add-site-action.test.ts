@@ -19,7 +19,7 @@ vi.mock("@/lib/free-audit/enqueue", () => ({
   enqueueAuditRunFromWeb: async (id: string) => { trigger(id); },
 }));
 
-import { addSite } from "@/app/dashboard/actions";
+import { addSite } from "@/app/(app)/dashboard/actions";
 
 let db: Db;
 const form = (url: string) => { const f = new FormData(); f.set("url", url); return f; };

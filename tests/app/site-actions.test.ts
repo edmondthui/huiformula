@@ -19,7 +19,7 @@ vi.mock("@/lib/gsc/properties", () => ({
   },
 }));
 
-import { selectGscProperty } from "@/app/sites/[siteId]/actions";
+import { selectGscProperty } from "@/app/(app)/sites/[siteId]/actions";
 
 let db: Db;
 let siteId: string;

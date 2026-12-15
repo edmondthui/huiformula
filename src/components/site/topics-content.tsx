@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { AutoRefresh } from "@/components/site/auto-refresh";
 import { Spinner } from "@/components/site/run-now-button";
 import { TopicRow } from "@/components/site/topic-row";
-import { addTopic, suggestMore } from "@/app/sites/[siteId]/articles/actions";
+import { addTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
 import { loadTopicsView, parseSuggestingSince, parseTopicFilters, topicsRunFinishedSince, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
 import { db } from "@/lib/db/client";
 import { INTENT_HINTS, INTENT_LABELS, INTENTS, TOPIC_LIMITS, TOPIC_STATUSES, type TopicStatus } from "@/lib/topics/types";

@@ -2,7 +2,7 @@ import { cn } from "cn";
 import { Globe } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { addSite } from "@/app/dashboard/actions";
+import { addSite } from "@/app/(app)/dashboard/actions";
 import { Button } from "@/components/ui/button";
 import { INPUT, PANEL } from "@/components/app/ui";
 import type { AddSiteReason } from "@/lib/dashboard/add-site";

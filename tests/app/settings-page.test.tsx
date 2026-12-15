@@ -30,8 +30,8 @@ vi.mock("@/lib/daily/view", () => ({
   }),
 }));
 vi.mock("@/lib/gsc/properties", () => ({ listVerifiedProperties: async () => [] }));
-vi.mock("@/app/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
-vi.mock("@/app/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn() }));
+vi.mock("@/app/(app)/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
+vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn() }));
 
 import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { SettingsContent } from "@/components/site/settings-content";

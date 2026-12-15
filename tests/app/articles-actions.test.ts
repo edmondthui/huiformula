@@ -21,7 +21,7 @@ vi.mock("@trigger.dev/sdk", () => ({
   tasks: { trigger },
 }));
 
-import { acceptTopic, addTopic, changeIntent, rejectTopic, restoreTopic, suggestMore } from "@/app/sites/[siteId]/articles/actions";
+import { acceptTopic, addTopic, changeIntent, rejectTopic, restoreTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
 
 let db: Db;
 let siteId: string;

@@ -33,7 +33,7 @@ vi.mock("@/lib/dashboard/queue", async (importOriginal) => ({
   },
   buildProposeState: async () => state.propose,
 }));
-vi.mock("@/app/sites/[siteId]/queue/actions", () => ({
+vi.mock("@/app/(app)/sites/[siteId]/queue/actions", () => ({
   approve: vi.fn(), reject: vi.fn(), markItemDone: vi.fn(), refresh: vi.fn(), undo: vi.fn(), bulkApproveType: vi.fn(), proposeNow: vi.fn(),
 }));
 

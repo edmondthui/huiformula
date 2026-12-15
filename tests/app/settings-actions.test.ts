@@ -40,7 +40,7 @@ vi.mock("@/lib/connectors/connections", async (importOriginal) => {
   };
 });
 
-import { connectWp, disconnectWp, saveAutoTypes, startWpConnect } from "@/app/sites/[siteId]/settings/actions";
+import { connectWp, disconnectWp, saveAutoTypes, startWpConnect } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { openWpAuthState, WP_APP_ID, WP_AUTH_COOKIE } from "@/lib/connectors/wp-authorize";
 
 let db: Db;

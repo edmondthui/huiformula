@@ -10,7 +10,7 @@ const actions = vi.hoisted(() => ({
   undo: vi.fn(async () => {}),
   proposeNow: vi.fn(async () => {}),
 }));
-vi.mock("@/app/sites/[siteId]/queue/actions", () => actions);
+vi.mock("@/app/(app)/sites/[siteId]/queue/actions", () => actions);
 
 import { estimateLine, ProposeButton } from "@/components/site/propose-button";
 import { QueueItem } from "@/components/site/queue-item";

@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { removeAiKey, saveAiKey, type SaveAiKeyState } from "@/app/account/ai/actions";
+import { removeAiKey, saveAiKey, type SaveAiKeyState } from "@/app/(app)/account/ai/actions";
 import { Button } from "@/components/ui/button";
 import type { CredentialSummary, KeyRun } from "@/lib/ai/credentials";
 import type { ProviderId } from "@/lib/ai/providers";

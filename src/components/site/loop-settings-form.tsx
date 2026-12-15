@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { SELECT, SWITCH } from "@/components/app/ui";
-import { saveLoopSettings } from "@/app/sites/[siteId]/loop/actions";
+import { saveLoopSettings } from "@/app/(app)/sites/[siteId]/loop/actions";
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const label = (h: number) => `${String(h).padStart(2, "0")}:00`;

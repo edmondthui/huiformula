@@ -25,7 +25,7 @@ vi.mock("@trigger.dev/sdk", () => ({
 }));
 vi.mock("@/lib/connectors/registry", () => ({ connectorForSite: async () => state.connector }));
 
-import { approve, bulkApproveType, markItemDone, proposeNow, refresh, reject, undo } from "@/app/sites/[siteId]/queue/actions";
+import { approve, bulkApproveType, markItemDone, proposeNow, refresh, reject, undo } from "@/app/(app)/sites/[siteId]/queue/actions";
 
 let db: Db;
 let siteId: string;

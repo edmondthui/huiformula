@@ -21,7 +21,7 @@ vi.mock("@/lib/ai/providers", async (orig) => ({
   validateCredential: (cfg: unknown) => state.validate!(cfg),
 }));
 
-import { removeAiKey, saveAiKey } from "@/app/account/ai/actions";
+import { removeAiKey, saveAiKey } from "@/app/(app)/account/ai/actions";
 
 let db: Db;
 const rows = () => db.select().from(aiCredentials);

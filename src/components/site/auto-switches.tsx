@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
-import { saveAutoTypes } from "@/app/sites/[siteId]/settings/actions";
+import { saveAutoTypes } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { Button } from "@/components/ui/button";
 import { SWITCH } from "@/components/app/ui";
 import { CHANGE_TYPE_LABEL, CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";

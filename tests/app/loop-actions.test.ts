@@ -20,7 +20,7 @@ vi.mock("@trigger.dev/sdk", () => ({
   tasks: { trigger },
 }));
 
-import { runDailyNow, saveLoopSettings } from "@/app/sites/[siteId]/loop/actions";
+import { runDailyNow, saveLoopSettings } from "@/app/(app)/sites/[siteId]/loop/actions";
 
 let db: Db;
 let siteId: string;

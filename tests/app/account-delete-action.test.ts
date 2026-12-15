@@ -20,7 +20,7 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
-import { deleteMyAccount } from "@/app/account/actions";
+import { deleteMyAccount } from "@/app/(app)/account/actions";
 
 function form(o: Record<string, string>) {
   const f = new FormData();

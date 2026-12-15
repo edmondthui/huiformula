@@ -14,7 +14,7 @@ vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); } }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: (h: Headers) => getSessionUser(h) }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
-vi.mock("@/app/dashboard/actions", () => ({ addSite: async () => {} }));
+vi.mock("@/app/(app)/dashboard/actions", () => ({ addSite: async () => {} }));
 vi.mock("@/lib/dashboard/sites", () => ({ listSiteCards: () => listSiteCards() }));
 
 const site: SiteCard = {

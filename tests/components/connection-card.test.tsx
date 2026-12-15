@@ -5,7 +5,7 @@ import type { ChangeType } from "@/lib/queue/types";
 
 const connectWp = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; wpUrl?: string; wpUser?: string }> => ({})));
 const startWpConnect = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; wpUrl?: string }> => ({})));
-vi.mock("@/app/sites/[siteId]/settings/actions", () => ({
+vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({
   connectWp,
   startWpConnect,
   disconnectWp: vi.fn(),

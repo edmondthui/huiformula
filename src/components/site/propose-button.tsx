@@ -3,7 +3,7 @@
 import { Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { proposeNow } from "@/app/sites/[siteId]/queue/actions";
+import { proposeNow } from "@/app/(app)/sites/[siteId]/queue/actions";
 import type { ProposeState } from "@/lib/dashboard/queue";
 import { NO_AI_WORK } from "@/lib/queue/copy";
 

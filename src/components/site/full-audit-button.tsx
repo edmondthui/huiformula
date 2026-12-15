@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { estimateLine } from "@/components/site/propose-button";
-import { runFullAudit } from "@/app/sites/[siteId]/loop/audit-actions";
+import { runFullAudit } from "@/app/(app)/sites/[siteId]/loop/audit-actions";
 import { NO_KEY_AUDIT_MESSAGE, OVER_CAP_AUDIT_MESSAGE } from "@/lib/audit/paid-copy";
 import type { FullAuditState } from "@/lib/dashboard/full-audit";
 

@@ -1,4 +1,4 @@
-import { disconnectWp } from "@/app/sites/[siteId]/settings/actions";
+import { disconnectWp } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { Button } from "@/components/ui/button";
 import { PLUGIN_MISSING_MESSAGE, type ConnectionSummary } from "@/lib/connectors/connections";
 import type { SeoPlugin } from "@/lib/connectors/wordpress";

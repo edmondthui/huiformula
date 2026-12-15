@@ -35,11 +35,11 @@ vi.mock("@/lib/billing/entitlement", () => ({
 }));
 vi.mock("@/lib/dashboard/owned-site", () => ({ getOwnedSite: async () => state.site }));
 vi.mock("@/lib/ai/credentials", () => ({ getCredentialSummary: async () => state.credential }));
-vi.mock("@/app/sites/[siteId]/articles/actions", () => ({
+vi.mock("@/app/(app)/sites/[siteId]/articles/actions", () => ({
   acceptTopic: vi.fn(), rejectTopic: vi.fn(), restoreTopic: vi.fn(), changeIntent: vi.fn(), addTopic: vi.fn(), suggestMore: vi.fn(),
 }));
 
-import ArticlesPage from "@/app/sites/[siteId]/articles/page";
+import ArticlesPage from "@/app/(app)/sites/[siteId]/articles/page";
 import { LOCKED_COPY } from "@/components/site/locked-tab";
 
 let db: Db;

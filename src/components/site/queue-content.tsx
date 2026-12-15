@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { GatedTab } from "@/components/site/gated-tab";
 import { ProposeButton } from "@/components/site/propose-button";
 import { QueueItem } from "@/components/site/queue-item";
-import { bulkApproveType } from "@/app/sites/[siteId]/queue/actions";
+import { bulkApproveType } from "@/app/(app)/sites/[siteId]/queue/actions";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { buildProposeState, buildQueueView, parseQueueFilters, STATUS_LABEL, type QueueView } from "@/lib/dashboard/queue";

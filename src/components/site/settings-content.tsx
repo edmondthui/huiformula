@@ -19,7 +19,7 @@ import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
 import { siteSettings } from "@/lib/db/schema";
 import { listVerifiedProperties } from "@/lib/gsc/properties";
-import { selectGscProperty } from "@/app/sites/[siteId]/actions";
+import { selectGscProperty } from "@/app/(app)/sites/[siteId]/actions";
 
 type Query = { [key: string]: string | string[] | undefined };
 

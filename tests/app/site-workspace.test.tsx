@@ -32,7 +32,7 @@ vi.mock("@/lib/dashboard/sites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/dashboard/sites")>()),
   latestAuditFor: async () => null,
 }));
-vi.mock("@/app/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
+vi.mock("@/app/(app)/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
 
 import { GatedTab, ComingNext } from "@/components/site/gated-tab";
 import { OverviewContent } from "@/components/site/overview-content";

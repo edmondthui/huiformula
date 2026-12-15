@@ -12,7 +12,7 @@ import { buildFullAuditState } from "@/lib/dashboard/full-audit";
 import { buildLoopView } from "@/lib/dashboard/loop";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
-import { runDailyNow } from "@/app/sites/[siteId]/loop/actions";
+import { runDailyNow } from "@/app/(app)/sites/[siteId]/loop/actions";
 
 const FLASH: Record<string, { text: string; error?: boolean }> = {
   saved: { text: "Schedule saved." },

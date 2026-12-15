@@ -6,7 +6,7 @@ import {
   startWpConnect,
   type ConnectWpState,
   type StartWpState,
-} from "@/app/sites/[siteId]/settings/actions";
+} from "@/app/(app)/sites/[siteId]/settings/actions";
 import { Button } from "@/components/ui/button";
 
 const input = "h-10 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 text-sm text-fog-100 outline-none transition-[border-color] duration-150 hover:border-ink-500 focus-visible:border-accent-500/60";
