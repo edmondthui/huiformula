@@ -2,11 +2,13 @@ import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import type { Db } from "@/lib/db/client";
 import type { ArticleStatus } from "@/lib/articles/types";
-import { articleTopics, articles, gscConnections, runs, sites, type RunStatus } from "@/lib/db/schema";
-import { isIntent, TOPIC_STATUSES, type Intent, type TopicStatus } from "@/lib/topics/types";
+import { articleTopics, articles, gscConnections, gscWindows, runs, sites, type RunStatus } from "@/lib/db/schema";
+import { samePageKey } from "@/lib/topics/page-kind";
+import { isIntent, isTopicKind, queryKey, TOPIC_STATUSES, type Intent, type TopicKind, type TopicStatus } from "@/lib/topics/types";
 
 export interface TopicFilters {
   intent?: Intent;
+  kind?: TopicKind;
   status?: TopicStatus;
 }
 
@@ -15,6 +17,13 @@ export interface TopicRowData {
   title: string;
   targetQuery: string;
   intent: Intent;
+  kind: TopicKind;
+  /** The page an improve topic rewrites. */
+  targetUrl: string | null;
+  /** The page a new topic supports (links to). */
+  supportsUrl: string | null;
+  /** Best current Google Search position of the target page for the topic's query; null when unknown. */
+  position: number | null;
   reason: string;
   source: "ai" | "manual";
   status: TopicStatus;
@@ -41,6 +50,7 @@ const isStatus = (v: unknown): v is TopicStatus => typeof v === "string" && (TOP
 export function parseTopicFilters(query: { [key: string]: string | string[] | undefined }): TopicFilters {
   const out: TopicFilters = {};
   if (isIntent(query.intent)) out.intent = query.intent;
+  if (isTopicKind(query.kind)) out.kind = query.kind;
   if (isStatus(query.status)) out.status = query.status;
   return out;
 }
@@ -66,16 +76,20 @@ const STATUS_ORDER = sql`case ${articleTopics.status} when 'suggested' then 0 wh
 
 /** The tab's data. Fetches one topic past `limit` to learn whether there are more; counts are whole. */
 export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilters, limit = TOPIC_PAGE): Promise<TopicsView> {
-  const intentWhere = filters.intent ? eq(articleTopics.intent, filters.intent) : undefined;
+  const intentWhere = and(filters.intent ? eq(articleTopics.intent, filters.intent) : undefined, filters.kind ? eq(articleTopics.kind, filters.kind) : undefined);
   const statusWhere = filters.status ? eq(articleTopics.status, filters.status) : inArray(articleTopics.status, DEFAULT_STATUSES);
 
-  const [topics, countRows, [latest], [gsc], [site]] = await Promise.all([
+  const [topics, countRows, [latest], [gsc], [site], [gscRows]] = await Promise.all([
     db
       .select({
         id: articleTopics.id,
         title: articleTopics.title,
         targetQuery: articleTopics.targetQuery,
         intent: articleTopics.intent,
+        kind: articleTopics.kind,
+        targetUrl: articleTopics.targetUrl,
+        supportsUrl: articleTopics.supportsUrl,
+        queryKey: articleTopics.queryKey,
         reason: articleTopics.reason,
         source: articleTopics.source,
         status: articleTopics.status,
@@ -105,14 +119,24 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
       .where(and(eq(gscConnections.siteId, siteId), eq(gscConnections.status, "active")))
       .limit(1),
     db.select({ accountId: sites.accountId }).from(sites).where(eq(sites.id, siteId)),
+    db.select({ rows: gscWindows.rows }).from(gscWindows).where(and(eq(gscWindows.siteId, siteId), eq(gscWindows.window, "current"))).limit(1),
   ]);
+
+  // Best (lowest) position per page+query across the current window's rows.
+  const best = new Map<string, number>();
+  for (const r of gscRows?.rows ?? []) {
+    const k = `${samePageKey(r.page)}\n${queryKey(r.query)}`;
+    const cur = best.get(k);
+    if (cur === undefined || r.position < cur) best.set(k, r.position);
+  }
 
   const counts: Record<TopicStatus, number> = { suggested: 0, accepted: 0, rejected: 0 };
   for (const r of countRows) if (isStatus(r.status)) counts[r.status] = Number(r.n);
 
   return {
-    topics: topics.slice(0, limit).map(({ articleId, articleStatus, ...t }) => ({
+    topics: topics.slice(0, limit).map(({ articleId, articleStatus, queryKey: qk, ...t }) => ({
       ...t,
+      position: t.targetUrl ? (best.get(`${samePageKey(t.targetUrl)}\n${qk}`) ?? null) : null,
       article: articleId !== null && articleStatus !== null ? { id: articleId, status: articleStatus } : null,
     })),
     hasMore: topics.length > limit,

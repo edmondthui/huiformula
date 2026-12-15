@@ -15,11 +15,12 @@ import { enqueueTopics } from "@/lib/topics/enqueue";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import { addManualTopic, setTopicIntent, setTopicStatus, topicsRunsSince } from "@/lib/topics/items";
 import { TOPIC_PAGE, TOPIC_PAGE_MAX } from "@/lib/dashboard/topics";
-import { INTENTS, isIntent, TOPIC_STATUSES, type Intent, type TopicStatus } from "@/lib/topics/types";
+import { INTENTS, isIntent, TOPIC_KINDS, TOPIC_STATUSES, type Intent, type TopicStatus } from "@/lib/topics/types";
 
 /** The articles tab's filters, kept across the redirect. Untrusted: unknown values are dropped. */
 export interface ArticleFilters {
   intent?: string;
+  kind?: string;
   status?: string;
   /** The page size the tab was showing; kept only when it is a valid one (100..1000, whole pages). */
   limit?: number;
@@ -33,7 +34,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 function back(siteId: string, filters: ArticleFilters | undefined, q: string, since?: number): never {
   const params = new URLSearchParams();
   const intent = filters?.intent;
+  const kind = filters?.kind;
   const status = filters?.status;
+  if (typeof kind === "string" && (TOPIC_KINDS as readonly string[]).includes(kind)) params.set("kind", kind);
   if (typeof intent === "string" && (INTENTS as readonly string[]).includes(intent)) params.set("intent", intent);
   if (typeof status === "string" && (TOPIC_STATUSES as readonly string[]).includes(status)) params.set("status", status);
   const limit = filters?.limit;
@@ -119,7 +122,7 @@ const field = (formData: FormData, name: string): string | undefined => {
 export async function addTopic(siteId: string, formData: FormData): Promise<void> {
   await requirePaidOwner(siteId, true);
   const fd = formData instanceof FormData ? formData : new FormData();
-  const filters: ArticleFilters = { intent: field(fd, "filterIntent"), status: field(fd, "filterStatus"), limit: /^\d+$/.test(field(fd, "filterLimit") ?? "") ? Number(field(fd, "filterLimit")) : undefined };
+  const filters: ArticleFilters = { intent: field(fd, "filterIntent"), kind: field(fd, "filterKind"), status: field(fd, "filterStatus"), limit: /^\d+$/.test(field(fd, "filterLimit") ?? "") ? Number(field(fd, "filterLimit")) : undefined };
   const title = field(fd, "title");
   const targetQuery = field(fd, "targetQuery");
   const intent = field(fd, "intent");

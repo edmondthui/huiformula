@@ -7,12 +7,12 @@ import { Badge, SELECT, type Tone } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
 import { ARTICLE_STATUS_BADGE } from "@/components/site/article-status";
 import { INTENT_CLASS } from "@/components/site/intent-badge";
-import { DISCARD_CONFIRM } from "@/lib/articles/copy";
+import { DISCARD_CONFIRM, IMPROVE_NOT_YET_COPY } from "@/lib/articles/copy";
 import { cn } from "@/lib/utils";
 import { acceptTopic, changeIntentForm, rejectTopic, restoreTopic, writeArticleAction, type ArticleFilters } from "@/app/(app)/sites/[siteId]/articles/actions";
 import { discard } from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
 import type { TopicRowData } from "@/lib/dashboard/topics";
-import { INTENT_HINTS, INTENT_LABELS, INTENTS, isIntent, type Intent, type TopicStatus } from "@/lib/topics/types";
+import { INTENT_HINTS, INTENT_LABELS, INTENTS, isIntent, TOPIC_KIND_LABELS, type Intent, type TopicStatus } from "@/lib/topics/types";
 
 const STATUS_BADGE: Record<TopicStatus, { label: string; tone: Tone }> = {
   suggested: { label: "Suggested", tone: "accent" },
@@ -88,6 +88,23 @@ function IntentSelect({ siteId, topic, filters }: { siteId: string; topic: Topic
   );
 }
 
+function pathOf(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.pathname || "/";
+  } catch {
+    return url;
+  }
+}
+
+function PageLink({ url }: { url: string }) {
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer" className="font-mono text-fog-200 underline decoration-ink-500 underline-offset-2 hover:text-accent-400">
+      {pathOf(url)}
+    </a>
+  );
+}
+
 export function TopicRow({ siteId, topic, filters }: { siteId: string; topic: TopicRowData; filters: ArticleFilters }) {
   const { status, article } = topic;
   const badge = STATUS_BADGE[status];
@@ -97,8 +114,19 @@ export function TopicRow({ siteId, topic, filters }: { siteId: string; topic: To
         <div className="min-w-0 space-y-1">
           <h4 className="text-[15px] font-semibold text-fog-100 break-words">{topic.title}</h4>
           <p className="font-mono text-xs break-words text-fog-300">{`“${topic.targetQuery}”`}</p>
+          {topic.targetUrl ? (
+            <p className="text-xs break-words text-fog-400">
+              Improves <PageLink url={topic.targetUrl} />
+              {topic.position !== null ? ` · ranks #${Math.round(topic.position)}` : null}
+            </p>
+          ) : topic.supportsUrl ? (
+            <p className="text-xs break-words text-fog-400">
+              Supports <PageLink url={topic.supportsUrl} />
+            </p>
+          ) : null}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <Badge tone={topic.kind === "improve" ? "warning" : "neutral"}>{TOPIC_KIND_LABELS[topic.kind]}</Badge>
           <IntentSelect key={topic.intent} siteId={siteId} topic={topic} filters={filters} />
           <Badge tone={badge.tone} dot>
             {badge.label}
@@ -116,7 +144,8 @@ export function TopicRow({ siteId, topic, filters }: { siteId: string; topic: To
             Accept
           </ActionButton>
         ) : null}
-        {status === "accepted" && !article ? (
+        {status === "accepted" && !article && topic.kind === "improve" ? <p className="text-sm text-fog-500">{IMPROVE_NOT_YET_COPY}</p> : null}
+        {status === "accepted" && !article && topic.kind !== "improve" ? (
           <ActionButton action={writeArticleAction.bind(null, siteId, topic.id, filters)} label={`Write article for "${topic.title}"`} variant="default">
             Write article
           </ActionButton>

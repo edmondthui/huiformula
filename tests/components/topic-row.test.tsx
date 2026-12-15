@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TopicRowData } from "@/lib/dashboard/topics";
 import { INTENT_HINTS } from "@/lib/topics/types";
+import { IMPROVE_NOT_YET_COPY } from "@/lib/articles/copy";
 
 const actions = vi.hoisted(() => ({
   acceptTopic: vi.fn(async () => {}),
@@ -24,6 +25,7 @@ function topic(over: Partial<TopicRowData> = {}): TopicRowData {
   return {
     id: "t1", title: "How long does cold brew last?", targetQuery: "cold brew shelf life", intent: "informational",
     reason: "Your site has no page on storage.", source: "ai", status: "suggested", article: null,
+    kind: "new", targetUrl: null, supportsUrl: null, position: null,
     ...over,
   };
 }
@@ -34,6 +36,38 @@ const intentSelect = () => screen.getByRole("combobox", { name: `Intent for "${T
 
 beforeEach(() => {
   for (const f of Object.values(actions)) f.mockClear();
+});
+
+describe("TopicRow kind and page", () => {
+  it("shows an improve topic's kind, linked target path and position", () => {
+    show({ kind: "improve", targetUrl: "https://shop.example/blog/cold-brew", position: 14.4 });
+    expect(screen.getByText("Improve page")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "/blog/cold-brew" });
+    expect(link.getAttribute("href")).toBe("https://shop.example/blog/cold-brew");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(screen.getByText(/Improves/)).toBeTruthy();
+    expect(screen.getByText(/ranks #14/)).toBeTruthy();
+  });
+
+  it("shows a new topic's kind and omits the position when unknown", () => {
+    show({ kind: "improve", targetUrl: "https://shop.example/a" });
+    expect(screen.queryByText(/ranks #/)).toBeNull();
+    expect(screen.queryByText("New article")).toBeNull();
+  });
+
+  it("shows what a supporting topic supports", () => {
+    show({ supportsUrl: "https://shop.example/products/kit" });
+    expect(screen.getByText("New article")).toBeTruthy();
+    expect(screen.getByText(/Supports/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "/products/kit" })).toBeTruthy();
+  });
+
+  it("an accepted improve topic has no Write article button and shows the not-yet copy", () => {
+    show({ kind: "improve", targetUrl: "https://shop.example/a", status: "accepted" });
+    expect(button("Write article for")).toBeNull();
+    expect(screen.getByText(IMPROVE_NOT_YET_COPY)).toBeTruthy();
+  });
 });
 
 describe("TopicRow", () => {

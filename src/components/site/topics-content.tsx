@@ -9,7 +9,7 @@ import { TopicRow } from "@/components/site/topic-row";
 import { addTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
 import { loadTopicsView, parseSuggestingSince, parseTopicFilters, parseTopicLimit, TOPIC_PAGE, TOPIC_PAGE_MAX, topicsRunFinishedSince, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
 import { db } from "@/lib/db/client";
-import { INTENT_HINTS, INTENT_LABELS, INTENTS, TOPIC_LIMITS, TOPIC_STATUSES, type TopicStatus } from "@/lib/topics/types";
+import { INTENT_HINTS, INTENT_LABELS, INTENTS, TOPIC_KINDS, TOPIC_KIND_LABELS, TOPIC_LIMITS, TOPIC_STATUSES, type TopicStatus } from "@/lib/topics/types";
 
 type Query = { [key: string]: string | string[] | undefined };
 
@@ -48,6 +48,7 @@ const CHIP =
 function href(siteId: string, f: TopicFilters, limit?: number): string {
   const p = new URLSearchParams();
   if (f.intent) p.set("intent", f.intent);
+  if (f.kind) p.set("kind", f.kind);
   if (f.status) p.set("status", f.status);
   if (limit !== undefined) p.set("limit", String(limit));
   const s = p.toString();
@@ -67,26 +68,36 @@ export async function TopicsContent({ params, searchParams }: { params: Promise<
 }
 
 function Filters({ siteId, filters, view }: { siteId: string; filters: TopicFilters; view: TopicsView }) {
-  const { intent, status } = filters;
+  const { intent, kind, status } = filters;
   return (
     <div className="space-y-2.5">
       <nav aria-label="Filter by status" className="flex flex-wrap gap-2">
-        <Link href={href(siteId, { intent })} aria-current={!status ? "page" : undefined} className={CHIP}>
+        <Link href={href(siteId, { intent, kind })} aria-current={!status ? "page" : undefined} className={CHIP}>
           Suggested and accepted ({view.counts.suggested + view.counts.accepted})
         </Link>
         {TOPIC_STATUSES.map((s) => (
-          <Link key={s} href={href(siteId, { intent, status: s })} aria-current={status === s ? "page" : undefined} className={CHIP}>
+          <Link key={s} href={href(siteId, { intent, kind, status: s })} aria-current={status === s ? "page" : undefined} className={CHIP}>
             {STATUS_LABEL[s]} ({view.counts[s]})
           </Link>
         ))}
       </nav>
       <nav aria-label="Filter by intent" className="flex flex-wrap gap-2">
-        <Link href={href(siteId, { status })} aria-current={!intent ? "page" : undefined} className={CHIP}>
+        <Link href={href(siteId, { kind, status })} aria-current={!intent ? "page" : undefined} className={CHIP}>
           All intents
         </Link>
         {INTENTS.map((i) => (
-          <Link key={i} href={href(siteId, { intent: i, status })} aria-current={intent === i ? "page" : undefined} title={INTENT_HINTS[i]} className={CHIP}>
+          <Link key={i} href={href(siteId, { intent: i, kind, status })} aria-current={intent === i ? "page" : undefined} title={INTENT_HINTS[i]} className={CHIP}>
             {INTENT_LABELS[i]}
+          </Link>
+        ))}
+      </nav>
+      <nav aria-label="Filter by kind" className="flex flex-wrap gap-2">
+        <Link href={href(siteId, { intent, status })} aria-current={!kind ? "page" : undefined} className={CHIP}>
+          All kinds
+        </Link>
+        {TOPIC_KINDS.map((k) => (
+          <Link key={k} href={href(siteId, { intent, kind: k, status })} aria-current={kind === k ? "page" : undefined} className={CHIP}>
+            {TOPIC_KIND_LABELS[k]}
           </Link>
         ))}
       </nav>
@@ -132,6 +143,7 @@ function AddTopicForm({ siteId, filters, limit }: { siteId: string; filters: Top
       className={`${PANEL} hidden gap-3 px-5 py-4 group-has-[details[open]]/topics:grid sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end`}
     >
       {filters.intent ? <input type="hidden" name="filterIntent" value={filters.intent} /> : null}
+      {filters.kind ? <input type="hidden" name="filterKind" value={filters.kind} /> : null}
       {filters.status ? <input type="hidden" name="filterStatus" value={filters.status} /> : null}
       {limit > TOPIC_PAGE ? <input type="hidden" name="filterLimit" value={limit} /> : null}
       <label className="grid gap-1 text-xs font-medium text-fog-400">
@@ -198,7 +210,7 @@ function TopicsBody({
   // While handed off, a failed latest run is an older one: its error no longer applies.
   const runError = !handedOff && run?.status === "failed" && run.error && !(run.error === NO_KEY_COPY && !view.hasKey) ? run.error : null;
   const total = view.counts.suggested + view.counts.accepted + view.counts.rejected;
-  const filtered = Boolean(filters.intent || filters.status);
+  const filtered = Boolean(filters.intent || filters.kind || filters.status);
 
   return (
     <div className="space-y-5">
@@ -259,7 +271,7 @@ function TopicsBody({
             <p className="text-sm text-fog-400">Showing the first {TOPIC_PAGE_MAX} topics. Use the filters to narrow the list.</p>
           ) : null}
         </div>
-      ) : total === 0 && !filters.intent ? (
+      ) : total === 0 && !filters.intent && !filters.kind ? (
         view.hasKey && !inFlight ? (
           <EmptyState icon={Lightbulb} title={EMPTY_COPY} action={<SuggestButton siteId={siteId} filters={actionFilters} label="Suggest topics" disabled={false} variant="default" />} />
         ) : null

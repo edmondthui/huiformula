@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleTopics, articles, gscConnections, runs, sites } from "@/lib/db/schema";
+import { aiCredentials, articleTopics, articles, gscConnections, gscWindows, runs, sites } from "@/lib/db/schema";
 import { loadTopicsView, parseSuggestingSince, parseTopicFilters, parseTopicLimit, topicsRunFinishedSince } from "@/lib/dashboard/topics";
 import { createTestDb } from "../../helpers/db";
 
@@ -34,6 +34,50 @@ describe("parseTopicFilters", () => {
   it("keeps known intent and status values and drops the rest", () => {
     expect(parseTopicFilters({ intent: "commercial", status: "rejected" })).toEqual({ intent: "commercial", status: "rejected" });
     expect(parseTopicFilters({ intent: "<x>", status: ["accepted"] })).toEqual({});
+  });
+});
+
+describe("parseTopicFilters kind", () => {
+  it("keeps a known kind and drops an unknown one", () => {
+    expect(parseTopicFilters({ kind: "improve" })).toEqual({ kind: "improve" });
+    expect(parseTopicFilters({ kind: "bogus" })).toEqual({});
+  });
+});
+
+describe("loadTopicsView kind, page and position", () => {
+  it("returns kind, urls and the best current-window position for the page and query", async () => {
+    await topic("Cold brew", {
+      kind: "improve",
+      targetUrl: "https://www.shop.example/blog/cold-brew/",
+      targetKey: "shop.example/blog/cold-brew",
+      queryKey: "cold brew",
+      targetQuery: "cold brew",
+    });
+    await topic("Kit guide", { supportsUrl: "https://shop.example/products/kit", queryKey: "kit guide" });
+    const row = (query: string, page: string, position: number) => ({ query, page, clicks: 1, impressions: 10, ctr: 0.1, position });
+    await db.insert(gscWindows).values([
+      {
+        siteId,
+        window: "current",
+        startDate: "2026-11-12",
+        endDate: "2026-12-09",
+        rows: [row("Cold  Brew", "https://shop.example/blog/cold-brew", 14.4), row("cold brew", "https://shop.example/blog/cold-brew?x=1", 20), row("cold brew", "https://shop.example/blog/other", 2)],
+      },
+      { siteId, window: "previous", startDate: "2026-10-15", endDate: "2026-11-11", rows: [row("cold brew", "https://shop.example/blog/cold-brew", 1)] },
+    ]);
+    const view = await loadTopicsView(db, siteId, {});
+    const improve = view.topics.find((t) => t.title === "Cold brew")!;
+    expect(improve).toMatchObject({ kind: "improve", targetUrl: "https://www.shop.example/blog/cold-brew/", supportsUrl: null, position: 14.4 });
+    const support = view.topics.find((t) => t.title === "Kit guide")!;
+    expect(support).toMatchObject({ kind: "new", targetUrl: null, supportsUrl: "https://shop.example/products/kit", position: null });
+  });
+
+  it("the kind filter narrows the list and the counts", async () => {
+    await topic("A new", { createdAt: at(1) });
+    await topic("B improve", { kind: "improve", targetUrl: "https://shop.example/a", targetKey: "shop.example/a", status: "accepted", createdAt: at(2) });
+    const view = await loadTopicsView(db, siteId, { kind: "improve" });
+    expect(view.topics.map((t) => t.title)).toEqual(["B improve"]);
+    expect(view.counts).toEqual({ suggested: 0, accepted: 1, rejected: 0 });
   });
 });
 
