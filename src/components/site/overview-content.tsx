@@ -4,6 +4,8 @@ import { EmptyState, Notice, PANEL, TEXT_LINK } from "@/components/app/ui";
 import { LatestAuditCard } from "@/components/site/latest-audit";
 import { DailyReadoutView, MissedRunBanner, ScoreTrend, formatDate } from "@/components/site/readout";
 import { RunInProgress } from "@/components/site/run-in-progress";
+import { SearchTrafficChart } from "@/components/site/search-traffic-chart";
+import { searchTrafficFor } from "@/lib/dashboard/search-traffic";
 import { latestAuditFor } from "@/lib/dashboard/sites";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView, readoutForRun } from "@/lib/daily/view";
@@ -23,7 +25,7 @@ export async function OverviewContent({
   const { user } = await requireSiteContext(siteId, `/sites/${siteId}`);
   const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, hasPaidAccess(await getAccountEntitlement(db, user)));
   if (!view) notFound();
-  const audit = await latestAuditFor(db, siteId);
+  const [audit, traffic] = await Promise.all([latestAuditFor(db, siteId), searchTrafficFor(db, siteId)]);
 
   // ?run=<id> (from the Daily loop's run history) shows that run's report instead of the newest one.
   const picked = typeof query.run === "string" ? await readoutForRun(db, siteId, query.run) : null;
@@ -51,6 +53,7 @@ export async function OverviewContent({
           {failedLatest.error ?? "Nothing was changed on your site."}
         </Notice>
       ) : null}
+      {traffic.points.length > 0 ? <SearchTrafficChart traffic={traffic} /> : null}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-start">
         <div className="min-w-0">{report}</div>
         <aside aria-label="Site summary" className="space-y-4 lg:sticky lg:top-6">
