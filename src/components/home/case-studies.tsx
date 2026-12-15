@@ -15,7 +15,7 @@ export function CaseStudies({ items = allCaseStudies }: { items?: CaseStudy[] })
     <Section aria-labelledby="stories-heading" className="border-y border-ink-700/50">
       <SectionHeading
         id="stories-heading"
-        eyebrow="Case study"
+        eyebrow="Case studies"
         title="How site owners use HUI"
         intro="Real numbers from Search Console and store reports, with nothing rounded up."
       />
@@ -33,7 +33,7 @@ export function CaseStudies({ items = allCaseStudies }: { items?: CaseStudy[] })
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-ink-950 via-ink-950/20 to-transparent md:bg-gradient-to-r md:from-transparent md:via-ink-950/10 md:to-ink-950/70" />
                 <div className="absolute inset-x-0 top-0 flex items-start justify-between p-4">
-                  <span className="glass-strong rounded-full px-3 py-1 text-[11px] font-medium text-fog-200">Shopify store</span>
+                  <span className="glass-strong rounded-full px-3 py-1 text-[11px] font-medium text-fog-200">{c.category}</span>
                   <span className="rounded-full bg-fog-100 px-3 py-1.5">
                     <Image src={c.logoSrc} alt={`${c.customer} logo`} width={120} height={40} className="h-5 w-auto max-w-24 object-contain" />
                   </span>

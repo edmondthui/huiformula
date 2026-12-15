@@ -23,11 +23,14 @@ describe("homepage proof", () => {
     for (const c of caseStudies) expect(c.link).toMatch(/^\/case-studies\//);
     const own = caseStudies.find((c) => c.customer === "Snack Plushies");
     expect(own?.disclosure).toMatch(/owned by HUI's founder/);
+    const site = caseStudies.find((c) => c.customer === "MyStateLLC");
+    expect(site?.disclosure).toMatch(/owned by HUI's founder/);
   });
 
   it("shows a case study's disclosure beside its story", () => {
     render(<CaseStudies />);
-    expect(screen.getByText(/owned by HUI's founder/)).toBeInTheDocument();
+    expect(screen.getAllByText(/owned by HUI's founder/)).toHaveLength(2);
+    expect(screen.getByRole("link", { name: "Read the full MyStateLLC story" })).toHaveAttribute("href", "/case-studies/mystatellc");
     expect(screen.getByRole("link", { name: "Read the full Snack Plushies story" })).toHaveAttribute("href", "/case-studies/snack-plushies");
   });
 
@@ -54,6 +57,7 @@ describe("homepage proof", () => {
   it("renders a case study with logo and photo", () => {
     const c: CaseStudy = {
       customer: "Test Co",
+      category: "Shopify store",
       logoSrc: "/proof/l.svg",
       photoSrc: "/proof/p.jpg",
       problem: "P",
