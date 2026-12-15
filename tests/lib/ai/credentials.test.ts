@@ -285,6 +285,17 @@ describe("recentKeyRuns", () => {
     expect(out[0]).toMatchObject({ siteDomain: "a.com", tokensUsed: 1200 });
   });
 
+  it("lists paid voice, article and interview runs too", async () => {
+    await saveCredential(db, "acc1", input, ok);
+    const s = await mkSite("acc1", "a.com");
+    const at = (d: number) => new Date(Date.UTC(2026, 11, d));
+    const [voice] = await db.insert(runs).values({ siteId: s.id, type: "voice", mode: "paid", tokenBudget: 1, startedAt: at(1) }).returning();
+    const [article] = await db.insert(runs).values({ siteId: s.id, type: "article", mode: "paid", tokenBudget: 1, startedAt: at(2) }).returning();
+    const [interview] = await db.insert(runs).values({ siteId: s.id, type: "interview", mode: "paid", tokenBudget: 1, startedAt: at(3) }).returning();
+    const out = await recentKeyRuns(db, "acc1", 10);
+    expect(out.map((r) => [r.runId, r.type])).toEqual([[interview.id, "interview"], [article.id, "article"], [voice.id, "voice"]]);
+  });
+
   it("cost is null when the model price is unknown", async () => {
     await saveCredential(db, "acc1", { ...input, model: "mystery/model" }, ok);
     const s = await mkSite("acc1", "a.com");

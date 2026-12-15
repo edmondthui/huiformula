@@ -29,6 +29,16 @@ describe("legal pages", () => {
     ).toBe("https://developers.google.com/terms/api-services-user-data-policy");
   });
 
+  it("describes the voice and story files and the 90-day transcript rule", () => {
+    render(<PrivacyPage />);
+    expect(screen.getAllByText(/voice file/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/story file/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/transcript.*90 days/)).toBeTruthy();
+    // Sites are removed only with the account: no promise of a site deletion HUI doesn't offer.
+    expect(screen.getByText(/voice file and story file are kept until you delete your account\./)).toBeTruthy();
+    expect(screen.queryByText(/until you delete the site/)).toBeNull();
+  });
+
   it("renders the terms of service", () => {
     render(<TermsPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Terms of Service" })).toBeTruthy();

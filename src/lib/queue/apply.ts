@@ -43,7 +43,7 @@ export type UndoResult = "rolled_back" | "changed" | "failed" | "skipped";
 type Item = typeof changeItems.$inferSelect;
 
 /** The site's WordPress password (and its Basic-auth form), for scrubbing stored errors. */
-async function secretsFor(db: Db, siteId: string): Promise<string[]> {
+export async function secretsFor(db: Db, siteId: string): Promise<string[]> {
   const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
   if (!row || !row.secretEnc) return [];
   try {

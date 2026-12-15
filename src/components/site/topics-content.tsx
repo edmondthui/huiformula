@@ -32,6 +32,10 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
   restored: { text: "Topic moved back to suggestions." },
   intent: { text: "Intent updated." },
   no_key: { text: NO_KEY_COPY, error: true },
+  article_cap: { text: "You've reached this month's article limit for this site. It resets at the start of next month, or upgrade your plan in Billing.", error: true },
+  not_accepted: { text: "Accept the topic before writing an article for it.", error: true },
+  article_discarded: { text: "Interview discarded. The topic is free for a new article." },
+  article_rejected: { text: "Article rejected." },
 };
 
 const STATUS_LABEL: Record<TopicStatus, string> = { suggested: "Suggested", accepted: "Accepted", rejected: "Rejected" };

@@ -9,6 +9,8 @@ import type { PageSnapshot } from "@/lib/crawl/types";
 import { encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import {
+  articleTopics,
+  articles,
   auditReports,
   changeItems,
   dailyReadouts,
@@ -270,6 +272,27 @@ describe("executeDailyRun", () => {
     const runId = await newRun(db, siteId, dayFor(siteId, false));
     await executeDailyRun(runId, makeDeps(db, { now: () => new Date(NOW.getTime() + 2 * hour) }));
     expect((await readout(db, runId)).autoApplied).toEqual([{ id: fresh!.id, type: "canonical", url: `${O}/a` }]);
+  });
+
+  it("lists articles that became ready since the previous readout", async () => {
+    await baseline();
+    const hour = 3_600_000;
+    const mk = async (n: number, status: "ready" | "failed", at: Date, title: string | null) => {
+      const [t] = await db.insert(articleTopics).values({ siteId, title: `T${n}`, targetQuery: `q${n}`, queryKey: `q${n}`, intent: "informational", source: "manual", status: "accepted" }).returning();
+      const [a] = await db.insert(articles).values({ siteId, topicId: t.id, status, title, updatedAt: at }).returning();
+      return a.id;
+    };
+    const fresh = await mk(1, "ready", new Date(NOW.getTime() + hour), "Fresh one");
+    await mk(2, "ready", new Date(NOW.getTime() - hour), "Old one");
+    await mk(3, "failed", new Date(NOW.getTime() + hour), "Failed one");
+    const runId = await newRun(db, siteId, dayFor(siteId, false));
+    await executeDailyRun(runId, makeDeps(db, { now: () => new Date(NOW.getTime() + 2 * hour) }));
+    expect((await readout(db, runId)).articlesReady).toEqual([{ id: fresh, title: "Fresh one" }]);
+  });
+
+  it("leaves articlesReady out when none became ready", async () => {
+    const runId = await baseline();
+    expect((await readout(db, runId)).articlesReady).toBeUndefined();
   });
 
   it("leaves autoApplied out when nothing was applied automatically", async () => {

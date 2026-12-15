@@ -1,7 +1,8 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { pruneSiteData } from "@/lib/daily/prune";
+import { deleteStaleInterviews, pruneSiteData } from "@/lib/daily/prune";
 import type { Db } from "@/lib/db/client";
-import { dailyReadouts, freeAuditClaims, gscDailyTotals, pageChanges, pageSnapshots, runs, session, sites, user, verification } from "@/lib/db/schema";
+import { articles, articleTopics, dailyReadouts, interviewMessages, freeAuditClaims, gscDailyTotals, pageChanges, pageSnapshots, runs, session, sites, user, verification } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 const NOW = new Date("2026-12-13T03:17:00Z");
@@ -134,5 +135,66 @@ describe("pruneSiteData", () => {
     expect((await db.select().from(session)).map((x) => x.id)).toEqual(["s-live"]);
     expect((await db.select().from(verification)).map((x) => x.id)).toEqual(["v-live"]);
     expect(await db.select().from(user)).toHaveLength(1);
+  });
+
+  describe("interview transcripts", () => {
+    let n = 0;
+    async function addArticle(siteId: string, over: Partial<typeof articles.$inferInsert>) {
+      n += 1;
+      const [t] = await db
+        .insert(articleTopics)
+        .values({ siteId, title: `T${n}`, targetQuery: `q${n}`, queryKey: `q${n}`, intent: "informational", source: "ai" })
+        .returning();
+      const [a] = await db.insert(articles).values({ siteId, topicId: t.id, status: "interviewing", ...over }).returning();
+      return a;
+    }
+    const msg = (articleId: string, days: number) =>
+      db.insert(interviewMessages).values({ articleId, role: "owner", content: "secret answer", createdAt: daysAgo(days) });
+
+    it("deletes transcripts 90 days after publishing, keeps the article", async () => {
+      const s = await addSite();
+      const old = await addArticle(s.id, { status: "published", updatedAt: daysAgo(91) });
+      const fresh = await addArticle(s.id, { status: "published", updatedAt: daysAgo(89) });
+      const ready = await addArticle(s.id, { status: "ready", updatedAt: daysAgo(200) });
+      for (const a of [old, fresh, ready]) await msg(a.id, 150);
+      const res = await pruneSiteData(db, NOW);
+      expect(res.transcripts).toBe(1);
+      expect((await db.select().from(interviewMessages)).map((m) => m.articleId).sort()).toEqual([fresh.id, ready.id].sort());
+      expect(await db.select().from(articles).where(eq(articles.id, old.id))).toHaveLength(1);
+    });
+
+    it("deletes abandoned interviews after 90 days, with the article row, and frees the topic and run link", async () => {
+      const s = await addSite();
+      const stale = await addArticle(s.id, { createdAt: daysAgo(200) });
+      await msg(stale.id, 95);
+      const run = await addRun(s.id, { type: "interview", articleId: stale.id });
+      await db.update(articles).set({ runId: run.id }).where(eq(articles.id, stale.id));
+      const active = await addArticle(s.id, { createdAt: daysAgo(200) });
+      await msg(active.id, 95);
+      await msg(active.id, 5); // latest message is recent
+      const noMsgOld = await addArticle(s.id, { createdAt: daysAgo(91) });
+      const noMsgNew = await addArticle(s.id, { createdAt: daysAgo(10) });
+
+      const res = await pruneSiteData(db, NOW);
+      expect(res.interviews).toBe(2);
+      expect((await db.select().from(articles)).map((a) => a.id).sort()).toEqual([active.id, noMsgNew.id].sort());
+      expect(await db.select().from(interviewMessages).where(eq(interviewMessages.articleId, stale.id))).toHaveLength(0);
+      expect(noMsgOld.id).toBeTruthy();
+      const [r] = await db.select().from(runs).where(eq(runs.id, run.id));
+      expect(r.articleId).toBeNull();
+    });
+
+    it("re-checks each picked interview: one queued since it was picked is not deleted", async () => {
+      const s = await addSite();
+      const stale = await addArticle(s.id, { createdAt: daysAgo(200) });
+      await msg(stale.id, 95);
+      const movedOn = await addArticle(s.id, { createdAt: daysAgo(200) });
+      await msg(movedOn.id, 95);
+      // Picked while still an interview, then Write it now queued it.
+      await db.update(articles).set({ status: "queued" }).where(eq(articles.id, movedOn.id));
+      expect(await deleteStaleInterviews(db, [stale.id, movedOn.id], daysAgo(90))).toBe(1);
+      expect((await db.select().from(articles)).map((a) => a.id)).toEqual([movedOn.id]);
+      expect(await db.select().from(interviewMessages).where(eq(interviewMessages.articleId, movedOn.id))).toHaveLength(1);
+    });
   });
 });

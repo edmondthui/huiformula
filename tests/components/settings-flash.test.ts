@@ -24,3 +24,13 @@ describe("settingsFlash (paused site)", () => {
     });
   });
 });
+
+describe("settingsFlash (writing, voice and story)", () => {
+  it("names each result", () => {
+    expect(settingsFlash({ writing: "saved" })?.error).toBeUndefined();
+    expect(settingsFlash({ writing: "invalid" })?.error).toBe(true);
+    expect(settingsFlash({ voice: "rebuilding" })?.error).toBeUndefined();
+    for (const v of ["busy", "edited", "paused", "no_key", "failed", "invalid"]) expect(settingsFlash({ voice: v })?.error).toBe(true);
+    expect(settingsFlash({ voice: "nope" })).toBeNull();
+  });
+});

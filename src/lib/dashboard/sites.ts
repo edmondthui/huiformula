@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { displayRunStatus, type DisplayRunStatus } from "@/lib/daily/run-display";
 import { isMissedRun } from "@/lib/daily/view";
 import type { DailyReadout } from "@/lib/daily/readout-types";
 import type { Db } from "@/lib/db/client";
-import { auditReports, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
+import { articles, auditReports, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
 import { pendingCounts } from "./queue";
 
 export interface SiteCard {
@@ -23,6 +23,8 @@ export interface SiteCard {
   paused: boolean;
   /** Change items waiting for the owner (owners with paid access only; 0 otherwise). */
   toReview: number;
+  /** Articles ready for the owner to review. */
+  articlesWaiting: number;
 }
 
 const REACHABILITY_REASON = {
@@ -47,7 +49,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, paid: 
   if (owned.length === 0) return [];
   const ids = owned.map((s) => s.id);
 
-  const [lastRuns, dailyRows, auditRows, conns, pending] = await Promise.all([
+  const [lastRuns, dailyRows, auditRows, conns, pending, readyRows] = await Promise.all([
     db
       .selectDistinctOn([runs.siteId], { siteId: runs.siteId, status: runs.status, error: runs.error, localDate: runs.localDate, finishedAt: runs.finishedAt, startedAt: runs.startedAt })
       .from(runs)
@@ -70,7 +72,13 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, paid: 
       .from(gscConnections)
       .where(inArray(gscConnections.siteId, ids)),
     paid ? pendingCounts(db, ids) : Promise.resolve(new Map<string, number>()),
+    db
+      .select({ siteId: articles.siteId, n: count() })
+      .from(articles)
+      .where(and(inArray(articles.siteId, ids), eq(articles.status, "ready")))
+      .groupBy(articles.siteId),
   ]);
+  const readyBySite = new Map(readyRows.map((r) => [r.siteId, r.n]));
 
   const lastRunBySite = new Map(lastRuns.map((r) => [r.siteId, r]));
   const dailyBySite = new Map(dailyRows.map((r) => [r.siteId, r]));
@@ -111,6 +119,7 @@ export async function listSiteCards(db: Db, accountId: string, now: Date, paid: 
       gscConnected: gsc?.status === "active" && !!gsc.property,
       paused,
       toReview: pending.get(site.id) ?? 0,
+      articlesWaiting: readyBySite.get(site.id) ?? 0,
     };
   });
 }

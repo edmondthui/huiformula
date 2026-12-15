@@ -1,21 +1,18 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useFormStatus } from "react-dom";
 import { Badge, SELECT, type Tone } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
+import { ARTICLE_STATUS_BADGE } from "@/components/site/article-status";
+import { INTENT_CLASS } from "@/components/site/intent-badge";
+import { DISCARD_CONFIRM } from "@/lib/articles/copy";
 import { cn } from "@/lib/utils";
-import { acceptTopic, changeIntent, rejectTopic, restoreTopic, type ArticleFilters } from "@/app/(app)/sites/[siteId]/articles/actions";
+import { acceptTopic, changeIntent, rejectTopic, restoreTopic, writeArticleAction, type ArticleFilters } from "@/app/(app)/sites/[siteId]/articles/actions";
+import { discard } from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
 import type { TopicRowData } from "@/lib/dashboard/topics";
 import { INTENT_HINTS, INTENT_LABELS, INTENTS, isIntent, type Intent, type TopicStatus } from "@/lib/topics/types";
-
-/** One color per intent (the app's badge tones: info, neutral, warning, success), so the four read apart at a glance. */
-const INTENT_CLASS: Record<Intent, string> = {
-  informational: "border-sky-400/25 bg-sky-400/10 text-sky-300",
-  navigational: "border-ink-600 bg-ink-800 text-fog-300",
-  commercial: "border-amber-400/25 bg-amber-400/10 text-amber-300",
-  transactional: "border-emerald-400/25 bg-emerald-400/10 text-emerald-300",
-};
 
 const STATUS_BADGE: Record<TopicStatus, { label: string; tone: Tone }> = {
   suggested: { label: "Suggested", tone: "accent" },
@@ -87,7 +84,7 @@ function IntentSelect({ siteId, topic, filters }: { siteId: string; topic: Topic
 }
 
 export function TopicRow({ siteId, topic, filters }: { siteId: string; topic: TopicRowData; filters: ArticleFilters }) {
-  const { status } = topic;
+  const { status, article } = topic;
   const badge = STATUS_BADGE[status];
   return (
     <li className="space-y-3 px-5 py-4">
@@ -114,7 +111,36 @@ export function TopicRow({ siteId, topic, filters }: { siteId: string; topic: To
             Accept
           </ActionButton>
         ) : null}
-        {status === "suggested" || status === "accepted" ? (
+        {status === "accepted" && !article ? (
+          <ActionButton action={writeArticleAction.bind(null, siteId, topic.id, filters)} label={`Write article for "${topic.title}"`} variant="default">
+            Write article
+          </ActionButton>
+        ) : null}
+        {article ? (
+          <>
+            <Badge tone={ARTICLE_STATUS_BADGE[article.status].tone}>{ARTICLE_STATUS_BADGE[article.status].label}</Badge>
+            <Link
+              href={`/sites/${siteId}/articles/${article.id}`}
+              aria-label={`Open the article for "${topic.title}"`}
+              className="inline-flex h-7 items-center rounded-full border border-ink-600 px-3 text-[0.8rem] font-medium text-fog-300 transition-colors duration-150 hover:border-accent-500/40 hover:text-accent-400"
+            >
+              Open
+            </Link>
+            {article.status === "interviewing" ? (
+              <form
+                action={discard.bind(null, siteId, article.id)}
+                onSubmit={(e) => {
+                  if (!window.confirm(DISCARD_CONFIRM)) e.preventDefault();
+                }}
+              >
+                <SubmitButton variant="outline" label={`Discard the interview for "${topic.title}"`}>
+                  Discard
+                </SubmitButton>
+              </form>
+            ) : null}
+          </>
+        ) : null}
+        {(status === "suggested" || status === "accepted") && !article ? (
           <ActionButton action={rejectTopic.bind(null, siteId, topic.id, filters)} label={`Reject "${topic.title}"`}>
             Reject
           </ActionButton>

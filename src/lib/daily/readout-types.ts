@@ -1,3 +1,4 @@
+import type { AutopilotResult } from "@/lib/articles/types";
 import type { Finding } from "@/lib/audit/types";
 import type { RunUsage } from "@/lib/db/schema";
 import type { GscInsights } from "@/lib/gsc/analyze";
@@ -40,4 +41,8 @@ export interface DailyReadout {
   stats: RunUsage;
   /** Change items HUI applied automatically (owner's auto switches) since the previous readout; absent when none. */
   autoApplied?: { id: string; type: ChangeType; url: string }[];
+  /** Articles that became ready since the previous readout; absent when none. */
+  articlesReady?: { id: string; title: string }[];
+  /** What the daily autopilot did; set after the run, only for sites with interviews off. */
+  articleAutopilot?: AutopilotResult;
 }

@@ -94,7 +94,7 @@ function DailyReport({ readout, siteId, isLatest }: { readout: DailyReadout; sit
           </Link>
         )}
       </div>
-      <DailyReadoutView readout={readout} />
+      <DailyReadoutView readout={readout} siteId={siteId} />
     </section>
   );
 }

@@ -3,7 +3,9 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
-import { connections, siteSettings, sites } from "@/lib/db/schema";
+import { aiCredentials, connections, runs, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
+import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
+import { STORY_CAP, VOICE_CAP } from "@/lib/articles/types";
 import { createTestDb } from "../helpers/db";
 import { fakeWordPress } from "../helpers/fake-wp";
 
@@ -24,6 +26,8 @@ vi.mock("@/lib/connectors/wp-authorize", async (importOriginal) => {
   const orig = await importOriginal<typeof import("@/lib/connectors/wp-authorize")>();
   return { ...orig, findAuthorizeEndpoint: (wpUrl: string) => orig.findAuthorizeEndpoint(wpUrl, state.fetch as FetchLike) };
 });
+const enqueue = vi.hoisted(() => ({ buildVoice: vi.fn(async () => {}) }));
+vi.mock("@/lib/articles/enqueue", () => ({ enqueueBuildVoice: enqueue.buildVoice }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
@@ -40,7 +44,7 @@ vi.mock("@/lib/connectors/connections", async (importOriginal) => {
   };
 });
 
-import { connectWp, disconnectWp, saveAutoTypes, startWpConnect } from "@/app/(app)/sites/[siteId]/settings/actions";
+import { connectWp, disconnectWp, rebuildVoice, saveAutoTypes, saveVoiceStory, saveWritingSettings, startWpConnect } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { openWpAuthState, WP_APP_ID, WP_AUTH_COOKIE } from "@/lib/connectors/wp-authorize";
 
 let db: Db;
@@ -325,5 +329,172 @@ describe("startWpConnect", () => {
     await expect(startWpConnect(otherSiteId, {}, new FormData())).rejects.toThrow("NOT_FOUND");
     state.user = { id: "acct", email: "nope@example.com", emailVerified: true };
     await expect(start(wp.origin)).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
+  });
+});
+
+const writing = async (id = siteId) =>
+  (await db.select({ i: sites.interviewsEnabled, l: sites.articleLanguage, p: sites.articlePublishStatus }).from(sites).where(eq(sites.id, id)))[0];
+const valid = { interviewsEnabled: false, articlePublishStatus: "publish" as const, articleLanguage: "pt-BR" };
+
+describe("saveWritingSettings", () => {
+  it("saves the three settings and goes back with a saved flash", async () => {
+    await expect(saveWritingSettings(siteId, valid)).rejects.toThrow(settings("writing=saved"));
+    expect(await writing()).toEqual({ i: false, l: "pt-BR", p: "publish" });
+    await expect(saveWritingSettings(siteId, { ...valid, articleLanguage: null })).rejects.toThrow(settings("writing=saved"));
+    expect((await writing()).l).toBeNull();
+  });
+
+  it("rejects an invalid language and changes nothing", async () => {
+    for (const bad of ["english please", "e", "en_US", "x".repeat(36), "en-", "<b>", ""]) {
+      await expect(saveWritingSettings(siteId, { ...valid, articleLanguage: bad })).rejects.toThrow(settings("writing=invalid"));
+    }
+    expect(await writing()).toEqual({ i: true, l: null, p: "draft" });
+  });
+
+  it("rejects an unknown publish status and a non-boolean switch", async () => {
+    await expect(saveWritingSettings(siteId, { ...valid, articlePublishStatus: "scheduled" as never })).rejects.toThrow(settings("writing=invalid"));
+    await expect(saveWritingSettings(siteId, { ...valid, interviewsEnabled: "yes" as never })).rejects.toThrow(settings("writing=invalid"));
+    expect(await writing()).toEqual({ i: true, l: null, p: "draft" });
+  });
+
+  it("checks session, owner and paid access; another site is untouched", async () => {
+    await expect(saveWritingSettings(otherSiteId, valid)).rejects.toThrow("NOT_FOUND");
+    state.user = { id: "acct", email: "me@example.com", emailVerified: true };
+    await expect(saveWritingSettings(siteId, valid)).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
+    state.user = null;
+    await expect(saveWritingSettings(siteId, valid)).rejects.toThrow("REDIRECT:/sign-in");
+    expect(await writing()).toEqual({ i: true, l: null, p: "draft" });
+    expect(await writing(otherSiteId)).toEqual({ i: true, l: null, p: "draft" });
+  });
+
+  it("stays open on a paused site (it spends nothing)", async () => {
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    await expect(saveWritingSettings(siteId, valid)).rejects.toThrow(settings("writing=saved"));
+  });
+});
+
+const voiceForm = (over: Record<string, string> = {}) => {
+  const fd = new FormData();
+  fd.set("voice", "My voice");
+  fd.set("story", "My story");
+  for (const [k, v] of Object.entries(over)) fd.set(k, v);
+  return fd;
+};
+const versionOf = async () => (await getProfile(db, siteId)).updatedAt.toISOString();
+
+describe("saveVoiceStory", () => {
+  it("saves with the version the page loaded and returns the new version", async () => {
+    const res = await saveVoiceStory(siteId, null, voiceForm({ expectedUpdatedAt: await versionOf() }));
+    expect(res).toMatchObject({ status: "saved" });
+    const p = await getProfile(db, siteId);
+    expect(p).toMatchObject({ voice: "My voice", story: "My story" });
+    expect(p.ownerEditedAt).toBeInstanceOf(Date);
+    expect((res as { updatedAt: string }).updatedAt).toBe(p.updatedAt.toISOString());
+  });
+
+  it("returns stale with the current text when the files changed, saving nothing", async () => {
+    const loaded = await versionOf();
+    await db.update(siteWritingProfiles).set({ voice: "AI voice", story: "AI story", updatedAt: new Date(Date.now() + 5_000) }).where(eq(siteWritingProfiles.siteId, siteId));
+    const res = await saveVoiceStory(siteId, null, voiceForm({ expectedUpdatedAt: loaded }));
+    expect(res).toEqual({ status: "stale", voice: "AI voice", story: "AI story", updatedAt: await versionOf() });
+    expect((await getProfile(db, siteId)).voice).toBe("AI voice");
+  });
+
+  it("a save after a skipped (full) AI append is stale, then succeeds with the returned version", async () => {
+    const loaded = await versionOf();
+    await db.update(siteWritingProfiles).set({ fullSince: new Date(), updatedAt: new Date(Date.now() + 5_000) }).where(eq(siteWritingProfiles.siteId, siteId));
+    const stale = await saveVoiceStory(siteId, null, voiceForm({ expectedUpdatedAt: loaded }));
+    expect(stale.status).toBe("stale");
+    const again = await saveVoiceStory(siteId, null, voiceForm({ expectedUpdatedAt: (stale as { updatedAt: string }).updatedAt }));
+    expect(again.status).toBe("saved");
+  });
+
+  it("refuses text over the caps", async () => {
+    const v = await versionOf();
+    expect(await saveVoiceStory(siteId, null, voiceForm({ expectedUpdatedAt: v, voice: "v".repeat(VOICE_CAP + 1) }))).toEqual({ status: "too_long" });
+    expect(await saveVoiceStory(siteId, null, voiceForm({ expectedUpdatedAt: v, story: "s".repeat(STORY_CAP + 1) }))).toEqual({ status: "too_long" });
+    expect((await getProfile(db, siteId)).ownerEditedAt).toBeNull();
+  });
+
+  it("malformed input goes back invalid", async () => {
+    await expect(saveVoiceStory(siteId, null, voiceForm({ expectedUpdatedAt: "not a date" }))).rejects.toThrow(settings("voice=invalid"));
+    const fd = new FormData();
+    fd.set("expectedUpdatedAt", await versionOf());
+    await expect(saveVoiceStory(siteId, null, fd)).rejects.toThrow(settings("voice=invalid"));
+  });
+
+  it("checks owner and paid access, and stays open on a paused site", async () => {
+    const v = await versionOf();
+    await expect(saveVoiceStory(otherSiteId, null, voiceForm({ expectedUpdatedAt: v }))).rejects.toThrow("NOT_FOUND");
+    state.user = { id: "acct", email: "me@example.com", emailVerified: true };
+    await expect(saveVoiceStory(siteId, null, voiceForm({ expectedUpdatedAt: v }))).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
+    state.user = { id: "acct", email: "beta@example.com", emailVerified: true };
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    expect((await saveVoiceStory(siteId, null, voiceForm({ expectedUpdatedAt: v }))).status).toBe("saved");
+  });
+});
+
+describe("rebuildVoice", () => {
+  beforeEach(async () => {
+    enqueue.buildVoice.mockClear();
+    await db.insert(aiCredentials).values({ accountId: "acct", provider: "anthropic", model: "m", keyEnc: "x", keyLast4: "abcd", validatedAt: new Date() });
+  });
+  const voiceRun = (status: "queued" | "running" | "succeeded" | "failed") =>
+    db.insert(runs).values({ siteId, type: "voice", mode: "paid", status, tokenBudget: 30_000 });
+
+  it("repeats before a run exists share one key; a new key appears after a run has ended", async () => {
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=rebuilding"));
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=rebuilding"));
+    const calls = enqueue.buildVoice.mock.calls as unknown as [string, string, { rebuild: boolean }][];
+    expect(calls[0][0]).toBe(siteId);
+    expect(calls[0][1]).toBe(`build-voice:${siteId}:rebuild:none`);
+    expect(calls[0][2]).toEqual({ rebuild: true });
+    expect(calls[1][1]).toBe(calls[0][1]);
+    const [run] = await voiceRun("succeeded").returning({ id: runs.id });
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=rebuilding"));
+    expect(calls[2][1]).toBe(`build-voice:${siteId}:rebuild:${run.id}`);
+    expect(calls[2][1]).not.toBe(calls[0][1]);
+  });
+
+  it("is refused after an owner edit", async () => {
+    const p = await getProfile(db, siteId);
+    await saveOwnerProfile(db, siteId, { voice: "mine", story: "", expectedUpdatedAt: p.updatedAt });
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=edited"));
+    expect(enqueue.buildVoice).not.toHaveBeenCalled();
+  });
+
+  it("is refused while a voice run is queued or running, allowed after one finished", async () => {
+    await voiceRun("running");
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=busy"));
+    await db.delete(runs).where(eq(runs.siteId, siteId));
+    await voiceRun("queued");
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=busy"));
+    await db.delete(runs).where(eq(runs.siteId, siteId));
+    await voiceRun("failed");
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=rebuilding"));
+    expect(enqueue.buildVoice).toHaveBeenCalledTimes(1);
+  });
+
+  it("is refused on a paused site and without an AI key", async () => {
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=paused"));
+    await db.update(sites).set({ pausedAt: null }).where(eq(sites.id, siteId));
+    await db.delete(aiCredentials);
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=no_key"));
+    expect(enqueue.buildVoice).not.toHaveBeenCalled();
+  });
+
+  it("checks session, owner and paid access", async () => {
+    await expect(rebuildVoice(otherSiteId)).rejects.toThrow("NOT_FOUND");
+    state.user = { id: "acct", email: "me@example.com", emailVerified: true };
+    await expect(rebuildVoice(siteId)).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
+    state.user = null;
+    await expect(rebuildVoice(siteId)).rejects.toThrow("REDIRECT:/sign-in");
+    expect(enqueue.buildVoice).not.toHaveBeenCalled();
+  });
+
+  it("a hand-off failure goes back with a failed flash", async () => {
+    enqueue.buildVoice.mockRejectedValueOnce(new Error("trigger down: secret"));
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=failed"));
   });
 });

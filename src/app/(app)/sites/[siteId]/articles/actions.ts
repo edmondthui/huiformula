@@ -4,9 +4,12 @@ import { and, eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { enqueueBuildVoice, enqueueWriteArticle } from "@/lib/articles/enqueue";
+import { markFailed, startArticle } from "@/lib/articles/items";
+import { getAccountEntitlement, hasPaidAccess, type Entitlement } from "@/lib/billing/entitlement";
 import { db } from "@/lib/db/client";
-import { articleTopics } from "@/lib/db/schema";
+import { articleTopics, sites } from "@/lib/db/schema";
+import { voiceWait } from "@/lib/dashboard/article";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
 import { enqueueTopics } from "@/lib/topics/enqueue";
 import { getCredentialSummary } from "@/lib/ai/credentials";
@@ -47,14 +50,15 @@ function back(siteId: string, filters: ArticleFilters | undefined, q: string, si
  * access: back to the (locked) tab. Paused site: `suggestMore` (which makes HUI spend on the site)
  * goes back with `q=paused`; decisions on existing topics stay open (`allowPaused`).
  */
-async function requirePaidOwner(siteId: string, allowPaused = false): Promise<string> {
+async function requirePaidOwner(siteId: string, allowPaused = false): Promise<{ userId: string; entitlement: Entitlement }> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/sites/${siteId}/articles`)}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
-  if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(`/sites/${siteId}/articles`);
+  const entitlement = await getAccountEntitlement(db, user);
+  if (!hasPaidAccess(entitlement)) redirect(`/sites/${siteId}/articles`);
   if (site.pausedAt && !allowPaused) redirect(`/sites/${siteId}/articles?q=paused`);
-  return user.id;
+  return { userId: user.id, entitlement };
 }
 
 /** The topic's id, when it belongs to this (already owner-checked) site; else 404. */
@@ -124,7 +128,7 @@ export async function addTopic(siteId: string, formData: FormData): Promise<void
  * after 3 topics runs in the last 24 hours. The idempotency key is the id of the newest topics run. No AI key: `q=no_key`.
  */
 export async function suggestMore(siteId: string, filters?: ArticleFilters): Promise<void> {
-  const userId = await requirePaidOwner(siteId);
+  const { userId } = await requirePaidOwner(siteId);
   // A direct request without a key would enqueue a run that ends `no_key` and still use a daily slot.
   if (!(await getCredentialSummary(db, userId))) back(siteId, filters, "no_key");
   const runs = await topicsRunsSince(db, siteId, new Date(Date.now() - DAY_MS));
@@ -145,4 +149,35 @@ export async function suggestMore(siteId: string, filters?: ArticleFilters): Pro
   }
   if (started) back(siteId, filters, "suggesting", since);
   back(siteId, filters, "not_started");
+}
+
+/**
+ * "Write article" on an accepted topic: starts its article (the month's article cap is checked
+ * first: `q=article_cap`) and opens it. Interviews on: the interview, and the site's voice is
+ * learned first when it never was. Interviews off: straight to writing. A topic that already has
+ * an article opens that article.
+ */
+export async function writeArticleAction(siteId: string, topicId: string, filters?: ArticleFilters): Promise<void> {
+  const { entitlement } = await requirePaidOwner(siteId);
+  const id = await requireTopic(siteId, topicId);
+  const [site] = await db.select({ interviews: sites.interviewsEnabled }).from(sites).where(eq(sites.id, siteId));
+  const now = new Date();
+  const res = await startArticle(db, { siteId, topicId: id, articlesPerSite: entitlement.articlesPerSite, interviews: site.interviews, now });
+  if (!res.ok) {
+    if (res.reason === "exists" && res.articleId) redirect(`/sites/${siteId}/articles/${res.articleId}`);
+    back(siteId, filters, res.reason === "cap" ? "article_cap" : "not_accepted");
+  }
+  try {
+    if (site.interviews) {
+      const voice = await voiceWait(db, siteId, res.articleId);
+      if (voice.wait && voice.start) await enqueueBuildVoice(siteId, voice.start);
+    } else {
+      await enqueueWriteArticle(res.articleId, `write-article:${res.articleId}:${now.getTime()}`);
+    }
+  } catch (err) {
+    console.error("write article hand-off failed:", err instanceof Error ? err.name : "unknown error");
+    // The interview goes ahead without a voice; a queued article fails so it can be tried again.
+    if (!site.interviews) await markFailed(db, res.articleId, new Date());
+  }
+  redirect(`/sites/${siteId}/articles/${res.articleId}`);
 }

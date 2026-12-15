@@ -2,7 +2,7 @@ import type { generateText, LanguageModel } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { TokenBudget } from "@/lib/ai/budget";
 import type { StepRecorder } from "@/lib/ai/run-ai-step";
-import { HUMANIZE_STEP, HUMANIZE_SYSTEM, humanizeArticle, humanizePrompt, rewriteProblem } from "@/lib/articles/humanize";
+import { HUMANIZE_STEP, HUMANIZE_SYSTEM, humanizeArticle, humanizePrompt, ownerQuotes, rewriteProblem } from "@/lib/articles/humanize";
 import { HUMANIZER_SKILL } from "@/lib/articles/humanizer-skill";
 
 const MODEL = { id: "m" } as unknown as LanguageModel;
@@ -109,5 +109,27 @@ describe("humanizePrompt", () => {
   it("includes the voice sample only when given", () => {
     expect(humanizePrompt({ html: "<p>x</p>", language: "en" })).not.toContain("owner_writing_sample");
     expect(humanizePrompt({ html: "<p>x</p>", language: "en", voiceSample: "I roast on Tuesdays." })).toContain("I roast on Tuesdays.");
+  });
+});
+
+describe("ownerQuotes", () => {
+  it("takes text inside straight or curly double quotes, 8–300 characters", () => {
+    const answers = [
+      'I always say "We toss anything older than two weeks." to new staff.',
+      "Customers tell us “best cold brew in town, honestly” all the time.",
+      'Too short: "ok then". Too long: "' + "x".repeat(301) + '"',
+      'Exactly eight: "abcdefgh" and three hundred: "' + "y".repeat(300) + '"',
+    ];
+    expect(ownerQuotes(answers)).toEqual([
+      "We toss anything older than two weeks.",
+      "best cold brew in town, honestly",
+      "abcdefgh",
+      "y".repeat(300),
+    ]);
+  });
+
+  it("is empty without quotes and drops repeats", () => {
+    expect(ownerQuotes(["No quotes here."])).toEqual([]);
+    expect(ownerQuotes(['"same quote here"', '"same quote here"'])).toEqual(["same quote here"]);
   });
 });

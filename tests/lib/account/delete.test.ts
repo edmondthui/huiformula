@@ -8,7 +8,7 @@ import * as schema from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 const {
-  account, aiCredentials, articleTopics, auditReports, billingCustomers, changeItems, connections, dailyReadouts, findings,
+  account, aiCredentials, articleCapUses, articleTopics, articles, interviewMessages, siteWritingProfiles, auditReports, billingCustomers, changeItems, connections, dailyReadouts, findings,
   freeAuditClaims, gscConnections, gscDailyTotals, gscWindows, pageChanges, pageSnapshots, pageState, runSteps, runs, session,
   siteSettings, sites, subscriptions, user, verification, waitlist,
 } = schema;
@@ -58,12 +58,19 @@ async function seedUser(id: string, opts: { googleEmail?: string } = {}) {
   });
   await db.insert(siteSettings).values({ siteId: site.id });
   await db.insert(articleTopics).values({ siteId: site.id, title: "t", targetQuery: "q", queryKey: "q", intent: "informational" as never, source: "ai", sourceRunId: run.id });
+  const [topic] = await db.select().from(articleTopics).where(eq(articleTopics.siteId, site.id));
+  const [article] = await db.insert(articles).values({ siteId: site.id, topicId: topic.id, status: "writing", runId: daily.id }).returning();
+  await db.insert(interviewMessages).values({ articleId: article.id, role: "owner", content: "hello" });
+  await db.insert(siteWritingProfiles).values({ siteId: site.id });
+  // A cap use that outlived its article (rejected): no article_id link to follow.
+  await db.insert(articleCapUses).values({ siteId: site.id, articleId: null, countedAt: new Date() });
+  await db.update(runs).set({ articleId: article.id }).where(eq(runs.id, run.id));
   return { site, email };
 }
 
 const OWNED_TABLES = [
   sites, runs, runSteps, pageSnapshots, findings, auditReports, freeAuditClaims, pageState, pageChanges, dailyReadouts, gscConnections,
-  gscDailyTotals, gscWindows, aiCredentials, connections, changeItems, siteSettings, articleTopics, waitlist, verification, session, account, user,
+  gscDailyTotals, gscWindows, aiCredentials, connections, changeItems, siteSettings, articleTopics, articles, articleCapUses, interviewMessages, siteWritingProfiles, waitlist, verification, session, account, user,
 ];
 
 const google = () =>

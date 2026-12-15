@@ -11,7 +11,7 @@ import type { crawlSite } from "@/lib/crawl/crawler";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { auditReports, changeItems, dailyReadouts, gscConnections, gscDailyTotals, pageChanges, runs, sites, type RunUsage } from "@/lib/db/schema";
+import { articles, auditReports, changeItems, dailyReadouts, gscConnections, gscDailyTotals, pageChanges, runs, sites, type RunUsage } from "@/lib/db/schema";
 import { analyzeGsc } from "@/lib/gsc/analyze";
 import { GscRevokedError, saveGscData, type fetchGscData, type GscWindow, type refreshAccessToken } from "@/lib/gsc/client";
 import { gscClient } from "@/lib/gsc/oauth";
@@ -207,6 +207,7 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
 
   const finishedAt = deps.now();
   const autoApplied = await autoAppliedSince(db, site.id, runId, finishedAt);
+  const articlesReady = await articlesReadySince(db, site.id, runId, finishedAt);
   const usage: RunUsage = {
     fetches: crawl.stats.fetches,
     notModified: crawl.stats.notModified,
@@ -231,6 +232,7 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
     notMeasured,
     stats: usage,
     ...(autoApplied.length > 0 ? { autoApplied } : {}),
+    ...(articlesReady.length > 0 ? { articlesReady } : {}),
   };
 
   // One transaction: a crash never leaves page state advanced without its readout, or a half-written run.
@@ -445,4 +447,21 @@ async function totalsHeadline(
     clicks: { current: current.clicks, previous: previous?.clicks ?? null },
     impressions: { current: current.impressions, previous: previous?.impressions ?? null },
   };
+}
+
+const MAX_ARTICLES_READY = 20;
+
+/** Articles of the site that reached `ready` (status still `ready`) after the previous succeeded daily run finished, up to this run. */
+async function articlesReadySince(db: Db, siteId: string, runId: string, until: Date): Promise<NonNullable<DailyReadout["articlesReady"]>> {
+  const [prev] = await db
+    .select({ at: max(runs.finishedAt) })
+    .from(runs)
+    .where(and(eq(runs.siteId, siteId), eq(runs.type, "daily"), eq(runs.status, "succeeded"), ne(runs.id, runId)));
+  const rows = await db
+    .select({ id: articles.id, title: articles.title })
+    .from(articles)
+    .where(and(eq(articles.siteId, siteId), eq(articles.status, "ready"), lte(articles.updatedAt, until), ...(prev?.at ? [gt(articles.updatedAt, prev.at)] : [])))
+    .orderBy(desc(articles.updatedAt))
+    .limit(MAX_ARTICLES_READY);
+  return rows.map((r) => ({ id: r.id, title: r.title ?? "Untitled article" }));
 }

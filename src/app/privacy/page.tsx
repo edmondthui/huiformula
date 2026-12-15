@@ -46,7 +46,8 @@ export default function PrivacyPage() {
         </li>
         <li>
           <strong>Articles:</strong> the article topics HUI suggests or you add, and, when you use the article writer, your interview
-          answers and the drafts it writes.
+          answers and the drafts it writes. Per site we also keep a voice file (how your writing sounds) and a story file (facts and
+          experiences from your interviews). You can read and edit both in the site&apos;s settings.
         </li>
         <li>
           <strong>Google Search Console:</strong> only if you connect it. See the next section.
@@ -144,6 +145,11 @@ export default function PrivacyPage() {
           and articles within 30 days, except billing records, which we keep as long as tax law requires.
         </li>
         <li>Audit data, page snapshots and change history are kept with your account.</li>
+        <li>
+          Interview transcripts are deleted 90 days after the article is published or rejected, and unfinished interviews you leave
+          untouched for 90 days are deleted. The article itself is kept while the site exists. Your voice file and story file are kept
+          until you delete your account.
+        </li>
         <li>Free-audit limit records (domain and IP address) are kept for up to 12 months to enforce the limits.</li>
         <li>Session records, with their IP address and user agent, are kept for up to 12 months.</li>
         <li>Server logs are kept according to our hosting provider&apos;s retention.</li>

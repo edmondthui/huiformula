@@ -2,11 +2,13 @@ import type { Category } from "@/lib/audit/types";
 import type { PageChange } from "@/lib/daily/diff";
 import type { DailyReadout, GscHeadline } from "@/lib/daily/readout-types";
 import type { SiteView } from "@/lib/daily/view";
+import { AUTOPILOT_SKIP_COPY } from "@/lib/articles/types";
 import { CHANGE_TYPE_LABEL } from "@/lib/queue/types";
 import { CATEGORY_LABEL, CATEGORY_ORDER } from "@/components/report/labels";
 import { Metric } from "@/components/report/metric";
 import { cn } from "cn";
 import { ChevronRight } from "lucide-react";
+import Link from "next/link";
 import { Badge, Meter, Notice, PANEL, ScoreRing, type Tone } from "@/components/app/ui";
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}/;
@@ -216,7 +218,16 @@ function SearchSection({ readout }: { readout: DailyReadout }) {
   );
 }
 
-export function DailyReadoutView({ readout }: { readout: DailyReadout }) {
+function ArticleTitle({ siteId, id, title }: { siteId?: string; id: string; title: string }) {
+  if (!siteId) return <span className="font-medium">{title}</span>;
+  return (
+    <Link href={`/sites/${siteId}/articles/${id}`} className="font-medium text-accent-400 hover:text-accent-300">
+      {title}
+    </Link>
+  );
+}
+
+export function DailyReadoutView({ readout, siteId }: { readout: DailyReadout; siteId?: string }) {
   const { checks } = readout;
   return (
     <div className="space-y-4">
@@ -239,6 +250,30 @@ export function DailyReadoutView({ readout }: { readout: DailyReadout }) {
               </li>
             ))}
           </ul>
+        </section>
+      ) : null}
+
+      {readout.articlesReady && readout.articlesReady.length > 0 ? (
+        <section aria-label="Articles ready" className={cn(PANEL, "px-5 py-4 text-sm")}>
+          <ul className="space-y-1.5">
+            {readout.articlesReady.map((a) => (
+              <li key={a.id} className="min-w-0">
+                New article ready: <ArticleTitle siteId={siteId} id={a.id} title={a.title} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {readout.articleAutopilot ? (
+        <section aria-label="Article drafting" className={cn(PANEL, "px-5 py-4 text-sm")}>
+          {readout.articleAutopilot.outcome === "enqueued" ? (
+            <p>
+              Drafting: <ArticleTitle siteId={siteId} id={readout.articleAutopilot.articleId} title={readout.articleAutopilot.title} />
+            </p>
+          ) : (
+            <p className="text-fog-300">No article drafted today: {AUTOPILOT_SKIP_COPY[readout.articleAutopilot.reason]}</p>
+          )}
         </section>
       ) : null}
 
