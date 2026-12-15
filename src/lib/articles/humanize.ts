@@ -106,6 +106,21 @@ export function rewriteProblem(
   return null;
 }
 
+const QUOTE_MIN = 8;
+const QUOTE_MAX = 300;
+
+/** Text the owner put inside straight or curly double quotes, 8–300 characters each, first occurrence only. */
+export function ownerQuotes(answers: string[]): string[] {
+  const out: string[] = [];
+  for (const answer of answers) {
+    for (const m of answer.matchAll(/["“]([^"“”]*)["”]/g)) {
+      const q = m[1].trim();
+      if (q.length >= QUOTE_MIN && q.length <= QUOTE_MAX && !out.includes(q)) out.push(q);
+    }
+  }
+  return out;
+}
+
 export async function humanizeArticle(input: HumanizeInput): Promise<HumanizeOutcome> {
   const draft = input.html;
   const result = await runAiStep({

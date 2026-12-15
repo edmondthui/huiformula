@@ -82,7 +82,7 @@ export async function voiceSamples(db: Db, siteId: string): Promise<{ url: strin
 const wordsIn = (s: string) => (s.trim() === "" ? 0 : s.trim().split(/\s+/).length);
 
 /** AI text, line by line: tags and angle brackets stripped, newlines kept, runs of blank lines collapsed, cut to `cap`. */
-function cleanDocument(raw: string, cap: number): string {
+export function cleanDocument(raw: string, cap: number): string {
   const lines = raw.split(/\r?\n/).map((l) => sanitizePlainText(l, Number.MAX_SAFE_INTEGER) ?? "");
   const joined = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   return joined.length > cap ? joined.slice(0, cap).trim() : joined;
