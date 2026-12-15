@@ -191,13 +191,16 @@
 
 /* ---------- App shell (src/components/app/app-shell.tsx) ----------
    Signed-in pages bring their own sidebar: hide the marketing header, footer and backdrop glows,
-   and drop the fixed-header offset. Unlayered so it beats the `contents` utility. */
-:root:has([data-app-shell]) {
+   and drop the fixed-header offset. Unlayered so it beats the `contents` utility.
+   Only a visible shell counts: with cacheComponents, Next keeps a page you left mounted but hidden
+   (React Activity sets `display: none !important` inline), so a plain :has([data-app-shell]) would
+   keep hiding the header after going from /dashboard back to /. */
+:root:has([data-app-shell]:not([style*="display: none"]):not([style*="display: none"] *)) {
   --nav-height: 0rem;
   scroll-padding-top: 1.5rem;
 }
-body:has([data-app-shell]) [data-marketing-chrome],
-body:has([data-app-shell]) [data-backdrop] {
+body:has([data-app-shell]:not([style*="display: none"]):not([style*="display: none"] *)) [data-marketing-chrome],
+body:has([data-app-shell]:not([style*="display: none"]):not([style*="display: none"] *)) [data-backdrop] {
   display: none;
 }
 
