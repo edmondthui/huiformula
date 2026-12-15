@@ -4,8 +4,9 @@
  * 2. Cancels any live Stripe subscription immediately. This one does block: deleting the account
  *    while Stripe keeps charging would be worse than asking the user to try again.
  * 3. Deletes, in one transaction, every row the user owns: their sites and everything hanging off
- *    them, BYOK keys, WordPress and Search Console connections, article data, free audit claims,
- *    the waitlist row for their email, verification tokens, sessions, accounts and the user.
+ *    them, BYOK keys, WordPress and Search Console connections, article data (with the monthly
+ *    article cap's records), free audit claims, the waitlist row for their email, verification
+ *    tokens, sessions, accounts and the user.
  *
  * Kept on purpose: the Stripe customer (with its invoices, needed for tax records) and HUI's
  * billing mirror (`billing_customers`, `subscriptions`), which holds only Stripe ids, plan and
@@ -21,6 +22,7 @@ import type { Db } from "@/lib/db/client";
 import {
   account,
   aiCredentials,
+  articleCapUses,
   articleTopics,
   articles,
   auditReports,
@@ -151,6 +153,7 @@ export async function deleteAccount(db: Db, userId: string, deps: DeleteAccountD
       if (articleIds.length > 0) await tx.delete(interviewMessages).where(inArray(interviewMessages.articleId, articleIds));
       // articles.run_id points at runs: articles go before runs.
       await tx.delete(articles).where(inArray(articles.siteId, siteIds));
+      await tx.delete(articleCapUses).where(inArray(articleCapUses.siteId, siteIds));
       await tx.delete(siteWritingProfiles).where(inArray(siteWritingProfiles.siteId, siteIds));
       const runIds = (await tx.select({ id: runs.id }).from(runs).where(inArray(runs.siteId, siteIds))).map((r) => r.id);
       if (runIds.length > 0) {

@@ -148,7 +148,7 @@ export default function PrivacyPage() {
         <li>
           Interview transcripts are deleted 90 days after the article is published or rejected, and unfinished interviews you leave
           untouched for 90 days are deleted. The article itself is kept while the site exists. Your voice file and story file are kept
-          until you delete the site.
+          until you delete your account.
         </li>
         <li>Free-audit limit records (domain and IP address) are kept for up to 12 months to enforce the limits.</li>
         <li>Session records, with their IP address and user agent, are kept for up to 12 months.</li>

@@ -362,6 +362,52 @@ describe("reapStuckRuns: runs on the owner's key (paid)", () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
+  it("a stale run never fails its article once a newer write queued it again", async () => {
+    const { runId, articleId } = await withArticle("queued");
+    info = { status: "CRASHED", createdAt: minsAgo(30) };
+    expect(await reap()).toEqual({ requeued: [], failed: [runId] });
+    expect((await db.select().from(articles).where(eq(articles.id, articleId)))[0].status).toBe("queued");
+  });
+
+  describe("articles stuck queued with no run under way", () => {
+    async function queuedArticle(updatedAt: Date, over: Partial<typeof articles.$inferInsert> = {}) {
+      n++;
+      const [site] = await db.insert(sites).values({ accountId: "owner", url: `https://q${n}.com`, domain: `q${n}.com` }).returning();
+      const [t] = await db
+        .insert(articleTopics)
+        .values({ siteId: site.id, title: "T", targetQuery: `q${n}`, queryKey: `q${n}`, intent: "informational", source: "manual", status: "accepted" })
+        .returning();
+      const [a] = await db.insert(articles).values({ siteId: site.id, topicId: t.id, status: "queued", updatedAt, ...over }).returning();
+      return a;
+    }
+    const article = async (id: string) => (await db.select().from(articles).where(eq(articles.id, id)))[0];
+
+    it("fails one queued over 2 hours with no queued or running article run, with the article copy", async () => {
+      const stuck = await queuedArticle(minsAgo(121));
+      // An ended run of it doesn't count as under way.
+      await db.insert(runs).values({ siteId: stuck.siteId, articleId: stuck.id, type: "article", mode: "paid", status: "failed", tokenBudget: 1 });
+      const recent = await queuedArticle(minsAgo(119));
+      await reap();
+      expect(await article(stuck.id)).toMatchObject({ status: "failed", error: ARTICLE_FAILED_COPY });
+      expect((await article(recent.id)).status).toBe("queued");
+    });
+
+    it("leaves one whose article run is queued or running", async () => {
+      for (const status of ["queued", "running"] as const) {
+        const a = await queuedArticle(minsAgo(500));
+        await db.insert(runs).values({ siteId: a.siteId, articleId: a.id, type: "article", mode: "paid", status, tokenBudget: 1, triggerRunId: "run_t", enqueuedAt: minsAgo(1), startedAt: minsAgo(1) });
+        await reap();
+        expect((await article(a.id)).status).toBe("queued");
+      }
+    });
+
+    it("a stuck Rewrite goes back to ready with the copy, keeping the written article", async () => {
+      const a = await queuedArticle(minsAgo(180), { html: "<p>x</p>", countsTowardCapAt: minsAgo(500) });
+      await reap();
+      expect(await article(a.id)).toMatchObject({ status: "ready", html: "<p>x</p>", error: ARTICLE_FAILED_COPY });
+    });
+  });
+
   it("a stuck voice run is failed with the voice copy", async () => {
     const id = await paidRun({ type: "voice", status: "running", startedAt: minsAgo(30), enqueuedAt: minsAgo(30) });
     info = null;

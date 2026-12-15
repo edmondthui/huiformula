@@ -7,7 +7,8 @@ import { reapStuckRuns } from "@/lib/free-audit/reaper";
 
 /**
  * Every 10 minutes at :05, :15, ... (offset so it never races the hourly :00 release): re-trigger (once), then cleanly fail, free runs that were handed off but never started.
- * Also gives back articles stuck `publishing` for 30 minutes (publishing has no `runs` row of its own).
+ * Also gives back articles stuck `publishing` for 30 minutes (publishing has no `runs` row of its own),
+ * and fails articles stuck `queued` for 2 hours with no writing run under way (inside reapStuckRuns).
  */
 export const reapStuckRunsTask = schedules.task({
   id: "reap-stuck-runs",

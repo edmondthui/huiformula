@@ -37,6 +37,37 @@ const keptAuditRunIds = sql`SELECT id FROM (
 /** Latest readout per site (never pruned, however old). */
 const latestReadoutIds = sql`SELECT DISTINCT ON (site_id) id FROM daily_readouts ORDER BY site_id, created_at DESC, id DESC`;
 
+/** An unfinished interview whose latest message (or, with none, its creation) is older than `cutoff`. */
+const staleInterview = (cutoff: Date) =>
+  and(
+    eq(articles.status, "interviewing"),
+    sql`coalesce((SELECT max(created_at) FROM interview_messages WHERE article_id = ${articles.id}), ${articles.createdAt}) < ${cutoff.toISOString()}::timestamptz`,
+  );
+
+/**
+ * Deletes the given unfinished interviews with their article rows, in one transaction. Each id is
+ * re-checked there (still `interviewing`, still stale) with its row locked, so one that moved on
+ * since it was picked (Write it now, a new message) is kept. Same order as deleteArticle in
+ * lib/articles/items.ts: clear the run links, then messages, then the row. Returns how many went.
+ */
+export async function deleteStaleInterviews(db: Db, candidateIds: string[], cutoff: Date): Promise<number> {
+  if (candidateIds.length === 0) return 0;
+  return db.transaction(async (tx) => {
+    const locked = await tx
+      .select({ id: articles.id })
+      .from(articles)
+      .where(and(inArray(articles.id, candidateIds), staleInterview(cutoff)))
+      .for("update");
+    if (locked.length === 0) return 0;
+    const ids = locked.map((a) => a.id);
+    await tx.update(runs).set({ articleId: null }).where(inArray(runs.articleId, ids));
+    await tx.update(articles).set({ runId: null }).where(inArray(articles.id, ids));
+    await tx.delete(interviewMessages).where(inArray(interviewMessages.articleId, ids));
+    await tx.delete(articles).where(inArray(articles.id, ids));
+    return ids.length;
+  });
+}
+
 /** Runs `deleteBatch` until it removes nothing; returns the total rows removed. */
 async function untilEmpty(deleteBatch: () => Promise<number>): Promise<number> {
   let total = 0;
@@ -165,28 +196,15 @@ export async function pruneSiteData(
     return rows.length;
   });
 
-  // Same order as deleteArticle in lib/articles/items.ts: clear the run links, then messages, then the row.
-  const interviews = await untilEmpty(async () => {
-    const stale = await db
-      .select({ id: articles.id })
-      .from(articles)
-      .where(
-        and(
-          eq(articles.status, "interviewing"),
-          sql`coalesce((SELECT max(created_at) FROM interview_messages WHERE article_id = ${articles.id}), ${articles.createdAt}) < ${transcriptsCutoff.toISOString()}::timestamptz`,
-        ),
-      )
-      .limit(500);
-    if (stale.length === 0) return 0;
-    const ids = stale.map((a) => a.id);
-    await db.transaction(async (tx) => {
-      await tx.update(runs).set({ articleId: null }).where(inArray(runs.articleId, ids));
-      await tx.update(articles).set({ runId: null }).where(inArray(articles.id, ids));
-      await tx.delete(interviewMessages).where(inArray(interviewMessages.articleId, ids));
-      await tx.delete(articles).where(inArray(articles.id, ids));
-    });
-    return ids.length;
-  });
+  let interviews = 0;
+  for (;;) {
+    const stale = await db.select({ id: articles.id }).from(articles).where(staleInterview(transcriptsCutoff)).limit(500);
+    if (stale.length === 0) break;
+    const deleted = await deleteStaleInterviews(db, stale.map((a) => a.id), transcriptsCutoff);
+    interviews += deleted;
+    // Every picked one moved on in the meantime: leave the rest for the next prune.
+    if (deleted === 0) break;
+  }
 
   return { snapshots, changes, readouts, claims, sessions, verifications, transcripts, interviews };
 }

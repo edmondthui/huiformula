@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleTopics, articles, connections, interviewMessages, runSteps, runs, sites, siteWritingProfiles } from "@/lib/db/schema";
+import { aiCredentials, articleCapUses, articleTopics, articles, connections, interviewMessages, runSteps, runs, sites, siteWritingProfiles } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({
@@ -119,7 +119,10 @@ describe("writeArticleAction", () => {
 
   it("cap refusal redirects with q=article_cap", async () => {
     // Beta accounts get the agency plan: 30 articles per site per month.
-    for (let i = 0; i < 30; i++) await makeArticle({ status: "ready", countsTowardCapAt: new Date() });
+    for (let i = 0; i < 30; i++) {
+      const id = await makeArticle({ status: "ready", countsTowardCapAt: new Date() });
+      await db.insert(articleCapUses).values({ siteId, articleId: id, countedAt: new Date() });
+    }
     const topicId = await makeTopic();
     await expect(writeArticleAction(siteId, topicId)).rejects.toThrow(tab("article_cap"));
     expect(await db.select().from(articles).where(eq(articles.topicId, topicId))).toHaveLength(0);
@@ -282,6 +285,17 @@ describe("discard, reject, retry, rewrite", () => {
     const bad = await makeArticle({ status: "ready" });
     await expect(reject(siteId, bad, "everything" as never)).rejects.toThrow("NOT_FOUND");
     expect(await article(bad)).toBeDefined();
+  });
+
+  it("reject takes a stuck queued article, and refuses one whose writing run is under way", async () => {
+    const stuck = await makeArticle({ status: "queued" });
+    await expect(reject(siteId, stuck, "write_again_later")).rejects.toThrow(tab("article_rejected"));
+    expect(await article(stuck)).toBeUndefined();
+
+    const busy = await makeArticle({ status: "queued" });
+    await db.insert(runs).values({ siteId, articleId: busy, type: "article", mode: "paid", status: "running", tokenBudget: 1 });
+    await expect(reject(siteId, busy, "write_again_later")).rejects.toThrow(page(busy, "not_rejectable"));
+    expect(await article(busy)).toBeDefined();
   });
 
   it("retry re-queues a failed article and enqueues write-article", async () => {

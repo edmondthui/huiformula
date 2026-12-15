@@ -113,6 +113,13 @@
       "when": 1797357785845,
       "tag": "0015_article_publish",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797362973994,
+      "tag": "0016_article_cap_uses",
+      "breakpoints": true
     }
   ]
 }

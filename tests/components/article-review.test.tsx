@@ -17,7 +17,8 @@ vi.mock("@/app/(app)/sites/[siteId]/articles/[articleId]/actions", () => actions
 
 import { Suspense, use } from "react";
 import { CategoryFallback, CategorySelect } from "@/components/site/article-category-picker";
-import { ArticleReview } from "@/components/site/article-review";
+import { ArticleReview, QueuedReject } from "@/components/site/article-review";
+import { ARTICLE_RUN_COPY } from "@/lib/articles/copy";
 
 function view(over: Partial<ArticleView> = {}): ArticleView {
   return {
@@ -129,6 +130,38 @@ describe("ArticleReview", () => {
     expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
   });
 
+  it("a Rewrite that failed shows its note on the ready article and keeps Approve and Rewrite", () => {
+    show({ error: ARTICLE_RUN_COPY.budget_hit });
+    expect(screen.getByRole("alert").textContent).toContain(ARTICLE_RUN_COPY.budget_hit);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Rewrite" })).toBeTruthy();
+    expect(screen.getByText("Use cold water.")).toBeTruthy();
+  });
+
+  it("Download clicks a link in the document and revokes its URL only afterwards", () => {
+    vi.useFakeTimers();
+    try {
+      const createObjectURL = vi.fn(() => "blob:article");
+      const revokeObjectURL = vi.fn();
+      Object.assign(URL, { createObjectURL, revokeObjectURL });
+      const order: string[] = [];
+      const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        order.push(`click:${this.isConnected}:${this.download}`);
+      });
+      revokeObjectURL.mockImplementation(() => order.push("revoke"));
+      show({ platform: "manual" });
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      expect(order).toEqual(["click:true:clean-a-plush.html"]);
+      expect(document.querySelector('a[href="blob:article"]')).toBeNull();
+      vi.runAllTimers();
+      expect(order).toEqual(["click:true:clean-a-plush.html", "revoke"]);
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:article");
+      click.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("publishing offers no actions", () => {
     show({ status: "publishing" });
     for (const name of ["Approve", "Unpublish", "Save changes", "Rewrite", "Write again later"]) {
@@ -209,5 +242,14 @@ describe("ArticleReview", () => {
     const { container } = show({ categoryId: 4 });
     expect(screen.queryByRole("combobox", { name: "Category" })).toBeNull();
     expect((container.querySelector('input[name="categoryId"]') as HTMLInputElement).value).toBe("4");
+  });
+});
+
+describe("QueuedReject", () => {
+  it("offers both Reject choices for a queued article", async () => {
+    render(<QueuedReject siteId="s1" articleId="a1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Write again later" }));
+    await waitFor(() => expect(actions.reject).toHaveBeenCalledWith("s1", "a1", "write_again_later", expect.anything()));
+    expect(screen.getByRole("button", { name: "Reject topic too" })).toBeTruthy();
   });
 });

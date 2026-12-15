@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { articleTopics, articles, interviewMessages, runs, sites, user } from "@/lib/db/schema";
+import { articleCapUses, articleTopics, articles, interviewMessages, runs, sites, user } from "@/lib/db/schema";
 import {
   articlesCountedThisMonth,
   discardArticle,
@@ -33,8 +33,12 @@ async function addTopic(sid = siteId, status: "suggested" | "accepted" | "reject
 async function addArticle(status: "interviewing" | "queued" | "writing" | "ready" | "failed", extra: Partial<typeof articles.$inferInsert> = {}) {
   const topicId = await addTopic();
   const [a] = await db.insert(articles).values({ siteId, topicId, status, ...extra }).returning();
+  // A counted article has its cap use, as markWriting records it.
+  if (a.countsTowardCapAt) await db.insert(articleCapUses).values({ siteId, articleId: a.id, countedAt: a.countsTowardCapAt });
   return a;
 }
+
+const capUses = (articleId: string) => db.select().from(articleCapUses).where(eq(articleCapUses.articleId, articleId));
 
 const NOW = new Date("2027-01-15T12:00:00Z");
 
@@ -195,8 +199,11 @@ describe("markWriting / markFailed", () => {
     expect(await markFailed(db, busy.id, NOW, { runId: theirs, error: "Custom copy." })).toBe(true);
     expect((await db.select().from(articles).where(eq(articles.id, busy.id)))[0]).toMatchObject({ status: "failed", error: "Custom copy." });
 
+    // With a run, only `writing` for that run: a stale run never fails a newly queued rewrite or retry.
     const queued = await addArticle("queued", { runId: theirs });
-    expect(await markFailed(db, queued.id, NOW, { runId: mine })).toBe(true);
+    expect(await markFailed(db, queued.id, NOW, { runId: theirs })).toBe(false);
+    expect((await db.select().from(articles).where(eq(articles.id, queued.id)))[0].status).toBe("queued");
+    expect(await markFailed(db, queued.id, NOW)).toBe(true);
   });
 
   it("a failed run before ready frees the slot; Rewrite/Unpublish never do", async () => {
@@ -205,11 +212,38 @@ describe("markWriting / markFailed", () => {
     const [f] = await db.select().from(articles).where(eq(articles.id, fresh.id));
     expect(f).toMatchObject({ status: "failed", error: ARTICLE_FAILED_COPY, countsTowardCapAt: null });
 
+    // A failed Rewrite gives the written article back: ready, with the note, html and cap kept.
     const rewrite = await addArticle("writing", { countsTowardCapAt: NOW, html: "<p>done</p>" });
-    await markFailed(db, rewrite.id, NOW);
+    expect(await markFailed(db, rewrite.id, NOW, { error: "Custom copy." })).toBe(true);
     const [r] = await db.select().from(articles).where(eq(articles.id, rewrite.id));
-    expect(r.status).toBe("failed");
+    expect(r).toMatchObject({ status: "ready", error: "Custom copy.", html: "<p>done</p>" });
     expect(r.countsTowardCapAt).toEqual(NOW);
+    expect(await capUses(rewrite.id)).toHaveLength(1);
+    expect(await articlesCountedThisMonth(db, siteId, "America/New_York", NOW)).toBe(1);
+  });
+
+  it("a failed first write frees its slot", async () => {
+    const a = await addArticle("queued");
+    expect(await markWriting(db, a.id, await addRun(), NOW, 1)).toBe("writing");
+    expect(await capUses(a.id)).toHaveLength(1);
+    expect(await articlesCountedThisMonth(db, siteId, "America/New_York", NOW)).toBe(1);
+    expect(await markFailed(db, a.id, NOW)).toBe(true);
+    expect(await capUses(a.id)).toHaveLength(0);
+    expect(await articlesCountedThisMonth(db, siteId, "America/New_York", NOW)).toBe(0);
+    // Try again counts it once more.
+    expect(await retryArticle(db, siteId, a.id)).toBe(true);
+    expect(await markWriting(db, a.id, await addRun(), NOW, 1)).toBe("writing");
+    expect(await articlesCountedThisMonth(db, siteId, "America/New_York", NOW)).toBe(1);
+  });
+
+  it("a Rewrite doesn't count twice", async () => {
+    const a = await addArticle("queued");
+    expect(await markWriting(db, a.id, await addRun(), NOW, 1)).toBe("writing");
+    await db.update(articles).set({ status: "ready", html: "<p>x</p>" }).where(eq(articles.id, a.id));
+    expect(await requeueForRewrite(db, siteId, a.id)).toBe(true);
+    // At the cap (1 of 1), the rewrite still starts, and counts nothing new.
+    expect(await markWriting(db, a.id, await addRun(), new Date("2027-01-20T00:00:00Z"), 1)).toBe("writing");
+    expect(await capUses(a.id)).toHaveLength(1);
     expect(await articlesCountedThisMonth(db, siteId, "America/New_York", NOW)).toBe(1);
   });
 });
@@ -261,8 +295,38 @@ describe("discardArticle and rejectArticle", () => {
     expect(run.articleId).toBeNull();
   });
 
+  it("rejecting a counted article keeps its slot used; discarding an interview changes nothing", async () => {
+    const one = await addArticle("ready", { countsTowardCapAt: NOW, html: "<p>x</p>" });
+    const two = await addArticle("ready", { countsTowardCapAt: NOW, html: "<p>y</p>" });
+    expect(await articlesCountedThisMonth(db, siteId, "America/New_York", NOW)).toBe(2);
+    expect(await rejectArticle(db, siteId, one.id, "write_again_later")).toBe(true);
+    expect(await rejectArticle(db, siteId, two.id, "reject_topic")).toBe(true);
+    expect(await articlesCountedThisMonth(db, siteId, "America/New_York", NOW)).toBe(2);
+    // The site is still at its cap of 2: a new article can't start.
+    expect(await startArticle(db, { siteId, topicId: await addTopic(), articlesPerSite: 2, interviews: true, now: NOW })).toEqual({ ok: false, reason: "cap" });
+
+    const interview = await addArticle("interviewing");
+    expect(await discardArticle(db, siteId, interview.id)).toBe(true);
+    expect(await articlesCountedThisMonth(db, siteId, "America/New_York", NOW)).toBe(2);
+    expect(await db.select().from(articleCapUses)).toHaveLength(2);
+  });
+
+  it("reject takes a queued article only while no article run is under way", async () => {
+    const stuck = await addArticle("queued");
+    await db.insert(runs).values({ siteId, type: "article", mode: "paid", status: "failed", tokenBudget: 1, articleId: stuck.id });
+    expect(await rejectArticle(db, siteId, stuck.id, "write_again_later")).toBe(true);
+    expect(await db.select().from(articles).where(eq(articles.id, stuck.id))).toHaveLength(0);
+
+    for (const runStatus of ["queued", "running"] as const) {
+      const busy = await addArticle("queued");
+      await db.insert(runs).values({ siteId, type: "article", mode: "paid", status: runStatus, tokenBudget: 1, articleId: busy.id });
+      expect(await rejectArticle(db, siteId, busy.id, "write_again_later")).toBe(false);
+      expect(await db.select().from(articles).where(eq(articles.id, busy.id))).toHaveLength(1);
+    }
+  });
+
   it("reject refuses other statuses and other sites", async () => {
-    for (const status of ["queued", "writing"] as const) {
+    for (const status of ["writing"] as const) {
       const a = await addArticle(status);
       expect(await rejectArticle(db, siteId, a.id, "write_again_later")).toBe(false);
     }
@@ -289,6 +353,10 @@ describe("retryArticle and requeueForRewrite", () => {
     expect(row.status).toBe("queued");
     expect(row.countsTowardCapAt).toEqual(NOW);
     expect(await requeueForRewrite(db, siteId, ready.id)).toBe(false);
+    // A stale publish note (from an earlier publish) doesn't follow the rewrite.
+    const noted = await addArticle("ready", { html: "<p>x</p>", publishNote: "Old note." });
+    expect(await requeueForRewrite(db, siteId, noted.id)).toBe(true);
+    expect((await db.select().from(articles).where(eq(articles.id, noted.id)))[0].publishNote).toBeNull();
     const failed = await addArticle("failed");
     expect(await requeueForRewrite(db, siteId, failed.id)).toBe(false);
   });

@@ -80,7 +80,8 @@ async function failRun(runId: string, outcome: keyof typeof ARTICLE_RUN_COPY | "
  * Writes one article (interview or autopilot) on the owner's writer model and key. Takes the
  * month's cap slot when writing starts (`markWriting`, which re-checks the cap with the site
  * locked); a ready article is stored with status `ready`; any other outcome fails the article
- * (fixed copy, slot freed) and the run.
+ * (fixed copy, slot freed; a failed Rewrite goes back to `ready` with the copy) and the run. A
+ * ready outcome for an article that is no longer this run's fails the run with no owner copy.
  */
 export const writeArticleTask = task({
   id: "write-article",
@@ -140,10 +141,16 @@ export const writeArticleTask = task({
       const finishedAt = new Date();
       if (outcome.status === "ready") {
         const { title, metaDescription, slug, html, brief, checklist } = outcome;
-        await db
+        const stored = await db
           .update(articles)
           .set({ status: "ready", title, metaDescription, slug, html, brief, checklist, error: null, updatedAt: finishedAt })
-          .where(and(eq(articles.id, payload.articleId), eq(articles.status, "writing"), eq(articles.runId, runId)));
+          .where(and(eq(articles.id, payload.articleId), eq(articles.status, "writing"), eq(articles.runId, runId)))
+          .returning({ id: articles.id });
+        if (stored.length === 0) {
+          // The article was discarded or taken over by another run: nothing to tell the owner here.
+          await db.update(runs).set({ status: "failed", error: null, internalError: "article: superseded", finishedAt }).where(eq(runs.id, runId));
+          return { outcome: "superseded" as const };
+        }
         await db.update(runs).set({ status: "succeeded", finishedAt }).where(eq(runs.id, runId));
       } else {
         await markFailed(db, payload.articleId, finishedAt, { runId, error: ARTICLE_RUN_COPY[outcome.status] });

@@ -222,6 +222,21 @@ describe("writeArticle", () => {
     expect(humanize).not.toContain("We roast on Tuesdays.");
   });
 
+  it("a Trigger retry of the same run appends the interview learnings once", async () => {
+    await builtVoice();
+    await transcript([{ role: "owner", content: "Two weeks max." }]);
+    // The first attempt learned from the interview, then failed later on.
+    const first = fakeGenerate({ draft: new Error("provider down") });
+    expect((await write(first.generate)).status).toBe("failed");
+    const { generate, calls } = fakeGenerate();
+    expect((await write(generate)).status).toBe("ready");
+    expect(calls.some((c) => c.step === "profile")).toBe(false);
+    const story = (await getProfile(db, siteId)).story;
+    expect(story.split("Throws out cold brew after two weeks.")).toHaveLength(2);
+    // The second attempt still writes from the updated story file.
+    expect(calls.find((c) => c.step === "brief")?.prompt).toContain("Throws out cold brew after two weeks.");
+  });
+
   it("skips profile_update on rewrite", async () => {
     await builtVoice();
     await transcript([{ role: "owner", content: "Two weeks max." }]);

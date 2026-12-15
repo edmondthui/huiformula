@@ -1,8 +1,9 @@
 import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { ARTICLE_RUN_COPY, INTERVIEW_FAILED_COPY, VOICE_FAILED_COPY } from "@/lib/articles/copy";
 import { markFailed } from "@/lib/articles/items";
+import { ARTICLE_FAILED_COPY } from "@/lib/articles/types";
 import type { Db } from "@/lib/db/client";
-import { runs } from "@/lib/db/schema";
+import { articles, runs } from "@/lib/db/schema";
 import { PROPOSAL_FAILED_MESSAGE } from "@/lib/queue/copy";
 import { TOPICS_FAILED_COPY } from "@/lib/topics/copy";
 import { releaseFreeAuditClaim } from "./claim";
@@ -117,7 +118,43 @@ export async function reapStuckRuns(args: {
     await notify(run.id);
   }
   failed.push(...(await reapStuckTaskRuns(db, now, retrieveTriggerRun)));
+  await reapStuckQueuedArticles(db, now);
   return { requeued, failed };
+}
+
+/** A `queued` article untouched this long with no writing run under way is stuck. */
+const QUEUED_ARTICLE_LIMIT_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * Articles left `queued` with no `runs` row under way (the write-article run never started, or
+ * crashed before it recorded its run, so its onFailure found nothing to fail) would stay queued
+ * for ever, and autopilot waits while any article is queued. One untouched for 2 hours with no
+ * queued or running `article` run linked to it is failed with the generic article copy
+ * (`markFailed`: a Rewrite goes back to `ready`). Each is re-checked with its row locked, the same
+ * lock a starting write takes, so an article a run has just picked up is left alone. Returns the
+ * article ids; logs ids only.
+ */
+export async function reapStuckQueuedArticles(db: Db, now: Date): Promise<string[]> {
+  const cutoff = new Date(now.getTime() - QUEUED_ARTICLE_LIMIT_MS);
+  const noActiveRun = sql`NOT EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.articleId} = ${articles.id} AND ${runs.type} = 'article' AND ${runs.status} IN ('queued', 'running'))`;
+  const stale = and(eq(articles.status, "queued"), lt(articles.updatedAt, cutoff), noActiveRun);
+  const candidates = await db.select({ id: articles.id }).from(articles).where(stale).limit(500);
+  const failed: string[] = [];
+  for (const { id } of candidates) {
+    const done = await db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select({ id: articles.id })
+        .from(articles)
+        .where(and(eq(articles.id, id), stale))
+        .for("update");
+      if (!locked) return false;
+      return markFailed(tx as unknown as Db, id, now, { error: ARTICLE_FAILED_COPY });
+    });
+    if (!done) continue;
+    console.warn(`reaper: failed stuck queued article ${id}`);
+    failed.push(id);
+  }
+  return failed;
 }
 
 /** null = healthy (executing, or waiting for capacity for less than 2 hours); else why it is stuck. Throws on a transient Trigger error. */

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { articleTopics, articles, runs, sites, user } from "@/lib/db/schema";
+import { articleCapUses, articleTopics, articles, runs, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 const h = vi.hoisted(() => ({
@@ -117,13 +117,12 @@ describe("write-article task", () => {
   });
 
   it("at the month's cap the article fails uncounted and nothing is written", async () => {
-    const counted = await addArticle();
-    await h.db.update(articles).set({ status: "ready", countsTowardCapAt: new Date() }).where(eq(articles.id, counted));
     // Beta = Agency; fill the site to its cap.
     const { PLANS } = await import("@/lib/billing/plans");
-    for (let i = 1; i < PLANS.agency.articlesPerSite; i++) {
+    for (let i = 0; i < PLANS.agency.articlesPerSite; i++) {
       const extra = await addArticle();
       await h.db.update(articles).set({ status: "ready", countsTowardCapAt: new Date() }).where(eq(articles.id, extra));
+      await h.db.insert(articleCapUses).values({ siteId, articleId: extra, countedAt: new Date() });
     }
     const id = await addArticle();
     expect(await cfg.run({ articleId: id }, ctx("run_cap"))).toMatchObject({ outcome: "cap_full" });
@@ -158,6 +157,30 @@ describe("write-article task", () => {
     h.write.mockResolvedValue(READY);
     await cfg.run({ articleId: id, rewrite: true }, ctx("run_rw"));
     expect(h.write.mock.calls[0][1].rewrite).toBe(true);
+  });
+
+  it("a ready outcome for an article that moved on (discarded or taken over) fails the run quietly", async () => {
+    const id = await addArticle();
+    h.write.mockImplementation(async () => {
+      // Another run took the article over while this one was writing.
+      await h.db.update(articles).set({ runId: null }).where(eq(articles.id, id));
+      return READY;
+    });
+    expect(await cfg.run({ articleId: id }, ctx("run_gone"))).toMatchObject({ outcome: "superseded" });
+    const [run] = await articleRuns();
+    expect(run).toMatchObject({ status: "failed", error: null, internalError: "article: superseded" });
+    expect(run.finishedAt).toBeInstanceOf(Date);
+    const a = await article(id);
+    expect(a.html).toBeNull();
+  });
+
+  it("a failed Rewrite gives the written article back as ready, with the note", async () => {
+    const id = await addArticle("queued", { html: "<p>Old</p>", title: "Old", countsTowardCapAt: new Date() });
+    await h.db.insert(articleCapUses).values({ siteId, articleId: id, countedAt: new Date() });
+    h.write.mockResolvedValue({ status: "budget_hit" });
+    await cfg.run({ articleId: id, rewrite: true }, ctx("run_rwf"));
+    expect(await article(id)).toMatchObject({ status: "ready", html: "<p>Old</p>", error: ARTICLE_RUN_COPY.budget_hit });
+    expect(await articlesCountedThisMonth(h.db, siteId, "UTC", new Date())).toBe(1);
   });
 
   it("aborts on an invalid payload", async () => {

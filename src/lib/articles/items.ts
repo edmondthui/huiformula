@@ -3,9 +3,9 @@
  * scoped by `siteId`: an article of another site matches nothing and the call returns false.
  * `updated_at` has no automatic update, so each write sets it.
  */
-import { and, eq, gte, inArray, lt, or, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
-import { articleTopics, articles, interviewMessages, runs, sites } from "@/lib/db/schema";
+import { articleCapUses, articleTopics, articles, interviewMessages, runs, sites } from "@/lib/db/schema";
 import { localDateAndHour } from "@/lib/daily/dispatch";
 import { ARTICLE_FAILED_COPY, type ArticleStatus } from "./types";
 
@@ -52,13 +52,16 @@ export function localMonthBounds(timezone: string, now: Date): { start: Date; en
   };
 }
 
-/** Articles of the site whose writing started in the current local month. */
+/**
+ * Articles of the site whose writing started in the current local month, from `article_cap_uses`:
+ * an article deleted after it counted (Reject) still uses its slot.
+ */
 export async function articlesCountedThisMonth(db: Db, siteId: string, timezone: string, now: Date): Promise<number> {
   const { start, end } = localMonthBounds(timezone, now);
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
-    .from(articles)
-    .where(and(eq(articles.siteId, siteId), gte(articles.countsTowardCapAt, start), lt(articles.countsTowardCapAt, end)));
+    .from(articleCapUses)
+    .where(and(eq(articleCapUses.siteId, siteId), gte(articleCapUses.countedAt, start), lt(articleCapUses.countedAt, end)));
   return row?.n ?? 0;
 }
 
@@ -114,10 +117,11 @@ export type MarkWritingResult = "writing" | "cap_full" | "not_writable";
 
 /**
  * Writing begins: `writing`, linked to its run; the cap slot is taken once (a Rewrite keeps the
- * first). Only from `queued` (a retried article arrives as `queued`), or `writing` for this same
- * run (a retried attempt of it). Several interviews can pass `startArticle`'s cap check and start
- * writing together, so the cap is checked again here with the site row locked: an article not yet
- * counted is refused (`cap_full`, nothing changes) when the month is full.
+ * first): the first time `counts_toward_cap_at` is set, an `article_cap_uses` row is recorded in
+ * the same transaction. Only from `queued` (a retried article arrives as `queued`), or `writing`
+ * for this same run (a retried attempt of it). Several interviews can pass `startArticle`'s cap
+ * check and start writing together, so the cap is checked again here with the site row locked: an
+ * article not yet counted is refused (`cap_full`, nothing changes) when the month is full.
  */
 export async function markWriting(db: Db, articleId: string, runId: string, now: Date, articlesPerSite: number): Promise<MarkWritingResult> {
   return db.transaction(async (tx) => {
@@ -139,46 +143,65 @@ export async function markWriting(db: Db, articleId: string, runId: string, now:
       .update(articles)
       .set({ status: "writing", runId, error: null, countsTowardCapAt: sql`coalesce(${articles.countsTowardCapAt}, ${now})`, updatedAt: now })
       .where(eq(articles.id, articleId));
+    if (row.countsTowardCapAt === null) await tx.insert(articleCapUses).values({ siteId: found.siteId, articleId, countedAt: now }).onConflictDoNothing();
     return "writing";
   });
 }
 
 /**
- * The run failed: fixed copy (`error`, default ARTICLE_FAILED_COPY), and the cap slot is freed
- * unless the article had ever reached `ready`. Only from `queued` or `writing`; with `runId`, only
- * when the article is still `queued` or is `writing` for that run (a stale run never fails a newer
- * one). Returns false when nothing matched.
+ * The run failed, with fixed copy (`error`, default ARTICLE_FAILED_COPY). A first write (no `html`)
+ * becomes `failed` and its cap slot is freed (`counts_toward_cap_at` cleared, its
+ * `article_cap_uses` row deleted): a failed run does not count. A Rewrite of a written article
+ * goes back to `ready` with the copy as its note, keeping the html and the slot, so it can still
+ * be approved. Without `runId`, from `queued` or `writing`; with `runId`, only while `writing` for
+ * that run (a stale run never fails a newer one). Returns false when nothing matched.
  */
 export async function markFailed(db: Db, articleId: string, now: Date, opts: { error?: string; runId?: string } = {}): Promise<boolean> {
-  const rows = await db
-    .update(articles)
-    .set({
-      status: "failed",
-      error: opts.error ?? ARTICLE_FAILED_COPY,
-      countsTowardCapAt: sql`case when ${articles.html} is not null then ${articles.countsTowardCapAt} else null end`,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(articles.id, articleId),
-        opts.runId === undefined
-          ? inArray(articles.status, ["queued", "writing"])
-          : or(eq(articles.status, "queued"), and(eq(articles.status, "writing"), eq(articles.runId, opts.runId))),
-      ),
-    )
-    .returning({ id: articles.id });
-  return rows.length > 0;
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(articles)
+      .set({
+        status: sql`case when ${articles.html} is not null then 'ready' else 'failed' end`,
+        error: opts.error ?? ARTICLE_FAILED_COPY,
+        countsTowardCapAt: sql`case when ${articles.html} is not null then ${articles.countsTowardCapAt} else null end`,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(articles.id, articleId),
+          opts.runId === undefined ? inArray(articles.status, ["queued", "writing"]) : and(eq(articles.status, "writing"), eq(articles.runId, opts.runId)),
+        ),
+      )
+      .returning({ id: articles.id, html: articles.html });
+    if (rows.length === 0) return false;
+    if (rows[0].html === null) await tx.delete(articleCapUses).where(eq(articleCapUses.articleId, articleId));
+    return true;
+  });
 }
 
-/** Deletes an article and its transcript in one transaction, detaching runs that point at it. Returns false when nothing matched. */
+/**
+ * Deletes an article and its transcript in one transaction, detaching runs that point at it.
+ * Returns false when nothing matched. A `queued` article (in `from`) is taken only while no
+ * `article` run of it is queued or running: the row is locked first, and a writing run inserts its
+ * `runs` row (which references the article) before it starts, so the two serialize on the row.
+ * Its `article_cap_uses` row stays: a slot already used is not given back.
+ */
 async function deleteArticle(db: Db, siteId: string, articleId: string, from: ArticleStatus[], rejectTopic: boolean): Promise<boolean> {
   return db.transaction(async (tx) => {
     const [row] = await tx
-      .select({ topicId: articles.topicId })
+      .select({ topicId: articles.topicId, status: articles.status })
       .from(articles)
       .where(and(eq(articles.id, articleId), eq(articles.siteId, siteId), inArray(articles.status, from)))
       .for("update");
     if (!row) return false;
+    if (row.status === "queued") {
+      const [active] = await tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(and(eq(runs.articleId, articleId), eq(runs.type, "article"), inArray(runs.status, ["queued", "running"])))
+        .limit(1);
+      if (active) return false;
+    }
     await tx.update(runs).set({ articleId: null }).where(eq(runs.articleId, articleId));
     await tx.update(articles).set({ runId: null }).where(eq(articles.id, articleId));
     await tx.delete(interviewMessages).where(eq(interviewMessages.articleId, articleId));
@@ -199,9 +222,13 @@ export async function discardArticle(db: Db, siteId: string, articleId: string):
   return deleteArticle(db, siteId, articleId, ["interviewing"], false);
 }
 
-/** Rejects an article. `write_again_later` frees the topic; `reject_topic` also rejects it. */
+/**
+ * Rejects an article. `write_again_later` frees the topic; `reject_topic` also rejects it. A
+ * `queued` article can be rejected only while no writing run of it is under way (a stuck one).
+ * The month's cap slot stays used.
+ */
 export async function rejectArticle(db: Db, siteId: string, articleId: string, mode: "write_again_later" | "reject_topic"): Promise<boolean> {
-  return deleteArticle(db, siteId, articleId, ["interviewing", "ready", "failed"], mode === "reject_topic");
+  return deleteArticle(db, siteId, articleId, ["interviewing", "queued", "ready", "failed"], mode === "reject_topic");
 }
 
 /** Try again: `failed` becomes `queued` on the same row and transcript. */
@@ -214,11 +241,11 @@ export async function retryArticle(db: Db, siteId: string, articleId: string): P
   return rows.length > 0;
 }
 
-/** Rewrite: `ready` becomes `queued`; the cap slot is kept, so a rewrite never counts again. */
+/** Rewrite: `ready` becomes `queued`; the cap slot is kept, so a rewrite never counts again. Clears an old publish note. */
 export async function requeueForRewrite(db: Db, siteId: string, articleId: string): Promise<boolean> {
   const rows = await db
     .update(articles)
-    .set({ status: "queued", error: null, updatedAt: new Date() })
+    .set({ status: "queued", error: null, publishNote: null, updatedAt: new Date() })
     .where(and(eq(articles.id, articleId), eq(articles.siteId, siteId), eq(articles.status, "ready")))
     .returning({ id: articles.id });
   return rows.length > 0;

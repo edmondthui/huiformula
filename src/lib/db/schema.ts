@@ -612,6 +612,25 @@ export const articles = pgTable(
   ],
 );
 
+/**
+ * One row per article whose writing counted toward the site's monthly article cap (set with
+ * `articles.counts_toward_cap_at`). The cap counts these rows, so rejecting (deleting) a written
+ * article never gives its slot back. `article_id` has no foreign key on purpose: the row outlives
+ * the article. A failed first write deletes its row (a failed run does not count).
+ */
+export const articleCapUses = pgTable(
+  "article_cap_uses",
+  {
+    id: id(),
+    siteId: uuid("site_id")
+      .notNull()
+      .references(() => sites.id),
+    articleId: uuid("article_id"),
+    countedAt: timestamp("counted_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("article_cap_uses_site_counted_idx").on(t.siteId, t.countedAt), uniqueIndex("article_cap_uses_article_uq").on(t.articleId)],
+);
+
 export const interviewMessages = pgTable(
   "interview_messages",
   {

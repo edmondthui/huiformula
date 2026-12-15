@@ -6,7 +6,7 @@ import { Badge, Notice, Panel, TEXT_LINK } from "@/components/app/ui";
 import { ArticleChat, ChatTranscript } from "@/components/site/article-chat";
 import { ArticleProgress } from "@/components/site/article-progress";
 import { CategoryFallback, CategorySelect } from "@/components/site/article-category-picker";
-import { ArticleReview } from "@/components/site/article-review";
+import { ArticleReview, QueuedReject } from "@/components/site/article-review";
 import { ARTICLE_STATUS_BADGE } from "@/components/site/article-status";
 import { AutoRefresh } from "@/components/site/auto-refresh";
 import { GatedTab } from "@/components/site/gated-tab";
@@ -137,6 +137,8 @@ async function ArticleContent({ params, searchParams }: { params: Promise<{ site
           </div>
 
           {view.progress ? <ArticleProgress steps={view.progress} queued={view.status === "queued"} /> : null}
+          {/* A queued article whose writing never started can be rejected; refused while a run is under way. */}
+          {view.status === "queued" ? <QueuedReject siteId={siteId} articleId={view.id} /> : null}
           {view.status === "publishing" ? (
             <Notice role="status">
               Publishing to WordPress…

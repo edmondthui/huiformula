@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleTopics, articles, dailyReadouts, runs, sites, user } from "@/lib/db/schema";
+import { aiCredentials, articleCapUses, articleTopics, articles, dailyReadouts, runs, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 vi.mock("@trigger.dev/sdk", () => ({
@@ -137,7 +137,8 @@ describe("articleAfterRun", () => {
     // Agency (beta) allows 30 per site.
     for (let i = 0; i < 30; i++) {
       const t = await addTopic(new Date("2027-01-02T00:00:00Z"));
-      await db.insert(articles).values({ siteId, topicId: t, status: "published", countsTowardCapAt: new Date("2027-01-03T12:00:00Z") });
+      const [a] = await db.insert(articles).values({ siteId, topicId: t, status: "published", countsTowardCapAt: new Date("2027-01-03T12:00:00Z") }).returning();
+      await db.insert(articleCapUses).values({ siteId, articleId: a.id, countedAt: new Date("2027-01-03T12:00:00Z") });
     }
     await addTopic(new Date("2027-01-02T00:00:00Z"));
     expect(await articleAfterRun(db, runId, NOW, enqueue)).toEqual({ outcome: "skipped", reason: "article_cap" });

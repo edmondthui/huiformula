@@ -59,6 +59,11 @@ function RejectChoices({ siteId, articleId }: { siteId: string; articleId: strin
   );
 }
 
+/** Reject for a `queued` article (one whose writing never started); the server refuses while a writing run is under way. */
+export function QueuedReject({ siteId, articleId }: { siteId: string; articleId: string }) {
+  return <RejectChoices siteId={siteId} articleId={articleId} />;
+}
+
 /** Copy HTML and Download, for sites HUI can't publish to: the owner pastes the article in themselves. */
 function ExportButtons({ html, slug }: { html: string; slug: string | null }) {
   const [copied, setCopied] = useState(false);
@@ -67,8 +72,12 @@ function ExportButtons({ html, slug }: { html: string; slug: string | null }) {
     const a = document.createElement("a");
     a.href = url;
     a.download = `${slug ?? "article"}.html`;
+    // In the document for the click (some browsers ignore a detached link); the URL is revoked
+    // only after the download has had a chance to start.
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1_000);
   };
   return (
     <div className="flex flex-wrap items-center gap-2">

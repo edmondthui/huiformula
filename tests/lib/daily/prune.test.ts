@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { pruneSiteData } from "@/lib/daily/prune";
+import { deleteStaleInterviews, pruneSiteData } from "@/lib/daily/prune";
 import type { Db } from "@/lib/db/client";
 import { articles, articleTopics, dailyReadouts, interviewMessages, freeAuditClaims, gscDailyTotals, pageChanges, pageSnapshots, runs, session, sites, user, verification } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
@@ -182,6 +182,19 @@ describe("pruneSiteData", () => {
       expect(noMsgOld.id).toBeTruthy();
       const [r] = await db.select().from(runs).where(eq(runs.id, run.id));
       expect(r.articleId).toBeNull();
+    });
+
+    it("re-checks each picked interview: one queued since it was picked is not deleted", async () => {
+      const s = await addSite();
+      const stale = await addArticle(s.id, { createdAt: daysAgo(200) });
+      await msg(stale.id, 95);
+      const movedOn = await addArticle(s.id, { createdAt: daysAgo(200) });
+      await msg(movedOn.id, 95);
+      // Picked while still an interview, then Write it now queued it.
+      await db.update(articles).set({ status: "queued" }).where(eq(articles.id, movedOn.id));
+      expect(await deleteStaleInterviews(db, [stale.id, movedOn.id], daysAgo(90))).toBe(1);
+      expect((await db.select().from(articles)).map((a) => a.id)).toEqual([movedOn.id]);
+      expect(await db.select().from(interviewMessages).where(eq(interviewMessages.articleId, movedOn.id))).toHaveLength(1);
     });
   });
 });

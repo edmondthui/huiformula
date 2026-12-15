@@ -19,7 +19,7 @@ import { monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { dbStepRecorder, fixedErrorRecorder, runAiStep, type StepResult } from "@/lib/ai/run-ai-step";
 import { sanitizePlainText, sanitizeSectionHtml, sanitizeSlug } from "@/lib/connectors/sanitize";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articles, articleTopics, interviewMessages, pageSnapshots, runs, sites } from "@/lib/db/schema";
+import { aiCredentials, articles, articleTopics, interviewMessages, pageSnapshots, runSteps, runs, sites } from "@/lib/db/schema";
 import type { Intent } from "@/lib/topics/types";
 import { humanizeArticle, ownerQuotes, rewriteProblem } from "./humanize";
 import { appendToProfile, getProfile } from "./profile";
@@ -263,6 +263,16 @@ export async function siteArticleLanguage(db: Db, siteId: string): Promise<strin
 // ------------------------------------------------------------------ the run
 
 type Stop = Exclude<WriteOutcome["status"], "ready">;
+
+/** Whether this run already appended the interview learnings (an earlier attempt of it). */
+async function profileUpdatedInRun(db: Db, runId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: runSteps.id })
+    .from(runSteps)
+    .where(and(eq(runSteps.runId, runId), eq(runSteps.name, "profile_update"), eq(runSteps.status, "ok")))
+    .limit(1);
+  return Boolean(row);
+}
 const stopFor = (res: StepResult<unknown>): Stop => (res.status === "skipped_budget" ? "budget_hit" : "failed");
 
 export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<WriteOutcome> {
@@ -335,7 +345,8 @@ export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<W
     });
 
   // profile_update: what the interview adds to the files, appended (never rewriting owner text).
-  if (answers.length > 0 && !opts.rewrite) {
+  // Once per run: a Trigger retry of this run that already learned from the interview skips it.
+  if (answers.length > 0 && !opts.rewrite && !(await profileUpdatedInRun(db, opts.runId))) {
     const res = await step("profile_update", profileUpdateSchema, PROFILE_UPDATE_SYSTEM, profileUpdatePrompt(ctx), WRITE_OUTPUT_TOKENS.profile_update);
     if (res.status !== "ok") return stop(stopFor(res));
     const voiceNotes = cleanDocument(res.value.voiceNotes, VOICE_CAP);
