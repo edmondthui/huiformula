@@ -13,6 +13,9 @@ const isDev = process.env.NODE_ENV === "development";
  *
  * External origins the browser actually needs:
  * - connect-src https://api.trigger.dev: @trigger.dev/react-hooks realtime run updates (audit progress).
+ * - https://challenges.cloudflare.com in script-src, frame-src and connect-src: Cloudflare Turnstile
+ *   (bot check on the free audit and waitlist forms) loads its script, renders its challenge in an
+ *   iframe and calls home from there. Harmless while Turnstile is unconfigured: nothing loads it.
  * - form-action Stripe Checkout/Billing portal and Google sign-in: form-action also governs redirects
  *   after a form POST, and server actions redirect to Stripe. With JS loaded Next follows those
  *   redirects via location assignment (not governed by form-action); these entries cover a form
@@ -22,12 +25,12 @@ const isDev = process.env.NODE_ENV === "development";
  */
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://challenges.cloudflare.com`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self' https://api.trigger.dev",
-  "frame-src 'none'",
+  "connect-src 'self' https://api.trigger.dev https://challenges.cloudflare.com",
+  "frame-src https://challenges.cloudflare.com",
   "worker-src 'self' blob:",
   "manifest-src 'self'",
   "object-src 'none'",

@@ -36,6 +36,10 @@ describe("security headers (next.config.ts)", () => {
     );
     expect(directives.get("connect-src")).toEqual(expect.arrayContaining(["'self'", "https://api.trigger.dev"]));
     expect(directives.get("script-src")).toEqual(expect.arrayContaining(["'self'"]));
+    // Cloudflare Turnstile: its script, its challenge iframe and its own calls home. Nothing else may frame.
+    expect(directives.get("script-src")).toContain("https://challenges.cloudflare.com");
+    expect(directives.get("connect-src")).toContain("https://challenges.cloudflare.com");
+    expect(directives.get("frame-src")).toEqual(["https://challenges.cloudflare.com"]);
     expect(csp).not.toMatch(/\n/);
   });
 });

@@ -5,6 +5,8 @@ export const DENIAL_MESSAGE: Record<string, string> = {
   ip_limit: "Too many free audits from your network today. Try again tomorrow.",
   email_unverified: "Verify your email address first, then your free audit will start.",
   invalid_url: "That does not look like a website address HUI can audit.",
+  captcha_failed: "HUI could not confirm you are a person. Try again.",
+  captcha_unavailable: "HUI's security check is not responding right now. Try again in a few minutes.",
 };
 
 /** Where a user re-requests a free audit after a failed / no-evidence run released its claim (R17). */

@@ -37,6 +37,7 @@ No real values belong in this file or in the repo. Set them in each platform's d
 | `STRIPE_SECRET_KEY` | required | required (listed in `WORKER_ENV`) | A **restricted** key (`rk_`), never logged. Vercel: Checkout, Customer Portal, customers, in-app plan changes, and the extra-site sync after "Add a site" and after Agency webhooks. Worker: the nightly Agency extra-site sweep in `daily-loop-dispatch` (04:07 UTC tick). Permissions: see "Going live with billing" (Subscriptions write also covers the extra-site item create/update/delete). Without it on the worker the sweep logs its error name each night and daily dispatch is unaffected. |
 | `TRIGGER_SECRET_KEY` | required | provided by Trigger | Vercel uses it to trigger `audit-run`. Use the **prod** environment key. |
 | `TRIGGER_PROJECT_REF` | not needed at runtime | build/deploy time | Read by `trigger.config.ts` when running the Trigger CLI. |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | optional (set both) | not used | Cloudflare Turnstile bot check on the free audit request (`/start`) and the waitlist form. Both set = widget shown and tokens verified server-side; either unset = no widget, no verification. The site key is inlined at build, so **redeploy** after changing it. If Cloudflare is unreachable the free audit fails closed (503 `captcha_unavailable`), the waitlist fails open. Widget hostnames in Cloudflare: `huiformula.com` (add preview hostnames, or leave previews without the keys). |
 
 ## Database migrations
 

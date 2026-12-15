@@ -1,24 +1,45 @@
 "use client";
 
 import { useState } from "react";
+import { useTurnstile } from "@/components/turnstile";
+
+const ERROR_TEXT = {
+  error: "Enter a valid email address and try again.",
+  captcha: "HUI could not confirm you are a person. Try again.",
+  pending: "Still running a quick security check. Try again in a moment.",
+} as const;
 
 export function WaitlistForm() {
   const [email, setEmail] = useState("");
-  const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
+  const [state, setState] = useState<"idle" | "busy" | "done" | "error" | "captcha" | "pending">("idle");
+  const turnstile = useTurnstile("waitlist");
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (turnstile.enabled && !turnstile.token) {
+      // The widget failed to load or errored: start it over so the next click has a token.
+      if (turnstile.error) turnstile.reset();
+      setState(turnstile.error ? "captcha" : "pending");
+      return;
+    }
     setState("busy");
     try {
       const res = await fetch("/api/waitlist", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify(turnstile.enabled ? { email, turnstileToken: turnstile.token } : { email }),
       });
-      setState(res.ok ? "done" : "error");
+      if (res.ok) {
+        setState("done");
+        return;
+      }
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      setState(body?.error === "captcha_failed" ? "captcha" : "error");
     } catch {
       setState("error");
     }
+    // The token was spent (verified once); get a fresh one for the retry.
+    if (turnstile.enabled) turnstile.reset();
   }
 
   if (state === "done") return <p role="status" className="flex items-center gap-2 font-medium text-accent-300">Thanks. HUI will email you when paid plans open.</p>;
@@ -35,7 +56,10 @@ export function WaitlistForm() {
           Notify me
         </button>
       </div>
-      {state === "error" ? <p role="alert" className="mt-2 text-sm text-destructive">Enter a valid email address and try again.</p> : null}
+      {turnstile.widget}
+      {state === "error" || state === "captcha" || state === "pending" ? (
+        <p role="alert" className="mt-2 text-sm text-destructive">{ERROR_TEXT[state]}</p>
+      ) : null}
     </form>
   );
 }

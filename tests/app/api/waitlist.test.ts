@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestDb } from "../../helpers/db";
 import type { Db } from "@/lib/db/client";
 import { rateLimitEvents, waitlist } from "@/lib/db/schema";
@@ -48,5 +48,53 @@ describe("POST /api/waitlist", () => {
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ error: "rate_limited" });
     expect((await post({ email: "u5@b.co" }, { "x-real-ip": "2.2.2.2" })).status).toBe(200);
+  });
+});
+
+describe("POST /api/waitlist with Turnstile", () => {
+  const siteverify = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+  beforeEach(() => {
+    vi.stubEnv("TURNSTILE_SECRET_KEY", "secret-1");
+    vi.stubEnv("NEXT_PUBLIC_TURNSTILE_SITE_KEY", "site-1");
+    siteverify.mockReset();
+    vi.stubGlobal("fetch", siteverify);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("verifies the token with the client IP, then adds the email", async () => {
+    siteverify.mockImplementation(async () => Response.json({ success: true }));
+    expect((await post({ email: "a@b.co", turnstileToken: "tok" })).status).toBe(200);
+    expect(JSON.parse(siteverify.mock.calls[0]![1].body as string)).toMatchObject({ response: "tok", remoteip: "1.1.1.1" });
+    expect(await state.db.select().from(waitlist)).toHaveLength(1);
+  });
+
+  it("400 captcha_failed on a rejected or missing token, without using the IP's rate limit", async () => {
+    siteverify.mockImplementation(async () => Response.json({ success: false }));
+    for (let i = 0; i < 6; i++) {
+      const res = await post({ email: `u${i}@b.co`, turnstileToken: "bad" });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "captcha_failed" });
+    }
+    expect((await post({ email: "a@b.co" })).status).toBe(400);
+    expect(await state.db.select().from(rateLimitEvents)).toHaveLength(0);
+    expect(await state.db.select().from(waitlist)).toHaveLength(0);
+  });
+
+  it("fails open when Cloudflare is unreachable: the signup is kept", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    siteverify.mockRejectedValue(new TypeError("fetch failed"));
+    expect((await post({ email: "a@b.co", turnstileToken: "tok" })).status).toBe(200);
+    expect(await state.db.select().from(waitlist)).toHaveLength(1);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("skipped when the site key is unset: no token needed, no Cloudflare call", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TURNSTILE_SITE_KEY", "");
+    expect((await post({ email: "a@b.co" })).status).toBe(200);
+    expect(siteverify).not.toHaveBeenCalled();
   });
 });
