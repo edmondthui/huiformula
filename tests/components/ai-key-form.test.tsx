@@ -65,6 +65,23 @@ describe("AiKeyPanel", () => {
     render(<AiKeyPanel {...base} summary={summary} runs={[run({ type: "topics" })]} />);
     expect(screen.getByText("Topic suggestions")).toBeTruthy();
   });
+  it("offers a free Google AI Studio key when no key is saved", () => {
+    render(<AiKeyPanel {...base} />);
+    const link = screen.getByRole("link", { name: /Get a free key from Google AI Studio/ }) as HTMLAnchorElement;
+    expect(link.href).toBe("https://aistudio.google.com/apikey");
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toContain("noopener");
+  });
+  it("fills in Google and a Gemini model when asked", () => {
+    render(<AiKeyPanel {...base} />);
+    fireEvent.click(screen.getByRole("button", { name: /Use Google settings/ }));
+    expect((screen.getByLabelText("Provider") as HTMLSelectElement).value).toBe("google");
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("gemini-2.5-flash-lite");
+  });
+  it("hides the get-a-key help once a key is saved", () => {
+    render(<AiKeyPanel {...base} summary={summary} />);
+    expect(screen.queryByRole("link", { name: /Google AI Studio/ })).toBeNull();
+  });
   it("shows flash messages", () => {
     render(<AiKeyPanel {...base} flash="saved" />);
     expect(screen.getByRole("status").textContent).toMatch(/saved/i);
