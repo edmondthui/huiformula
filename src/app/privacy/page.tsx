@@ -31,6 +31,24 @@ export default function PrivacyPage() {
           pages we also get Google PageSpeed Insights results. We store the resulting findings, scores and action plan.
         </li>
         <li>
+          <strong>Your AI key:</strong> if you connect one, the provider, model, an optional custom address, the key encrypted at rest
+          and its last four characters, and any monthly usage cap you set. We use the key only to call the AI provider you chose on
+          your behalf.
+        </li>
+        <li>
+          <strong>WordPress connection:</strong> if you connect a WordPress site, its address, the username and an Application Password
+          encrypted at rest, plus the plugin version and which SEO plugin it runs.
+        </li>
+        <li>
+          <strong>Site monitoring and changes:</strong> snapshots of your site&apos;s public pages from each daily check, a history of what
+          changed between checks, and every change HUI proposes or makes, with the value before and after so it can be undone, who
+          approved it and when, and which change types you let HUI apply automatically.
+        </li>
+        <li>
+          <strong>Articles:</strong> the article topics HUI suggests or you add, and, when you use the article writer, your interview
+          answers and the drafts it writes.
+        </li>
+        <li>
           <strong>Google Search Console:</strong> only if you connect it. See the next section.
         </li>
         <li>
@@ -64,9 +82,15 @@ export default function PrivacyPage() {
           reports for you that summarize them (kept for up to 90 days).
         </li>
         <li>
+          <strong>AI topic suggestions:</strong> if you connect your own AI key, we send the Search Console queries your site appears
+          for (with impressions and position) to the AI provider you chose, only to suggest article topics and draft fixes, such as FAQ
+          sections, for that site. That provider
+          handles it under its terms with you. HUI&apos;s own AI model, used for free audits, never receives Search Console data.
+        </li>
+        <li>
           <strong>What we never do:</strong> change anything in your Search Console account, sell this data, use it for advertising,
-          share it with anyone except as needed to run HUI for you, let people read it except where you ask us to, for security, or as
-          the law requires, or send it to AI model providers or use it to train AI models.
+          use it to train AI models, share it with anyone except as needed to run HUI for you (including your AI provider, as above),
+          or let people read it except where you ask us to, for security, or as the law requires.
         </li>
         <li>
           <strong>Disconnecting:</strong> you can disconnect Search Console in your site&apos;s settings at any time. We then delete the
@@ -89,13 +113,22 @@ export default function PrivacyPage() {
         <li>Resend: transactional email, such as verification emails.</li>
         <li>Stripe: payments. You enter your card details on Stripe&apos;s page, not ours.</li>
         <li>
-          OpenRouter, which routes requests to Google&apos;s Gemini model: AI analysis of samples of the audited site&apos;s public pages.
-          We never send your password. Your account email is not sent.
+          OpenRouter, which routes requests to Google&apos;s Gemini model, paid for by HUI: AI analysis of samples of the audited
+          site&apos;s public pages for free audits. We never send your password. Your account email is not sent.
+        </li>
+        <li>
+          The AI provider you choose with your own key (Anthropic, OpenAI, Google, or another OpenAI-compatible service) receives page
+          content, your interview answers and Search Console queries, to run your audits, fixes, topic suggestions and articles. Its
+          terms and retention apply.
         </li>
         <li>Google PageSpeed Insights API: we send it public page URLs only.</li>
         <li>Google: only if you choose Google sign-in or connect Search Console.</li>
+        <li>Your WordPress site: if you connect it, we send it the changes and articles you approve or set to apply automatically.</li>
       </ul>
-      <p>Our data is stored and processed in the United States.</p>
+      <p>
+        Our data is stored and processed in the United States. If you use HUI from outside the United States, your data is transferred
+        to and processed in the United States, and to wherever the AI provider you choose processes it.
+      </p>
 
       <h2>Our crawler</h2>
       <p>
@@ -106,11 +139,13 @@ export default function PrivacyPage() {
       <h2>How long we keep data</h2>
       <ul>
         <li>
-          Account data is kept until you delete your account. To request deletion, email{" "}
-          <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>. We will delete your account, sites and audits within 30 days.
+          Account data is kept until you delete your account. You can delete it yourself in Account settings, or email{" "}
+          <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>. We then delete your account, sites, audits, connections, keys
+          and articles within 30 days, except billing records, which we keep as long as tax law requires.
         </li>
-        <li>Audit data is kept with your account.</li>
-        <li>Free-audit limit records (domain and IP address) may be kept for up to 12 months to enforce the limits.</li>
+        <li>Audit data, page snapshots and change history are kept with your account.</li>
+        <li>Free-audit limit records (domain and IP address) are kept for up to 12 months to enforce the limits.</li>
+        <li>Session records, with their IP address and user agent, are kept for up to 12 months.</li>
         <li>Server logs are kept according to our hosting provider&apos;s retention.</li>
       </ul>
 
@@ -118,7 +153,7 @@ export default function PrivacyPage() {
       <p>
         You can ask us for access to your data, correction, deletion or an export. Depending on where you live, laws such as the GDPR
         or the CCPA may give you these and other rights. Email <a href="mailto:hello@huiformula.com">hello@huiformula.com</a> and we
-        will respond.
+        will respond. California residents: we do not sell or share your personal information.
       </p>
 
       <h2>Security</h2>

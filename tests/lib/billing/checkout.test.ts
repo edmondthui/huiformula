@@ -88,6 +88,15 @@ describe("buildCheckoutParams", () => {
     expect(p).not.toHaveProperty("automatic_tax");
   });
 
+  it("requires Terms consent and says above the pay button that the plan renews until cancelled", () => {
+    for (const [interval, every] of [["month", "month"], ["year", "year"]] as const) {
+      for (const p of [build("pro", interval), build("agency", interval)]) {
+        expect(p.consent_collection).toEqual({ terms_of_service: "required" });
+        expect((p.custom_text?.submit as { message?: string } | undefined)?.message).toBe(`Your plan renews automatically every ${every} until you cancel. Cancel anytime in Billing.`);
+      }
+    }
+  });
+
   it("throws when a needed price id is missing (catalog not set up)", () => {
     expect(() => buildCheckoutParams({ ...{ customerId: "c", accountId: "a", activeSites: 0, foundingValid: false, baseUrl: "https://x", identifier: "i" }, plan: "pro", interval: "month", priceIds: {} })).toThrow();
     const noExtra = { ...priceIds };

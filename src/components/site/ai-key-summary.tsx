@@ -15,23 +15,23 @@ export const NO_KEY = "No AI key yet";
 export function AiKeySummary({ summary }: { summary: Pick<CredentialSummary, "provider" | "model" | "keyMask"> | null }) {
   if (!summary) {
     return (
-      <div className="space-y-2 rounded-xl border bg-card px-5 py-4 text-sm">
+      <div className="space-y-2 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-4 text-sm text-fog-200">
         <p>{NO_KEY}</p>
-        <Link href="/account/ai" className="underline underline-offset-4">Add your AI key</Link>
+        <Link href="/account/ai" className="font-medium text-accent-400 underline-offset-4 hover:underline">Add your AI key</Link>
       </div>
     );
   }
   return (
-    <div className="space-y-2 rounded-xl border bg-card px-5 py-4">
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-        <dt className="text-muted-foreground">Provider</dt>
+    <div className="space-y-3 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-4">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm [&_dd]:text-fog-100">
+        <dt className="text-fog-400">Provider</dt>
         <dd>{PROVIDER_LABEL[summary.provider]}</dd>
-        <dt className="text-muted-foreground">Model</dt>
+        <dt className="text-fog-400">Model</dt>
         <dd>{summary.model}</dd>
-        <dt className="text-muted-foreground">Key</dt>
-        <dd>{summary.keyMask}</dd>
+        <dt className="text-fog-400">Key</dt>
+        <dd className="font-mono">{summary.keyMask}</dd>
       </dl>
-      <Link href="/account/ai" className="text-sm underline underline-offset-4">Change</Link>
+      <Link href="/account/ai" className="text-sm font-medium text-accent-400 underline-offset-4 hover:underline">Change</Link>
     </div>
   );
 }

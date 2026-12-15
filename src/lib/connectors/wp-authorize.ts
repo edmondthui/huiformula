@@ -5,7 +5,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
-import { decryptSecret, encryptSecret } from "@/lib/crypto/secrets";
+import { deriveSubkey, openWithKey, sealWithKey } from "@/lib/crypto/secrets";
 import { CONNECTOR_USER_AGENT } from "./wp-client";
 
 export const WP_APP_NAME = "HUI";
@@ -32,21 +32,27 @@ export interface WpAuthState {
   exp: number;
 }
 
-/** Seals the state (AES-GCM with the secrets key: private and tamper-proof). */
+/** HKDF purpose for the state cookie's key: a subkey of the master key, never the master key itself. */
+const STATE_KEY_INFO = "hui/wp-state";
+const STATE_AAD = WP_AUTH_COOKIE;
+
+/** Seals the state (AES-GCM with a key derived from the secrets key: private and tamper-proof). */
 export function sealWpAuthState(
   s: Pick<WpAuthState, "siteId" | "accountId" | "wpUrl">,
   now = Date.now(),
 ): { cookie: string; nonce: string } {
   const nonce = randomBytes(16).toString("base64url");
   const state: WpAuthState = { ...s, nonce, exp: now + WP_AUTH_TTL_SECONDS * 1000 };
-  return { cookie: Buffer.from(encryptSecret(JSON.stringify(state))).toString("base64url"), nonce };
+  const sealed = sealWithKey(JSON.stringify(state), deriveSubkey(STATE_KEY_INFO), STATE_AAD);
+  return { cookie: Buffer.from(sealed).toString("base64url"), nonce };
 }
 
 /** The state when the cookie decrypts, is well formed and unexpired; otherwise null. */
 export function openWpAuthState(cookie: string | undefined, now = Date.now()): WpAuthState | null {
   if (!cookie) return null;
   try {
-    const s = JSON.parse(decryptSecret(Buffer.from(cookie, "base64url").toString("utf8"))) as Partial<WpAuthState>;
+    const sealed = Buffer.from(cookie, "base64url").toString("utf8");
+    const s = JSON.parse(openWithKey(sealed, deriveSubkey(STATE_KEY_INFO), STATE_AAD)) as Partial<WpAuthState>;
     if (
       typeof s.siteId !== "string" ||
       typeof s.accountId !== "string" ||

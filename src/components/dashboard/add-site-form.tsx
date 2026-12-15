@@ -1,7 +1,10 @@
+import { cn } from "cn";
+import { Globe } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { addSite } from "@/app/dashboard/actions";
 import { Button } from "@/components/ui/button";
+import { INPUT, PANEL } from "@/components/app/ui";
 import type { AddSiteReason } from "@/lib/dashboard/add-site";
 
 export type { AddSiteReason };
@@ -58,31 +61,37 @@ export function AddSiteForm({ notice: n }: { notice?: AddSiteNotice }) {
   const confirming = n?.reason === "confirm_extra_site" && !!n.url;
   return (
     <>
-      <form action={addSite} className="mt-4 space-y-3 rounded-xl border bg-card px-5 py-4 short:mt-3 tiny:py-3">
-        <label htmlFor="add-site-url" className="block text-sm font-medium">Add a site</label>
+      <form id="add-site" action={addSite} className={cn(PANEL, "scroll-mt-6 space-y-3 px-5 py-5")}>
+        <div className="space-y-0.5">
+          <label htmlFor="add-site-url" className="block text-[15px] font-semibold text-fog-100">Add a site</label>
+          <p className="text-[13px] text-fog-400">HUI audits it straight away, then checks it every day.</p>
+        </div>
         <div className="flex flex-col gap-2 sm:flex-row">
-          <input
-            id="add-site-url"
-            name="url"
-            type="text"
-            inputMode="url"
-            autoComplete="url"
-            required
-            placeholder="yourdomain.com"
-            className="h-10 flex-1 rounded-lg border bg-background px-3 text-sm"
-          />
-          <Button type="submit">Audit this site</Button>
+          <div className="relative flex-1">
+            <Globe aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-fog-500" />
+            <input
+              id="add-site-url"
+              name="url"
+              type="text"
+              inputMode="url"
+              autoComplete="url"
+              required
+              placeholder="yourdomain.com"
+              className={cn(INPUT, "h-10 w-full pl-9")}
+            />
+          </div>
+          <Button type="submit" size="nav" className="h-10">Audit this site</Button>
         </div>
         {n && !confirming ? (
-          <p role="alert" className="text-sm">{notice(n)}</p>
+          <p role="alert" className="text-sm text-amber-300 [&_a]:text-fog-100">{notice(n)}</p>
         ) : null}
       </form>
       {confirming ? (
-        <form action={addSite} className="mt-3 flex flex-col gap-3 rounded-xl border bg-card px-5 py-4 sm:flex-row sm:items-center">
+        <form action={addSite} className={cn(PANEL, "mt-3 flex flex-col gap-3 border-accent-500/25 px-5 py-4 sm:flex-row sm:items-center")}>
           <input type="hidden" name="url" value={n.url} />
           <input type="hidden" name="confirmExtraSite" value="1" />
-          <p role="alert" className="flex-1 text-sm">{CONFIRM_EXTRA_SITE_COPY}</p>
-          <Button type="submit">Add it</Button>
+          <p role="alert" className="flex-1 text-sm text-fog-200">{CONFIRM_EXTRA_SITE_COPY}</p>
+          <Button type="submit" size="nav">Add it</Button>
         </form>
       ) : null}
     </>

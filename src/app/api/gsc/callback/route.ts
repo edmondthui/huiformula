@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/auth";
 import { sanitizeError } from "@/lib/ai/providers";
-import { encryptSecret } from "@/lib/crypto/secrets";
+import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import { db } from "@/lib/db/client";
 import { gscConnections, sites } from "@/lib/db/schema";
 import {
@@ -97,7 +97,7 @@ export async function GET(req: Request): Promise<Response> {
     // Property stays null: the site page asks the owner to pick one.
   }
 
-  const refreshTokenEnc = encryptSecret(tokens.refresh_token);
+  const refreshTokenEnc = encryptSecret(tokens.refresh_token, SECRET_CONTEXT.gscRefreshToken(site.id));
   await db.transaction(async (tx) => {
     const [prev] = await tx.select({ property: gscConnections.property }).from(gscConnections).where(eq(gscConnections.siteId, site.id)).limit(1);
     await tx

@@ -1,0 +1,170 @@
+import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deleteAccount, type StripeSubscriptionsApi } from "@/lib/account/delete";
+import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import type { Db } from "@/lib/db/client";
+import * as schema from "@/lib/db/schema";
+import { createTestDb } from "../../helpers/db";
+
+const {
+  account, aiCredentials, articleTopics, auditReports, billingCustomers, changeItems, connections, dailyReadouts, findings,
+  freeAuditClaims, gscConnections, gscDailyTotals, gscWindows, pageChanges, pageSnapshots, pageState, runSteps, runs, session,
+  siteSettings, sites, subscriptions, user, verification, waitlist,
+} = schema;
+
+let db: Db;
+let warn: ReturnType<typeof vi.spyOn>;
+beforeEach(async () => {
+  vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
+  db = await createTestDb();
+  warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(() => warn.mockRestore());
+
+/** Seeds a user with a site and a row in every table that hangs off it. */
+async function seedUser(id: string, opts: { googleEmail?: string } = {}) {
+  const email = `${id}@example.com`;
+  await db.insert(user).values({ id, name: id, email });
+  await db.insert(session).values({ id: `${id}-s`, token: `${id}-t`, userId: id, expiresAt: new Date(Date.now() + 3_600_000), updatedAt: new Date() });
+  await db.insert(account).values({ id: `${id}-a`, accountId: id, providerId: "credential", userId: id, updatedAt: new Date() });
+  await db.insert(verification).values({ id: `${id}-v`, identifier: email, value: "tok", expiresAt: new Date(Date.now() + 3_600_000) });
+  await db.insert(waitlist).values({ email: email.toUpperCase() });
+  const [site] = await db.insert(sites).values({ accountId: id, url: `https://${id}.example/`, domain: `${id}.example` }).returning();
+  const [run] = await db.insert(runs).values({ siteId: site.id, type: "audit", mode: "free", tokenBudget: 1 }).returning();
+  const [daily] = await db.insert(runs).values({ siteId: site.id, type: "daily", mode: "paid", tokenBudget: 1, localDate: "2026-12-01" }).returning();
+  await db.insert(runSteps).values({ runId: run.id, name: "crawl", status: "ok" });
+  await db.insert(pageSnapshots).values({ runId: run.id, url: "https://x/", data: {} });
+  await db.insert(findings).values({ runId: run.id, code: "c", category: "c", severity: "low", message: "m", evidence: {} });
+  await db.insert(auditReports).values({ runId: run.id, partial: false, categoryScores: {}, actionPlan: {}, notMeasured: {} });
+  await db.insert(freeAuditClaims).values({ userId: id, domain: `${id}.example`, ip: "1.2.3.4", runId: run.id });
+  await db.insert(pageState).values({ siteId: site.id, url: "https://x/", snapshot: {} as never });
+  await db.insert(pageChanges).values({ runId: daily.id, siteId: site.id, url: "https://x/", kind: "new_page" });
+  await db.insert(dailyReadouts).values({ runId: daily.id, siteId: site.id, data: {} });
+  await db.insert(gscConnections).values({
+    siteId: site.id, accountId: id, googleEmail: opts.googleEmail ?? `${id}@gmail.com`, refreshTokenEnc: encryptSecret(`refresh-${id}`),
+  });
+  await db.insert(gscDailyTotals).values({ siteId: site.id, date: "2026-12-01", clicks: 1, impressions: 1, ctr: 1, position: 1 });
+  await db.insert(gscWindows).values({ siteId: site.id, window: "current", startDate: "2026-11-01", endDate: "2026-11-28", rows: [] });
+  await db.insert(aiCredentials).values({
+    accountId: id, provider: "anthropic", model: "m", keyEnc: encryptSecret("sk-key", SECRET_CONTEXT.aiKey(id)), keyLast4: "-key", validatedAt: new Date(),
+  });
+  await db.insert(connections).values({
+    siteId: site.id, platform: "wordpress", status: "active", wpUrl: `https://${id}.example`, wpUser: "u",
+    secretEnc: encryptSecret("pw", SECRET_CONTEXT.wpPassword(site.id)), capabilities: [],
+  });
+  await db.insert(changeItems).values({
+    siteId: site.id, type: "meta_description", target: { kind: "site" } as never, targetKey: "k", proposedValue: "v", reason: "r", sourceRunId: daily.id, mode: "manual",
+  });
+  await db.insert(siteSettings).values({ siteId: site.id });
+  await db.insert(articleTopics).values({ siteId: site.id, title: "t", targetQuery: "q", queryKey: "q", intent: "informational" as never, source: "ai", sourceRunId: run.id });
+  return { site, email };
+}
+
+const OWNED_TABLES = [
+  sites, runs, runSteps, pageSnapshots, findings, auditReports, freeAuditClaims, pageState, pageChanges, dailyReadouts, gscConnections,
+  gscDailyTotals, gscWindows, aiCredentials, connections, changeItems, siteSettings, articleTopics, waitlist, verification, session, account, user,
+];
+
+const google = () =>
+  vi.fn<(url: string | URL | Request, init?: RequestInit) => Promise<Response>>(async () => new Response("", { status: 200 })) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
+
+function fakeStripe(subs: { id: string; status: string }[]) {
+  const cancel = vi.fn(async (id: string) => ({ id, status: "canceled" }));
+  const list = vi.fn<(p: { customer: string; status: string }) => AsyncIterable<{ id: string; status: string }>>(() => ({
+    async *[Symbol.asyncIterator]() {
+      for (const s of subs) yield s;
+    },
+  }));
+  return { api: { subscriptions: { list, cancel } } as unknown as StripeSubscriptionsApi, cancel, list };
+}
+
+describe("deleteAccount", () => {
+  it("deletes every row the user owns and leaves other users' rows alone", async () => {
+    await seedUser("alice");
+    await seedUser("bob");
+    const before = Object.fromEntries(await Promise.all(OWNED_TABLES.map(async (t, i) => [i, (await db.select().from(t)).length])));
+
+    const fetchImpl = google();
+    const res = await deleteAccount(db, "alice", { fetch: fetchImpl, stripe: null });
+    expect(res).toEqual({ deleted: true, gscTokensRevoked: 1, subscriptionsCanceled: 0 });
+
+    for (const [i, t] of OWNED_TABLES.entries()) {
+      // Every table had exactly one row per user (two in runs): exactly half is left.
+      expect((await db.select().from(t)).length, `table #${i}`).toBe(before[i] / 2);
+    }
+    const [bob] = await db.select().from(user);
+    expect(bob.id).toBe("bob");
+    expect((await db.select().from(sites)).every((s) => s.accountId === "bob")).toBe(true);
+    expect((await db.select().from(waitlist)).map((w) => w.email)).toEqual(["BOB@EXAMPLE.COM"]);
+    expect((await db.select().from(freeAuditClaims)).map((c) => c.userId)).toEqual(["bob"]);
+  });
+
+  it("revokes the user's Search Console token at Google, but not one another user's site shares", async () => {
+    await seedUser("alice");
+    const fetchImpl = google();
+    await deleteAccount(db, "alice", { fetch: fetchImpl, stripe: null });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(String(url)).toBe("https://oauth2.googleapis.com/revoke");
+    expect(String(init?.body)).toBe("token=refresh-alice");
+
+    await seedUser("carol", { googleEmail: "shared@gmail.com" });
+    await seedUser("dave", { googleEmail: "Shared@gmail.com" });
+    const second = google();
+    expect((await deleteAccount(db, "carol", { fetch: second, stripe: null })).gscTokensRevoked).toBe(0);
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it("a Google revoke failure is logged and doesn't block deletion", async () => {
+    await seedUser("alice");
+    const failing = vi.fn(async () => {
+      throw new TypeError("network down");
+    }) as unknown as typeof fetch;
+    const res = await deleteAccount(db, "alice", { fetch: failing, stripe: null });
+    expect(res.deleted).toBe(true);
+    expect(await db.select().from(user)).toHaveLength(0);
+    expect(warn).toHaveBeenCalled();
+    for (const args of warn.mock.calls) expect(args.join(" ")).not.toContain("refresh-alice");
+  });
+
+  it("cancels live Stripe subscriptions immediately and keeps the billing records", async () => {
+    await seedUser("alice");
+    await db.insert(billingCustomers).values({ accountId: "alice", stripeCustomerId: "cus_alice" });
+    await db.insert(subscriptions).values({ id: "sub_mirror", accountId: "alice", status: "active", plan: "starter", interval: "month" });
+    const stripe = fakeStripe([
+      { id: "sub_mirror", status: "active" },
+      { id: "sub_old", status: "canceled" },
+      { id: "sub_trial", status: "trialing" },
+    ]);
+    const res = await deleteAccount(db, "alice", { fetch: google(), stripe: stripe.api });
+    expect(res.subscriptionsCanceled).toBe(2);
+    expect(stripe.list).toHaveBeenCalledWith(expect.objectContaining({ customer: "cus_alice", status: "all" }));
+    expect(stripe.cancel.mock.calls.map((c) => c[0]).sort()).toEqual(["sub_mirror", "sub_trial"]);
+    expect(await db.select().from(billingCustomers)).toHaveLength(1);
+    expect(await db.select().from(user)).toHaveLength(0);
+  });
+
+  it("does not delete anything when the Stripe cancellation fails", async () => {
+    await seedUser("alice");
+    await db.insert(billingCustomers).values({ accountId: "alice", stripeCustomerId: "cus_alice" });
+    const stripe = fakeStripe([{ id: "sub_1", status: "active" }]);
+    stripe.cancel.mockRejectedValueOnce(new Error("stripe down"));
+    await expect(deleteAccount(db, "alice", { fetch: google(), stripe: stripe.api })).rejects.toThrow("stripe down");
+    expect(await db.select().from(user).where(eq(user.id, "alice"))).toHaveLength(1);
+    expect(await db.select().from(sites)).toHaveLength(1);
+  });
+
+  it("refuses to drop a paying account when billing isn't configured", async () => {
+    await seedUser("alice");
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "alice", status: "active", plan: "starter", interval: "month" });
+    await expect(deleteAccount(db, "alice", { fetch: google(), stripe: null })).rejects.toThrow(/Billing is not configured/);
+    expect(await db.select().from(user)).toHaveLength(1);
+  });
+
+  it("an unknown user is a no-op", async () => {
+    await seedUser("bob");
+    expect(await deleteAccount(db, "nobody", { fetch: google(), stripe: null })).toEqual({ deleted: false, gscTokensRevoked: 0, subscriptionsCanceled: 0 });
+    expect(await db.select().from(user)).toHaveLength(1);
+  });
+});

@@ -1,5 +1,6 @@
+import { ArrowUpRight } from "lucide-react";
 import Link from "next/link";
-import { scoreHue } from "@/components/report/labels";
+import { PANEL, ScoreRing } from "@/components/app/ui";
 import { formatDate } from "@/components/site/readout";
 import type { LatestAudit } from "@/lib/dashboard/sites";
 
@@ -7,24 +8,29 @@ import type { LatestAudit } from "@/lib/dashboard/sites";
 export function LatestAuditCard({ audit }: { audit: LatestAudit | null }) {
   if (!audit) return null;
   return (
-    <section aria-labelledby="latest-audit" className="rounded-xl border bg-card px-5 py-4">
-      <h2 id="latest-audit" className="font-heading text-lg font-semibold">Audit report</h2>
-      <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-sm text-muted-foreground">
-        {audit.score === null ? (
-          <span className="font-medium text-foreground">No score</span>
-        ) : (
-          <>
-            <span className="font-heading text-2xl font-semibold tabular-nums" style={{ color: `hsl(${scoreHue(audit.score)} 70% 60%)` }}>
-              {audit.score}
-            </span>
-            <span>/ 100{audit.partial ? " (partial)" : ""}</span>
-          </>
-        )}
-        <span>Audit, {formatDate(audit.at)}</span>
-      </p>
-      <p className="mt-3 text-sm">
-        <Link href={`/audits/${audit.runId}`} className="font-medium underline underline-offset-4">View report</Link>
-      </p>
+    <section aria-labelledby="latest-audit" className={`${PANEL} px-5 py-4`}>
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="latest-audit" className="text-sm font-semibold text-fog-100">Audit report</h2>
+        <span className="text-xs text-fog-500">{formatDate(audit.at)}</span>
+      </div>
+      <div className="mt-4 flex items-center gap-4">
+        <ScoreRing value={audit.score} size={64} />
+        <div className="min-w-0 text-sm">
+          {audit.score === null ? (
+            <p className="font-medium text-fog-100">No score</p>
+          ) : (
+            <p className="text-fog-300">{`/ 100${audit.partial ? " (partial)" : ""}`}</p>
+          )}
+          <p className="text-fog-500">Full audit</p>
+        </div>
+      </div>
+      <Link
+        href={`/audits/${audit.runId}`}
+        className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-accent-400 transition-colors duration-150 hover:text-accent-300"
+      >
+        View report
+        <ArrowUpRight aria-hidden className="size-4" />
+      </Link>
     </section>
   );
 }

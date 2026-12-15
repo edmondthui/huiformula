@@ -11,7 +11,7 @@ import {
 } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
 import { createSafeFetch } from "@/lib/crawl/safe-fetch";
-import { decryptSecret } from "@/lib/crypto/secrets";
+import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, sites } from "@/lib/db/schema";
 import { AUTH_MESSAGE, FIREWALL_MESSAGE } from "@/lib/connectors/wp-client";
@@ -63,7 +63,7 @@ describe("connectWordPress", () => {
       lastError: null,
     });
     expect(stored.secretEnc).not.toContain(wp.password);
-    expect(decryptSecret(stored.secretEnc)).toBe(wp.password);
+    expect(decryptSecret(stored.secretEnc, SECRET_CONTEXT.wpPassword(siteId))).toBe(wp.password);
     expect(stored.lastCheckedAt).toBeInstanceOf(Date);
     expect(stored.capabilities).toEqual(expect.arrayContaining(["seo_title", "noindex", "slug_change", "image_alt", "post_terms"]));
     // An Administrator with plugin 1.1.0 and Yoast gets every site-level type too.
@@ -238,7 +238,7 @@ describe("connectWordPress", () => {
     await connectWordPress(db, siteId, input(wp, { appPassword: "wrong WRONG 9999 pass" }), wp.fetch);
     const stored = await row();
     expect(stored.status).toBe("active");
-    expect(decryptSecret(stored.secretEnc)).toBe(wp.password);
+    expect(decryptSecret(stored.secretEnc, SECRET_CONTEXT.wpPassword(siteId))).toBe(wp.password);
   });
 
   it("never returns or stores the password in any error", async () => {

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
-import { decryptSecret } from "@/lib/crypto/secrets";
+import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, siteSettings, sites } from "@/lib/db/schema";
 import { EXPIRED_MESSAGE, sealWpAuthState, UNUSED_PASSWORD_NOTE, WP_AUTH_COOKIE, WP_ERROR_COOKIE } from "@/lib/connectors/wp-authorize";
@@ -80,7 +80,25 @@ describe("GET /api/wp/callback", () => {
     expect(row.status).toBe("active");
     expect(row.wpUrl).toBe(wp.origin);
     expect(row.wpUser).toBe(wp.user);
-    expect(decryptSecret(row.secretEnc!)).toBe(wp.password);
+    // The password from the URL was swapped for a fresh one, and the delivered one deleted.
+    const stored = decryptSecret(row.secretEnc!, SECRET_CONTEXT.wpPassword(siteId));
+    expect(stored).not.toBe(wp.password);
+    expect([...wp.state.appPasswords.values()].map((p) => p.password)).toEqual([stored]);
+    expect(wp.state.appPasswordRevoked).toBe(true);
+  });
+
+  it("keeps the delivered password and still connects when rotation fails", async () => {
+    wp.state.allowCreate = false;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const res = await call(approved());
+    expect(expectCleanRedirect(res)).toBe(`https://huiformula.com/sites/${siteId}/settings?wp=connected`);
+    const row = await conn();
+    expect(row.status).toBe("active");
+    expect(decryptSecret(row.secretEnc!, SECRET_CONTEXT.wpPassword(siteId))).toBe(wp.password);
+    expect(wp.state.appPasswordRevoked).toBe(false);
+    expect(warn).toHaveBeenCalled();
+    for (const args of warn.mock.calls) expect(String(args.join(" "))).not.toContain(wp.password);
+    warn.mockRestore();
   });
 
   it("trims stored automatic types to what the new connection can apply", async () => {

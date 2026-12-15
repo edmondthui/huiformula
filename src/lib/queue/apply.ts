@@ -20,7 +20,7 @@ import { markConnectionError } from "@/lib/connectors/connections";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import { normalizeValue } from "@/lib/connectors/values";
 import { AUTH_MESSAGE } from "@/lib/connectors/wp-client";
-import { decryptSecret } from "@/lib/crypto/secrets";
+import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { changeItems, connections, sites } from "@/lib/db/schema";
 
@@ -47,7 +47,7 @@ async function secretsFor(db: Db, siteId: string): Promise<string[]> {
   const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
   if (!row || !row.secretEnc) return [];
   try {
-    const password = decryptSecret(row.secretEnc);
+    const password = decryptSecret(row.secretEnc, SECRET_CONTEXT.wpPassword(siteId));
     return [password, Buffer.from(`${row.wpUser}:${password}`, "utf8").toString("base64")];
   } catch {
     return [];

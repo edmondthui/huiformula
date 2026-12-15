@@ -8,7 +8,7 @@ describe("legal pages", () => {
   it("renders the privacy policy", () => {
     render(<PrivacyPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Privacy Policy" })).toBeTruthy();
-    expect(screen.getByText("Last updated: December 13, 2026")).toBeTruthy();
+    expect(screen.getByText("Last updated: December 14, 2026")).toBeTruthy();
     expect(screen.getByText(/identifies itself as HUIbot/)).toBeTruthy();
   });
 
@@ -32,7 +32,7 @@ describe("legal pages", () => {
   it("renders the terms of service", () => {
     render(<TermsPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Terms of Service" })).toBeTruthy();
-    expect(screen.getByText("Last updated: December 13, 2026")).toBeTruthy();
+    expect(screen.getByText("Last updated: December 14, 2026")).toBeTruthy();
   });
 
   it("footer links to legal pages, pricing and contact", () => {

@@ -72,8 +72,13 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
   const user = opts.user ?? "hui";
   const password = opts.password ?? "abcd EFGH 1234 ijkl MNOP 5678";
   const state = {
-    /** True once HUI deleted its own Application Password. */
+    /** True once the Application Password HUI was first given (`APP_PASSWORD_UUID`) was deleted. */
     appPasswordRevoked: false,
+    /** Live Application Passwords by uuid (the one HUI is given first, plus any it created). */
+    appPasswords: new Map<string, { password: string; name: string; app_id: string }>([[APP_PASSWORD_UUID, { password, name: "HUI", app_id: "" }]]),
+    /** False: creating an Application Password fails (e.g. a security plugin blocks it). */
+    allowCreate: true,
+    nextAppPassword: 1,
     plugin: opts.plugin === undefined ? { version: "1.1.0", seo: "yoast" } : opts.plugin,
     caps: {
       edit_posts: true,
@@ -184,8 +189,10 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
             : { "application-passwords": { endpoints: { authorization: `${origin}/wp-admin/authorize-application.php` } } },
       });
     }
-    const expected = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
-    if (call.authorization !== expected || state.appPasswordRevoked) {
+    const usedUuid = [...state.appPasswords.entries()].find(
+      ([, p]) => call.authorization === `Basic ${Buffer.from(`${user}:${p.password}`).toString("base64")}`,
+    )?.[0];
+    if (!usedUuid) {
       return wpError(401, "rest_not_logged_in", "You are not currently logged in.");
     }
     if (!path.startsWith("/wp-json/")) return new Response("<html>not rest</html>", { status: 404 });
@@ -194,11 +201,24 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
 
     if (r === "/wp/v2/users/me") return json(200, { id: 7, name: user, capabilities: state.caps });
     if (r === "/wp/v2/users/me/application-passwords/introspect" && call.method === "GET") {
-      return json(200, { uuid: APP_PASSWORD_UUID, app_id: "", name: "HUI" });
+      const p = state.appPasswords.get(usedUuid)!;
+      return json(200, { uuid: usedUuid, app_id: p.app_id, name: p.name });
     }
-    if (r === `/wp/v2/users/me/application-passwords/${APP_PASSWORD_UUID}` && call.method === "DELETE") {
-      state.appPasswordRevoked = true;
-      return json(200, { deleted: true, previous: { uuid: APP_PASSWORD_UUID, name: "HUI" } });
+    if (r === "/wp/v2/users/me/application-passwords" && call.method === "POST") {
+      if (!state.allowCreate) return wpError(403, "rest_cannot_create_application_passwords", "Sorry, you are not allowed to create application passwords.");
+      const n = state.nextAppPassword++;
+      const uuid = `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+      const created = { password: `newPassword${n}abcdefghijklm`.slice(0, 24), name: String(body.name ?? ""), app_id: String(body.app_id ?? "") };
+      state.appPasswords.set(uuid, created);
+      return json(201, { uuid, app_id: created.app_id, name: created.name, created: "2026-12-14T00:00:00", last_used: null, last_ip: null, password: created.password });
+    }
+    const del = /^\/wp\/v2\/users\/me\/application-passwords\/([0-9a-f-]{36})$/.exec(r);
+    if (del && call.method === "DELETE") {
+      const p = state.appPasswords.get(del[1]);
+      if (!p) return wpError(404, "rest_application_password_not_found", "Application password not found.");
+      state.appPasswords.delete(del[1]);
+      if (del[1] === APP_PASSWORD_UUID) state.appPasswordRevoked = true;
+      return json(200, { deleted: true, previous: { uuid: del[1], name: p.name } });
     }
 
     if (r === "/wp/v2/settings") {

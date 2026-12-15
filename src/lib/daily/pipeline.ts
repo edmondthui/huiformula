@@ -9,7 +9,7 @@ import { categoryScore } from "@/lib/audit/score";
 import type { Category, Finding } from "@/lib/audit/types";
 import type { crawlSite } from "@/lib/crawl/crawler";
 import type { PageSnapshot } from "@/lib/crawl/types";
-import { decryptSecret } from "@/lib/crypto/secrets";
+import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { auditReports, changeItems, dailyReadouts, gscConnections, gscDailyTotals, pageChanges, runs, sites, type RunUsage } from "@/lib/db/schema";
 import { analyzeGsc } from "@/lib/gsc/analyze";
@@ -393,7 +393,7 @@ async function runGsc(
 
   let calls = 0;
   try {
-    const refreshToken = decryptSecret(conn.refreshTokenEnc);
+    const refreshToken = decryptSecret(conn.refreshTokenEnc, SECRET_CONTEXT.gscRefreshToken(siteId));
     secrets.push(refreshToken);
     const accessToken = await deps.gsc.refresh({ refreshToken, clientId: client.clientId, clientSecret: client.clientSecret });
     secrets.push(accessToken);

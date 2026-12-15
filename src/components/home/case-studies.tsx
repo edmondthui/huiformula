@@ -3,7 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { Reveal } from "@/components/reveal";
 import { Section, SectionHeading } from "@/components/ui/section-heading";
-import { type CaseStudy, caseStudies as allCaseStudies } from "@/content/proof";
+import { type CaseStudy, caseStudies as allCaseStudies, caseStudiesDisclaimer, caseStudiesTitle, whatWeDidLabel, whatWeDidNote } from "@/content/proof";
 
 /**
  * Customer stories, as showcase cards (design.md §4.2). Renders nothing when there are none; a
@@ -16,9 +16,10 @@ export function CaseStudies({ items = allCaseStudies }: { items?: CaseStudy[] })
       <SectionHeading
         id="stories-heading"
         eyebrow="Case studies"
-        title="How site owners use HUI"
+        title={caseStudiesTitle}
         intro="Real numbers from Search Console and store reports, with nothing rounded up."
       />
+      <p className="mt-4 max-w-2xl text-sm leading-relaxed text-fog-200">{caseStudiesDisclaimer}</p>
       <div className="mt-14 grid gap-5">
         {items.map((c) => (
           <Reveal key={c.customer}>
@@ -46,7 +47,7 @@ export function CaseStudies({ items = allCaseStudies }: { items?: CaseStudy[] })
                 <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0">
                     <h3 className="text-2xl font-semibold text-fog-100">{c.customer}</h3>
-                    {c.disclosure ? <p className="mt-2 text-sm leading-relaxed text-fog-500">{c.disclosure}</p> : null}
+                    {c.disclosure ? <p className="mt-2 text-sm leading-relaxed text-fog-200">{c.disclosure}</p> : null}
                   </div>
                   <span className="shrink-0 text-right">
                     <span className="block text-4xl font-bold tabular-nums text-accent-400">{c.metric.value}</span>
@@ -56,7 +57,7 @@ export function CaseStudies({ items = allCaseStudies }: { items?: CaseStudy[] })
                 <dl className="flex flex-col gap-4">
                   {([
                     ["The problem", c.problem],
-                    ["What HUI did", c.whatHuiDid],
+                    [whatWeDidLabel, `${c.whatHuiDid} ${whatWeDidNote}`],
                     ["The result", c.result],
                   ] as const).map(([term, text]) => (
                     <div key={term} className="flex items-start gap-2.5">

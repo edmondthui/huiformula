@@ -1,4 +1,5 @@
 import {
+  bigint,
   boolean,
   date,
   index,
@@ -542,4 +543,34 @@ export const articleTopics = pgTable(
     uniqueIndex("article_topics_site_query_uq").on(t.siteId, t.queryKey),
     index("article_topics_site_status_idx").on(t.siteId, t.status),
   ],
+);
+
+// ---------------------------------------------------------------------------
+// Rate limiting (security hardening)
+// ---------------------------------------------------------------------------
+
+/**
+ * Better Auth's database rate-limit storage (`rateLimit: { storage: "database" }`). One row per
+ * `ip|path` key; Better Auth owns the reads and writes. `lastRequest` is epoch milliseconds.
+ */
+export const rateLimit = pgTable("rate_limit", {
+  id: text("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  count: integer("count").notNull(),
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+});
+
+/**
+ * HUI's own sliding-window limiter (src/lib/http/rate-limit.ts): one row per allowed event.
+ * `key` is a SHA-256 of the subject (IP or email), so no raw addresses are stored here.
+ */
+export const rateLimitEvents = pgTable(
+  "rate_limit_events",
+  {
+    id: id(),
+    bucket: text("bucket").notNull(),
+    key: text("key").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("rate_limit_events_bucket_key_created_idx").on(t.bucket, t.key, t.createdAt)],
 );

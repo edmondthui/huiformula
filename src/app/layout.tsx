@@ -23,7 +23,7 @@ export const metadata: Metadata = {
 /** Fixed page backdrop: grid, three soft glows, grain and a vignette (design.md §2). */
 function Backdrop() {
   return (
-    <div aria-hidden className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+    <div aria-hidden data-backdrop className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
       <div className="absolute inset-0 bg-ink-950" />
       <div className="grid-lines mask-fade-y absolute inset-0 opacity-70" />
       <div
@@ -58,11 +58,15 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
         <Backdrop />
-        <SiteHeader />
+        <div data-marketing-chrome className="contents">
+          <SiteHeader />
+        </div>
         <div id="main" className="flex flex-1 flex-col pt-[var(--nav-height)]">
           {children}
         </div>
-        <SiteFooter />
+        <div data-marketing-chrome className="contents">
+          <SiteFooter />
+        </div>
       </body>
     </html>
   );

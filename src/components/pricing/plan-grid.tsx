@@ -19,6 +19,13 @@ function price(plan: PlanId, interval: Interval): { amount: string; unit: string
   return interval === "month" ? { amount: usd(PLANS[plan].monthlyCents), unit: "/mo" } : { amount: usd(PLANS[plan].annualCents), unit: "/yr" };
 }
 
+/** Under each Choose button: the plan renews until cancelled, at the card's price. */
+function renewalLine(plan: PlanId, interval: Interval): string {
+  const { amount } = price(plan, interval);
+  const extra = PLANS[plan].unlimitedSites ? " plus any extra sites" : "";
+  return `Renews automatically every ${interval} at ${amount}${extra} until you cancel. Cancel anytime in Billing.`;
+}
+
 function sitesLine(plan: PlanId): string {
   const p = PLANS[plan];
   return p.unlimitedSites ? `${p.includedSites} sites included` : `${p.includedSites} ${p.includedSites === 1 ? "site" : "sites"}`;
@@ -114,7 +121,10 @@ export function PlanGrid({ checkoutOpen, header, notice }: { checkoutOpen: boole
                 {agency ? <Feature>{`+${usd(EXTRA_SITE_CENTS.month)}/site/mo after ${p.includedSites} sites`}</Feature> : null}
               </ul>
               {agency && interval === "year" ? (
-                <p className="mt-3 text-sm font-medium text-accent-300">Founding Agency: 30% off for life (first 50)</p>
+                <div className="mt-3">
+                  <p className="text-sm font-medium text-accent-300">Founding Agency: 30% off for life (first 50)</p>
+                  <p className="mt-1 text-xs text-fog-400">For life means for as long as the subscription stays active, without cancelling or lapsing.</p>
+                </div>
               ) : null}
               {checkoutOpen ? (
                 <form action={startCheckout} className="mt-6 short:mt-4">
@@ -131,6 +141,7 @@ export function PlanGrid({ checkoutOpen, header, notice }: { checkoutOpen: boole
                   >
                     Choose {p.name}
                   </button>
+                  <p className="mt-2 text-xs leading-relaxed text-fog-400">{renewalLine(id, interval)}</p>
                 </form>
               ) : null}
             </article>

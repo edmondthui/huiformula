@@ -46,12 +46,20 @@ describe("AuthForm Google sign-in (R19)", () => {
 });
 
 describe("AuthForm legal consent", () => {
-  it("shows terms and privacy links on sign-up only", () => {
-    const { unmount } = render(<AuthForm mode="sign-up" />);
-    expect(screen.getByRole("link", { name: "Terms" }).getAttribute("href")).toBe("/terms");
-    expect(screen.getByRole("link", { name: "Privacy Policy" }).getAttribute("href")).toBe("/privacy");
-    unmount();
-    render(<AuthForm mode="sign-in" />);
-    expect(screen.queryByRole("link", { name: "Terms" })).toBeNull();
+  it("shows terms and privacy links on sign-up and sign-in, with or without Google", () => {
+    for (const mode of ["sign-up", "sign-in"] as const) {
+      for (const googleEnabled of [false, true]) {
+        const { unmount, container } = render(<AuthForm mode={mode} googleEnabled={googleEnabled} />);
+        expect(screen.getByRole("link", { name: "Terms" }).getAttribute("href")).toBe("/terms");
+        expect(screen.getByRole("link", { name: "Privacy Policy" }).getAttribute("href")).toBe("/privacy");
+        expect(container.textContent).toContain(googleEnabled ? "By continuing with Google or email, you agree" : "By continuing, you agree");
+        unmount();
+      }
+    }
+  });
+
+  it("puts the consent line outside the email form, so it also covers the Google button", () => {
+    render(<AuthForm mode="sign-up" googleEnabled />);
+    expect(screen.getByText(/you agree to the/).closest("form")).toBeNull();
   });
 });

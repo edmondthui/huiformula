@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { pruneSiteData } from "@/lib/daily/prune";
 import type { Db } from "@/lib/db/client";
-import { dailyReadouts, gscDailyTotals, pageChanges, pageSnapshots, runs, sites } from "@/lib/db/schema";
+import { dailyReadouts, freeAuditClaims, gscDailyTotals, pageChanges, pageSnapshots, runs, session, sites, user, verification } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 const NOW = new Date("2026-12-13T03:17:00Z");
@@ -101,5 +101,38 @@ describe("pruneSiteData", () => {
     for (let i = 0; i < rows.length; i += 1000) await db.insert(pageChanges).values(rows.slice(i, i + 1000));
     expect((await pruneSiteData(db, NOW)).changes).toBe(5100);
     expect(await db.select().from(pageChanges)).toHaveLength(0);
+  });
+
+  it("deletes free_audit_claims older than 12 months, keeps newer ones", async () => {
+    const s = await addSite();
+    const r = await addRun(s.id);
+    await db.insert(freeAuditClaims).values([
+      { userId: "u-old", domain: "old.com", ip: "1.1.1.1", runId: r.id, createdAt: daysAgo(366), releasedAt: daysAgo(300) },
+      { userId: "u-older", domain: "older.com", ip: "1.1.1.2", runId: r.id, createdAt: daysAgo(400) },
+      { userId: "u-new", domain: "new.com", ip: "2.2.2.2", runId: r.id, createdAt: daysAgo(364) },
+    ]);
+    const res = await pruneSiteData(db, NOW);
+    expect(res.claims).toBe(2);
+    expect((await db.select().from(freeAuditClaims)).map((c) => c.userId)).toEqual(["u-new"]);
+  });
+
+  it("deletes expired sessions and verifications, keeps live ones", async () => {
+    await db.insert(user).values({ id: "u1", name: "U", email: "u1@example.com" });
+    const later = new Date(NOW.getTime() + 3_600_000);
+    const earlier = new Date(NOW.getTime() - 1000);
+    await db.insert(session).values([
+      { id: "s-expired", token: "t1", userId: "u1", expiresAt: earlier, updatedAt: NOW },
+      { id: "s-live", token: "t2", userId: "u1", expiresAt: later, updatedAt: NOW },
+    ]);
+    await db.insert(verification).values([
+      { id: "v-expired", identifier: "a", value: "x", expiresAt: earlier },
+      { id: "v-live", identifier: "b", value: "y", expiresAt: later },
+    ]);
+    const res = await pruneSiteData(db, NOW);
+    expect(res.sessions).toBe(1);
+    expect(res.verifications).toBe(1);
+    expect((await db.select().from(session)).map((x) => x.id)).toEqual(["s-live"]);
+    expect((await db.select().from(verification)).map((x) => x.id)).toEqual(["v-live"]);
+    expect(await db.select().from(user)).toHaveLength(1);
   });
 });

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { PageEndCta } from "@/components/session-cta";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { PAGE_PAD } from "@/components/ui/page-spacing";
-import { caseStudies } from "@/content/proof";
+import { caseStudies, caseStudiesDisclaimer, caseStudiesTitle } from "@/content/proof";
 
 export const metadata: Metadata = {
   title: "Case studies | HUI",
@@ -18,10 +18,11 @@ export default function CaseStudiesIndex() {
   return (
     <main className={`mx-auto w-full max-w-5xl flex-1 ${PAGE_PAD}`}>
       <Eyebrow>Case studies</Eyebrow>
-      <h1 className="mt-6 text-4xl font-semibold leading-[1.08] tracking-[-0.035em] sm:text-5xl">How site owners use HUI</h1>
+      <h1 className="mt-6 text-4xl font-semibold leading-[1.08] tracking-[-0.035em] sm:text-5xl">{caseStudiesTitle}</h1>
       <p className="mt-4 max-w-2xl leading-relaxed text-fog-400">
         Real numbers from Search Console and store reports, with nothing rounded up. Each story says where its figures come from.
       </p>
+      <p className="mt-3 max-w-2xl text-sm leading-relaxed text-fog-200">{caseStudiesDisclaimer}</p>
 
       <ul className="mt-10 grid gap-5 md:grid-cols-2">
         {published.map((c) => (
@@ -55,7 +56,7 @@ export default function CaseStudiesIndex() {
                 </div>
                 <p className="font-mono text-[11px] uppercase tracking-[0.1em] text-accent-500/80">{c.metric.label}</p>
                 <p className="text-sm leading-relaxed text-fog-400">{c.result}</p>
-                {c.disclosure ? <p className="text-sm leading-relaxed text-fog-500">{c.disclosure}</p> : null}
+                {c.disclosure ? <p className="text-sm leading-relaxed text-fog-200">{c.disclosure}</p> : null}
                 <span className="mt-auto inline-flex items-center gap-2 pt-2 text-sm font-medium text-accent-300 group-hover:text-accent-200">
                   Read the {c.customer} story
                   <ArrowRight aria-hidden className="size-4" />

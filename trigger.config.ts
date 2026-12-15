@@ -10,6 +10,10 @@ export const WORKER_ENV = [
   "EMAIL_FROM",
   "EMAIL_REPLY_TO",
   "HUI_MASTER_KEY",
+  // Key rotation (src/lib/crypto/secrets.ts): extra keys as a ring, and the key id new encryptions use.
+  // Keys set as HUI_MASTER_KEY_<KID> are not synced; use the ring for the worker.
+  "HUI_MASTER_KEYS",
+  "HUI_MASTER_KEY_CURRENT_KID",
   "HUI_FREE_PROVIDER",
   "HUI_FREE_MODEL",
   "HUI_FREE_API_KEY",

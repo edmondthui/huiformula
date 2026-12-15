@@ -33,7 +33,8 @@ function cookieValue(req: Request, name: string): string | undefined {
  * through `connectWordPress`, which checks and encrypts. Every outcome is a redirect to an
  * address without the query string (the password must not stay in the address bar or
  * history); the state cookie is always cleared; the password is never logged or returned.
- * A password HUI was given but can't use is revoked in WordPress.
+ * A password HUI was given but can't use is revoked in WordPress; one it keeps is replaced by a
+ * fresh Application Password and deleted, so the one that passed through the URL stops working.
  */
 export async function GET(req: Request): Promise<Response> {
   const url = new URL(req.url);
@@ -86,7 +87,8 @@ export async function GET(req: Request): Promise<Response> {
   if (!hasPaidAccess(await getAccountEntitlement(db, user))) return refuse("WordPress connections are part of a paid plan.");
   if (site.pausedAt) return refuse(`${PAUSED_SITE_LABEL}. Connect WordPress once your plan allows this site again.`);
 
-  const result = await connectWordPress(db, site.id, { wpUrl: state.wpUrl, wpUser, appPassword });
+  // The password came in this URL (and may be in access logs): connect swaps it for a fresh one.
+  const result = await connectWordPress(db, site.id, { wpUrl: state.wpUrl, wpUser, appPassword, rotate: true });
   if (!result.ok) return refuse(result.error);
   await keepAllowedAutoTypes(db, site.id);
   return done("connected");

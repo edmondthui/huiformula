@@ -12,7 +12,7 @@ const PRICE_ANSWER = `Paid plans are a flat price by site count: Starter ${usd(s
 const QUESTIONS: { q: string; a: React.ReactNode }[] = [
   {
     q: "Who decides what changes on my site?",
-    a: "You do. HUI keeps a human in the loop: it shows you each change and confirms it with you before doing it. The free audit only reads your public pages and changes nothing.",
+    a: "You do. HUI keeps a human in the loop: it shows you each change and confirms it with you before doing it, unless you switch on autopilot for that type of change. The free audit only reads your public pages and changes nothing.",
   },
   {
     q: "Do I need my own AI key?",
@@ -24,7 +24,7 @@ const QUESTIONS: { q: string; a: React.ReactNode }[] = [
   },
   {
     q: "Which websites does it work with?",
-    a: "The audit works on any public website. Fixing and publishing start with WordPress, with more platforms to follow.",
+    a: "The audit works on any public website, for analysis only. Fixing and publishing start with WordPress, with more platforms to follow.",
   },
   {
     q: "What does it cost?",

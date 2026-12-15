@@ -40,7 +40,14 @@ export default function PricingPage({ searchParams }: { searchParams: Promise<{ 
           </Suspense>
         }
       />
-      <p className="mt-8 text-center text-sm text-fog-400">14-day money-back guarantee. Email hello@huiformula.com.</p>
+      <p className="mt-8 text-center text-sm text-fog-400">
+        Full refund of your first payment if you ask within 14 days: email hello@huiformula.com. After that, cancelling stops future
+        renewals. See the{" "}
+        <Link href="/terms" className="text-fog-200 underline decoration-accent-500/40 underline-offset-4 transition-colors hover:text-accent-400">
+          Terms
+        </Link>
+        .
+      </p>
       <CaseStudyProof className="mt-12 border-t border-ink-700/60 pt-6" />
     </main>
   );

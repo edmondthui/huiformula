@@ -1,4 +1,5 @@
 import type { Db } from "@/lib/db/client";
+import { clientIp, rejectUnlessJsonSameOrigin } from "@/lib/http/request";
 import { requestFreeAudit, type FreeAuditDecision } from "./gate";
 
 export interface FreeAuditHandlerDeps {
@@ -17,18 +18,15 @@ const DENIAL_STATUS = {
   ip_limit: 429,
 } as const;
 
-/** First hop of x-forwarded-for (set by the platform proxy), else "unknown". */
-export function clientIp(headers: Headers): string {
-  return headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-}
-
 export function statusFor(decision: FreeAuditDecision): number {
   if (decision.kind === "denied") return DENIAL_STATUS[decision.reason];
   return decision.kind === "queued" ? 202 : 200;
 }
 
-/** POST /api/free-audit { url } -> decision JSON. 401 unauthenticated, 400 bad body. */
+/** POST /api/free-audit { url } -> decision JSON. 415 not JSON, 403 cross-site Origin, 401 unauthenticated, 400 bad body. */
 export async function handleFreeAudit(req: Request, deps: FreeAuditHandlerDeps): Promise<Response> {
+  const rejected = rejectUnlessJsonSameOrigin(req);
+  if (rejected) return rejected;
   const user = await deps.getUser(req.headers);
   if (!user) return Response.json({ error: "unauthenticated" }, { status: 401 });
 

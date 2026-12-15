@@ -9,6 +9,12 @@ export const MANUAL_COPY = "HUI shows each fix for you to copy into your site.";
 /** Shown when the connected user can't change site settings (no site-wide type is available). */
 export const NOT_ADMIN_NOTE =
   "This WordPress user isn't an Administrator, so HUI can't change the tagline, robots.txt, llms.txt or title templates. Connect an Administrator account to let HUI change them.";
+/**
+ * Shown when the connected user can manage options (an Administrator). Allowed, but a dedicated
+ * Editor-role user limits what a leaked Application Password could do.
+ */
+export const ADMIN_USER_NOTE =
+  "This WordPress user is an Administrator. For least privilege, consider connecting a dedicated Editor-role user for HUI instead; HUI then can't change the tagline, robots.txt, llms.txt or title templates.";
 export const PLUGIN_ZIP = "/downloads/hui-connector.zip";
 
 /**
@@ -35,16 +41,18 @@ export function connectionNotes(s: ConnectionSummary): string[] {
   const notes: string[] = [];
   if (!s.pluginInstalled) notes.push(PLUGIN_MISSING_MESSAGE);
   else if (s.note) notes.push(s.note);
+  // Site-wide types (the tagline needs only manage_options) are only granted to an Administrator.
   if (!s.capabilities.some((t) => SITE_WIDE.includes(t))) notes.push(NOT_ADMIN_NOTE);
+  else notes.push(ADMIN_USER_NOTE);
   return notes;
 }
 
 function PluginDownload() {
   return (
-    <p className="text-sm text-muted-foreground">
+    <p className="text-sm text-fog-400">
       For SEO titles, descriptions, canonicals, search visibility, structured data, redirects, URL changes, robots.txt, llms.txt and title
       templates, install the{" "}
-      <a href={PLUGIN_ZIP} className="underline underline-offset-4" download>
+      <a href={PLUGIN_ZIP} className="font-medium text-accent-400 underline-offset-4 hover:underline" download>
         HUI Connector plugin (.zip)
       </a>{" "}
       in WordPress under Plugins → Add New → Upload Plugin.
@@ -56,10 +64,10 @@ function TypeList({ label, types }: { label: string; types: ChangeType[] }) {
   if (types.length === 0) return null;
   return (
     <div className="space-y-1">
-      <h4 className="text-sm font-medium">{label}</h4>
+      <h4 className="text-xs font-medium text-fog-400">{label}</h4>
       <ul aria-label={label} className="flex flex-wrap gap-1.5">
         {types.map((t) => (
-          <li key={t} className="rounded-md border px-2 py-0.5 text-xs">{CHANGE_TYPE_LABEL[t]}</li>
+          <li key={t} className="rounded-full border border-ink-600 bg-ink-800 px-2.5 py-0.5 text-xs text-fog-200">{CHANGE_TYPE_LABEL[t]}</li>
         ))}
       </ul>
     </div>
@@ -84,9 +92,9 @@ export function ConnectionCard({ siteId, siteUrl, summary }: { siteId: string; s
 
   if (!live) {
     return (
-      <div className="space-y-4 rounded-xl border bg-card px-5 py-5">
+      <div className="space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5">
         <p className="text-sm">{MANUAL_COPY}</p>
-        <h3 className="font-heading text-base font-semibold">Connect WordPress</h3>
+        <h3 className="text-sm font-semibold text-fog-100">Connect WordPress</h3>
         <ConnectWpForm siteId={siteId} defaultUrl={summary?.wpUrl ?? siteUrl} defaultUser={summary?.wpUser ?? ""} />
         <PluginDownload />
       </div>
@@ -95,15 +103,15 @@ export function ConnectionCard({ siteId, siteUrl, summary }: { siteId: string; s
 
   if (live.status === "error") {
     return (
-      <div className="space-y-4 rounded-xl border bg-card px-5 py-5">
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-          <dt className="text-muted-foreground">Status</dt>
-          <dd>Not working</dd>
-          <dt className="text-muted-foreground">WordPress user</dt>
+      <div className="space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm [&_dd]:text-fog-100">
+          <dt className="text-fog-400">Status</dt>
+          <dd><span className="inline-flex items-center gap-1.5 text-rose-300"><span aria-hidden className="size-1.5 rounded-full bg-rose-400" />Not working</span></dd>
+          <dt className="text-fog-400">WordPress user</dt>
           <dd>{live.wpUser}</dd>
         </dl>
-        <p role="alert" className="text-sm">{live.lastError ?? "The WordPress connection stopped working."}</p>
-        <p className="text-sm text-muted-foreground">{MANUAL_COPY} Connect again to let HUI apply fixes.</p>
+        <p role="alert" className="text-sm text-rose-300">{live.lastError ?? "The WordPress connection stopped working."}</p>
+        <p className="text-sm text-fog-400">{MANUAL_COPY} Connect again to let HUI apply fixes.</p>
         <ConnectWpForm siteId={siteId} defaultUrl={live.wpUrl} defaultUser={live.wpUser} />
         <DisconnectForm siteId={siteId} />
       </div>
@@ -116,27 +124,27 @@ export function ConnectionCard({ siteId, siteUrl, summary }: { siteId: string; s
   const notes = connectionNotes(live);
 
   return (
-    <div className="space-y-4 rounded-xl border bg-card px-5 py-5">
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-        <dt className="text-muted-foreground">Status</dt>
-        <dd>Connected</dd>
-        <dt className="text-muted-foreground">WordPress user</dt>
+    <div className="space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm [&_dd]:text-fog-100">
+        <dt className="text-fog-400">Status</dt>
+        <dd><span className="inline-flex items-center gap-1.5 text-emerald-300"><span aria-hidden className="size-1.5 rounded-full bg-emerald-400" />Connected</span></dd>
+        <dt className="text-fog-400">WordPress user</dt>
         <dd>{live.wpUser}</dd>
-        <dt className="text-muted-foreground">SEO plugin</dt>
+        <dt className="text-fog-400">SEO plugin</dt>
         <dd>{live.seoPlugin ? SEO_PLUGIN_LABEL[live.seoPlugin] : "Unknown"}</dd>
-        <dt className="text-muted-foreground">HUI Connector plugin</dt>
+        <dt className="text-fog-400">HUI Connector plugin</dt>
         <dd>{live.pluginVersion ?? "Not installed"}</dd>
-        <dt className="text-muted-foreground">Last checked</dt>
+        <dt className="text-fog-400">Last checked</dt>
         <dd>{formatDate(live.lastCheckedAt)}</dd>
       </dl>
       {notes.map((n) => (
-        <p key={n} className="rounded-lg border px-3 py-2 text-sm">{n}</p>
+        <p key={n} className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">{n}</p>
       ))}
       {!live.pluginInstalled || live.note ? <PluginDownload /> : null}
       <div className="space-y-3">
-        <h3 className="font-heading text-base font-semibold">One-click fixes</h3>
+        <h3 className="text-sm font-semibold text-fog-100">One-click fixes</h3>
         {types.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{MANUAL_COPY}</p>
+          <p className="text-sm text-fog-400">{MANUAL_COPY}</p>
         ) : (
           <>
             <TypeList label="Pages" types={pages} />

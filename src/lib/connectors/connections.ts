@@ -5,11 +5,12 @@
 import { eq } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
-import { decryptSecret, encryptSecret } from "@/lib/crypto/secrets";
+import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, siteSettings, sites } from "@/lib/db/schema";
 import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 import { ConnectorError } from "./types";
+import { rotateDeliveredPassword } from "./wp-app-password";
 import { capabilitiesFor, versionAtLeast, type ConnectionStatus, type SeoPlugin } from "./wordpress";
 import { AUTH_MESSAGE, CONNECTOR_USER_AGENT, wpClient, WpError, type WpClient } from "./wp-client";
 
@@ -34,6 +35,11 @@ export interface ConnectInput {
   wpUrl: string;
   wpUser: string;
   appPassword: string;
+  /**
+   * True when the password arrived in a URL (one-click connect): once the checks pass it is
+   * swapped for a fresh Application Password and deleted (see `rotateDeliveredPassword`).
+   */
+  rotate?: boolean;
 }
 
 export type ConnectResult =
@@ -271,12 +277,13 @@ export async function connectWordPress(
     return { ok: false, error: sanitizeError(connectError(err), [password]) };
   }
 
+  const stored = input.rotate ? (await rotateDeliveredPassword(wpUrl, wpUser, password, fetch)).password : password;
   const values = {
     platform: "wordpress" as const,
     status: "active" as const,
     wpUrl,
     wpUser,
-    secretEnc: encryptSecret(password),
+    secretEnc: encryptSecret(stored, SECRET_CONTEXT.wpPassword(siteId)),
     pluginVersion: status.pluginVersion,
     seoPlugin: status.seoPlugin,
     capabilities: capabilitiesFor(status),
@@ -307,7 +314,7 @@ export async function refreshConnection(
   if (row.platform !== "wordpress" || row.status !== "active") return getConnectionSummary(db, siteId);
   let password: string;
   try {
-    password = decryptSecret(row.secretEnc);
+    password = decryptSecret(row.secretEnc, SECRET_CONTEXT.wpPassword(siteId));
   } catch {
     await markConnectionError(db, siteId, "HUI couldn't read the saved WordPress password. Connect WordPress again.");
     return getConnectionSummary(db, siteId);
@@ -370,7 +377,7 @@ export async function markConnectionError(db: Db, siteId: string, message: strin
   if (!row || row.status === "disconnected") return;
   const secrets: string[] = [];
   try {
-    const password = decryptSecret(row.secretEnc);
+    const password = decryptSecret(row.secretEnc, SECRET_CONTEXT.wpPassword(siteId));
     secrets.push(password, Buffer.from(`${row.wpUser}:${password}`, "utf8").toString("base64"));
   } catch {
     // Nothing to scrub against; the message is still length-limited below.

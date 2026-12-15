@@ -23,7 +23,7 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
 };
 
 const UNTESTED = "This model hasn't been tested with HUI. Results may be less reliable.";
-const input = "h-10 w-full rounded-lg border bg-background px-3 text-sm";
+const input = "h-10 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 text-sm text-fog-100 outline-none transition-[border-color] duration-150 hover:border-ink-500 focus-visible:border-accent-500/60";
 const initial: SaveAiKeyState = {};
 
 function cost(usd: number | null): string {
@@ -48,48 +48,48 @@ export function AiKeyPanel({
   return (
     <div className="space-y-8">
       {note ? (
-        <p role={note.error ? "alert" : "status"} className="rounded-xl border bg-card px-5 py-3 text-sm">{note.text}</p>
+        <p role={note.error ? "alert" : "status"} className={`rounded-xl border px-4 py-3 text-sm text-fog-200 ${note.error ? "border-rose-400/25 bg-rose-400/[0.07]" : "border-emerald-400/20 bg-emerald-400/[0.06]"}`}>{note.text}</p>
       ) : null}
 
-      <form action={action} className="space-y-4 rounded-xl border bg-card px-5 py-5">
-        <div className="space-y-1">
-          <label htmlFor="ai-provider" className="block text-sm font-medium">Provider</label>
+      <form action={action} className="space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5">
+        <div className="space-y-1.5">
+          <label htmlFor="ai-provider" className="block text-sm font-medium text-fog-200">Provider</label>
           <select id="ai-provider" name="provider" value={provider} onChange={(e) => setProvider(e.target.value as ProviderId)} className={input}>
             {PROVIDERS.map((p) => (
               <option key={p.id} value={p.id}>{p.label}</option>
             ))}
           </select>
         </div>
-        <div className="space-y-1">
-          <label htmlFor="ai-model" className="block text-sm font-medium">Model</label>
+        <div className="space-y-1.5">
+          <label htmlFor="ai-model" className="block text-sm font-medium text-fog-200">Model</label>
           <input id="ai-model" name="model" type="text" required defaultValue={summary?.model ?? ""} autoComplete="off" className={input} />
-          {summary && !summary.tested ? <p className="text-sm text-muted-foreground">{UNTESTED}</p> : null}
+          {summary && !summary.tested ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
         </div>
-        <div className="space-y-1">
-          <label htmlFor="ai-writer" className="block text-sm font-medium">Writer model (optional)</label>
+        <div className="space-y-1.5">
+          <label htmlFor="ai-writer" className="block text-sm font-medium text-fog-200">Writer model (optional)</label>
           <input id="ai-writer" name="writerModel" type="text" defaultValue={summary?.writerModel ?? ""} autoComplete="off" className={input} />
-          {summary?.writerModel && !summary.writerTested ? <p className="text-sm text-muted-foreground">{UNTESTED}</p> : null}
+          {summary?.writerModel && !summary.writerTested ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
         </div>
         {provider === "openai_compatible" ? (
-          <div className="space-y-1">
-            <label htmlFor="ai-base" className="block text-sm font-medium">Base URL</label>
+          <div className="space-y-1.5">
+            <label htmlFor="ai-base" className="block text-sm font-medium text-fog-200">Base URL</label>
             <input id="ai-base" name="baseUrl" type="url" required defaultValue={summary?.baseUrl ?? ""} autoComplete="off" className={input} />
           </div>
         ) : null}
-        <div className="space-y-1">
-          <label htmlFor="ai-key" className="block text-sm font-medium">API key</label>
+        <div className="space-y-1.5">
+          <label htmlFor="ai-key" className="block text-sm font-medium text-fog-200">API key</label>
           <input id="ai-key" name="apiKey" type="password" autoComplete="off" required={!summary} className={input} />
           {summary ? (
-            <p className="text-sm text-muted-foreground">
+            <p className="text-sm text-fog-400">
               Current key: {summary.keyMask}. <span>Leave blank to keep your current key</span>
             </p>
           ) : null}
         </div>
-        <div className="space-y-1">
-          <label htmlFor="ai-cap" className="block text-sm font-medium">Monthly token limit (optional)</label>
+        <div className="space-y-1.5">
+          <label htmlFor="ai-cap" className="block text-sm font-medium text-fog-200">Monthly token limit (optional)</label>
           <input id="ai-cap" name="monthlyTokenCap" type="text" inputMode="numeric" defaultValue={summary?.monthlyTokenCap ?? ""} className={input} />
         </div>
-        {state.error ? <p role="alert" className="text-sm">{state.error}</p> : null}
+        {state.error ? <p role="alert" className="text-sm text-rose-300">{state.error}</p> : null}
         <Button type="submit" disabled={pending}>{pending ? "Checking your key" : "Check and save"}</Button>
       </form>
 
@@ -100,33 +100,33 @@ export function AiKeyPanel({
       ) : null}
 
       <section className="space-y-3">
-        <h2 className="font-heading text-lg font-semibold">Usage on your key</h2>
-        <p className="text-sm">Tokens this month: {tokensThisMonth.toLocaleString("en-US")}</p>
+        <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Usage on your key</h2>
+        <p className="text-sm tabular-nums text-fog-300">Tokens this month: {tokensThisMonth.toLocaleString("en-US")}</p>
         {runs.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No runs on your key yet.</p>
+          <p className="text-sm text-fog-400">No runs on your key yet.</p>
         ) : (
-          <table className="w-full text-left text-sm">
+          <div className="overflow-x-auto rounded-2xl border border-ink-700 bg-ink-900"><table className="w-full text-left text-sm">
             <thead>
-              <tr className="text-muted-foreground">
-                <th className="py-1 pr-3 font-medium">Date</th>
-                <th className="py-1 pr-3 font-medium">Site</th>
-                <th className="py-1 pr-3 font-medium">Type</th>
-                <th className="py-1 pr-3 font-medium">Tokens</th>
-                <th className="py-1 font-medium">Cost</th>
+              <tr className="border-b border-ink-700 text-xs text-fog-400">
+                <th className="px-4 py-2.5 font-medium">Date</th>
+                <th className="px-4 py-2.5 font-medium">Site</th>
+                <th className="px-4 py-2.5 font-medium">Type</th>
+                <th className="px-4 py-2.5 font-medium">Tokens</th>
+                <th className="px-4 py-2.5 font-medium">Cost</th>
               </tr>
             </thead>
             <tbody>
               {runs.map((r) => (
-                <tr key={r.runId} className="border-t">
-                  <td className="py-1 pr-3">{r.createdAt.toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" })}</td>
-                  <td className="py-1 pr-3">{r.siteDomain}</td>
-                  <td className="py-1 pr-3">{RUN_TYPE_LABEL[r.type] ?? r.type}</td>
-                  <td className="py-1 pr-3">{r.tokensUsed.toLocaleString("en-US")}</td>
-                  <td className="py-1">{cost(r.estimatedCostUsd)}</td>
+                <tr key={r.runId} className="border-t border-ink-700/60 text-fog-200">
+                  <td className="px-4 py-2.5 tabular-nums">{r.createdAt.toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" })}</td>
+                  <td className="px-4 py-2.5 tabular-nums">{r.siteDomain}</td>
+                  <td className="px-4 py-2.5 tabular-nums">{RUN_TYPE_LABEL[r.type] ?? r.type}</td>
+                  <td className="px-4 py-2.5 tabular-nums">{r.tokensUsed.toLocaleString("en-US")}</td>
+                  <td className="px-4 py-2.5 tabular-nums">{cost(r.estimatedCostUsd)}</td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </section>
     </div>

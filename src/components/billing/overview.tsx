@@ -11,7 +11,9 @@ import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { db } from "@/lib/db/client";
 import { ChangePlanForm } from "@/components/billing/change-plan-form";
 
-const CTA = "inline-flex h-10 items-center rounded-full bg-cta px-5 text-sm font-semibold text-cta-foreground hover:bg-cta-hover";
+const CTA = "inline-flex h-10 items-center rounded-full bg-fog-100 px-5 text-sm font-semibold text-ink-950 transition-colors duration-150 hover:bg-fog-200";
+const CARD = "rounded-2xl border border-ink-700 bg-ink-900 px-5 py-6 sm:px-6";
+const TITLE = "text-2xl font-semibold leading-tight tracking-[-0.02em] sm:text-[1.75rem]";
 
 const STATUS_LABEL: Record<string, string> = {
   active: "Active",
@@ -33,9 +35,9 @@ function siteUsage(plan: PlanId, activeSites: number): string {
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex justify-between gap-4 py-2">
-      <dt className="text-sm text-muted-foreground">{label}</dt>
-      <dd className="text-sm font-medium">{children}</dd>
+    <div className="flex justify-between gap-4 py-3">
+      <dt className="text-sm text-fog-400">{label}</dt>
+      <dd className="text-right text-sm font-medium text-fog-100">{children}</dd>
     </div>
   );
 }
@@ -58,9 +60,9 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
 
   if (entitlement.source === "beta") {
     return (
-      <section className="rounded-xl border bg-card px-5 py-8">
-        <h1 className="font-heading text-2xl font-semibold">Billing</h1>
-        <p className="mt-2 text-sm text-muted-foreground">You&apos;re in the HUI beta. No billing needed.</p>
+      <section className={CARD}>
+        <h1 className={TITLE}>Billing</h1>
+        <p className="mt-2 text-sm text-fog-400">You&apos;re in the HUI beta. No billing needed.</p>
       </section>
     );
   }
@@ -69,9 +71,9 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
 
   if (!sub) {
     return (
-      <section className="rounded-xl border bg-card px-5 py-8">
-        <h1 className="font-heading text-2xl font-semibold">Billing</h1>
-        <p className="mt-2 text-sm text-muted-foreground">You don&apos;t have a plan yet.</p>
+      <section className={CARD}>
+        <h1 className={TITLE}>Billing</h1>
+        <p className="mt-2 text-sm text-fog-400">You don&apos;t have a plan yet.</p>
         <Link href="/pricing" className={`mt-4 ${CTA}`}>
           Choose a plan
         </Link>
@@ -91,28 +93,28 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
   // A scheduled cancellation can end before the period does.
   const endsOn = sub.cancelAt ?? sub.currentPeriodEnd;
   return (
-    <section className="rounded-xl border bg-card px-5 py-8">
-      <h1 className="font-heading text-2xl font-semibold">Billing</h1>
+    <section className={CARD}>
+      <h1 className={TITLE}>Billing</h1>
       {notice ? (
-        <p role="status" className="mt-2 text-sm">
+        <p role="status" className="mt-3 rounded-xl border border-sky-400/20 bg-sky-400/[0.06] px-4 py-3 text-sm text-fog-200">
           {notice}
         </p>
       ) : null}
       {paymentFailed ? (
-        <div role="alert" className="mt-2 text-sm text-destructive">
+        <div role="alert" className="mt-3 rounded-xl border border-rose-400/25 bg-rose-400/[0.07] px-4 py-3 text-sm text-fog-200">
           <p>Your payment didn&apos;t go through, so your plan didn&apos;t change. Update your payment method and try again.</p>
           <form action={openBillingPortal} className="mt-2">
-            <button type="submit" className="underline underline-offset-4">
+            <button type="submit" className="font-medium text-accent-400 underline-offset-4 hover:underline">
               Update payment method
             </button>
           </form>
         </div>
       ) : null}
-      <dl className="mt-4 divide-y">
+      <dl className="mt-5 divide-y divide-ink-700/80 border-y border-ink-700/80">
         <Row label="Plan">{PLANS[sub.plan].name}</Row>
         <Row label="Billed">{sub.interval === "year" ? "Annual" : "Monthly"}</Row>
         <Row label="Status">
-          <span className={sub.status === "past_due" ? "text-destructive" : undefined}>{STATUS_LABEL[sub.status] ?? sub.status}</span>
+          <span className={sub.status === "past_due" ? "text-rose-300" : "text-emerald-300"}>{STATUS_LABEL[sub.status] ?? sub.status}</span>
         </Row>
         {sub.cancelAtPeriodEnd && endsOn ? (
           <Row label="Ends">Ends on {formatDate(endsOn)}</Row>

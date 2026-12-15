@@ -7,10 +7,12 @@ import {
   openWpAuthState,
   sealWpAuthState,
   WP_APP_ID,
+  WP_AUTH_COOKIE,
   WP_AUTH_TTL_SECONDS,
   wpCallbackUrl,
 } from "@/lib/connectors/wp-authorize";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
+import { deriveSubkey, encryptSecret, openWithKey } from "@/lib/crypto/secrets";
 import { fakeWordPress } from "../../helpers/fake-wp";
 
 beforeEach(() => {
@@ -39,6 +41,18 @@ describe("wp auth state", () => {
     expect(openWpAuthState("not-a-cookie", now)).toBeNull();
     vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
     expect(openWpAuthState(cookie, now)).toBeNull();
+  });
+});
+
+describe("wp auth state key", () => {
+  it("uses an HKDF subkey: the master key itself can't open the cookie, and old master-key cookies are refused", () => {
+    const { cookie } = sealWpAuthState(base, 1_000_000);
+    const sealed = Buffer.from(cookie, "base64url").toString("utf8");
+    const master = Buffer.from(process.env.HUI_MASTER_KEY!, "base64");
+    expect(() => openWithKey(sealed, master, WP_AUTH_COOKIE)).toThrow();
+    expect(openWithKey(sealed, deriveSubkey("hui/wp-state"), WP_AUTH_COOKIE)).toContain('"siteId":"s1"');
+    const legacy = Buffer.from(encryptSecret(JSON.stringify({ ...base, nonce: "n", exp: 2_000_000 }))).toString("base64url");
+    expect(openWpAuthState(legacy, 1_000_000)).toBeNull();
   });
 });
 

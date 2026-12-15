@@ -1,5 +1,8 @@
+import { ArrowUpRight, ChevronLeft } from "lucide-react";
 import { headers } from "next/headers";
+import Link from "next/link";
 import { notFound } from "next/navigation";
+import { AppPageHeader } from "@/components/app/ui";
 import { SiteTabs } from "@/components/site/site-tabs";
 import { getSessionUser } from "@/lib/auth/auth";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
@@ -15,10 +18,31 @@ export async function SiteShell({ params, children }: { params: Promise<{ siteId
   if (!site) notFound();
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="font-heading text-2xl font-semibold">{site.domain}</h1>
+      <header className="space-y-5">
+        <AppPageHeader
+          eyebrow={
+            <Link href="/dashboard" className="inline-flex items-center gap-1 rounded-md transition-colors duration-150 hover:text-fog-100">
+              <ChevronLeft aria-hidden className="size-4" />
+              All sites
+            </Link>
+          }
+          title={site.domain}
+          actions={
+            site.url ? (
+              <a
+                href={site.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-ink-600 px-4 text-sm text-fog-300 transition-colors duration-150 hover:border-ink-500 hover:text-fog-100"
+              >
+                Visit site
+                <ArrowUpRight aria-hidden className="size-4" />
+              </a>
+            ) : null
+          }
+        />
+        <SiteTabs siteId={site.id} />
       </header>
-      <SiteTabs siteId={site.id} />
       {children}
     </div>
   );

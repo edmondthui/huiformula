@@ -3,7 +3,7 @@ import { estimateCostUsd } from "@/lib/ai/prices";
 import { isAllowedBaseUrl } from "@/lib/ai/base-url";
 import { BASE_URL_BLOCKED, BASE_URL_PROVIDERS, validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
 import { isTestedModel } from "@/lib/ai/tested-models";
-import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto/secrets";
+import { decryptAndUpgrade, decryptSecret, encryptSecret, maskSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, runSteps, runs, sites, type RunType } from "@/lib/db/schema";
 
@@ -71,7 +71,7 @@ export async function saveCredential(
       return { ok: false, error: "Enter your API key again when you change the provider or address." };
     }
     try {
-      apiKey = decryptSecret(existing.keyEnc);
+      apiKey = decryptSecret(existing.keyEnc, SECRET_CONTEXT.aiKey(accountId));
     } catch {
       return { ok: false, error: KEY_UNREADABLE };
     }
@@ -95,7 +95,7 @@ export async function saveCredential(
     model,
     writerModel,
     baseUrl: baseUrl ?? null,
-    keyEnc: encryptSecret(apiKey),
+    keyEnc: encryptSecret(apiKey, SECRET_CONTEXT.aiKey(accountId)),
     keyLast4: apiKey.slice(-4),
     monthlyTokenCap: cap,
     validatedAt: now,
@@ -134,9 +134,17 @@ export async function loadProviderConfig(
 ): Promise<ProviderConfig | null> {
   const row = await findRow(db, accountId);
   if (!row) return null;
+  const { plain: apiKey, upgraded } = decryptAndUpgrade(row.keyEnc, SECRET_CONTEXT.aiKey(accountId));
+  if (upgraded) {
+    // Lazy re-encryption (legacy v1 or an old key): only if the row still holds what was read.
+    await db
+      .update(aiCredentials)
+      .set({ keyEnc: upgraded })
+      .where(and(eq(aiCredentials.accountId, accountId), eq(aiCredentials.keyEnc, row.keyEnc)));
+  }
   return {
     provider: row.provider,
-    apiKey: decryptSecret(row.keyEnc),
+    apiKey,
     model: purpose === "writer" ? (row.writerModel ?? row.model) : row.model,
     // A stored address is used only for a provider that takes one (older rows may hold others).
     ...(row.baseUrl && BASE_URL_PROVIDERS.includes(row.provider) ? { baseUrl: row.baseUrl } : {}),

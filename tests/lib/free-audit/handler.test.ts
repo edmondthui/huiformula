@@ -16,7 +16,7 @@ const deps = (): FreeAuditHandlerDeps => ({
   dailyTokenCap: () => cap,
   now: () => new Date("2026-12-12T10:00:00Z"),
 });
-const post = (body: unknown, headers: Record<string, string> = { "x-forwarded-for": "7.7.7.7, 10.0.0.1" }) =>
+const post = (body: unknown, headers: Record<string, string> = { "content-type": "application/json", "x-real-ip": "7.7.7.7", "x-forwarded-for": "6.6.6.6" }) =>
   handleFreeAudit(new Request("http://x/api/free-audit", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers }), deps());
 
 beforeEach(async () => {
@@ -35,7 +35,17 @@ describe("POST /api/free-audit handler", () => {
     expect((await post("not json")).status).toBe(400);
     expect((await post({ url: 5 })).status).toBe(400);
   });
-  it("200 started, records first-hop IP", async () => {
+  it("415 unless JSON, 403 on a cross-site Origin, before touching the session", async () => {
+    user = null;
+    expect((await post({ url: "example.com" }, { "x-real-ip": "7.7.7.7" })).status).toBe(415);
+    expect((await post({ url: "example.com" }, { "content-type": "application/json", origin: "https://evil.example" })).status).toBe(403);
+  });
+  it("records the last x-forwarded-for hop when x-real-ip is absent", async () => {
+    await post({ url: "example.com" }, { "content-type": "application/json", "x-forwarded-for": "6.6.6.6, 7.7.7.8" });
+    const [claim] = await db.select().from(freeAuditClaims);
+    expect(claim.ip).toBe("7.7.7.8");
+  });
+  it("200 started, records x-real-ip", async () => {
     const res = await post({ url: "example.com" });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ kind: "started" });

@@ -1,4 +1,6 @@
+import { Inbox } from "lucide-react";
 import Link from "next/link";
+import { EmptyState, Notice, TEXT_LINK } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
 import { GatedTab } from "@/components/site/gated-tab";
 import { ProposeButton } from "@/components/site/propose-button";
@@ -99,13 +101,14 @@ function href(siteId: string, f: { type?: string; status?: string; page?: number
   return `/sites/${siteId}/queue${s ? `?${s}` : ""}`;
 }
 
-const CHIP = "rounded-full border px-3 py-1 text-xs underline-offset-4 hover:underline";
+const CHIP =
+  "inline-flex h-7 items-center rounded-full border px-3 text-xs font-medium tabular-nums transition-colors duration-150 border-ink-600 text-fog-400 hover:border-ink-500 hover:text-fog-100 aria-[current=page]:border-accent-500/30 aria-[current=page]:bg-accent-500/10 aria-[current=page]:text-accent-300";
 
 function Filters({ siteId, view }: { siteId: string; view: QueueView }) {
   const { type, status } = view.filters;
   const all = CHANGE_STATUSES.reduce((sum, s) => sum + view.statusCounts[s], 0);
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       <nav aria-label="Filter by status" className="flex flex-wrap gap-2">
         <Link href={href(siteId, { type })} aria-current={!status ? "page" : undefined} className={CHIP}>
           All ({all})
@@ -147,28 +150,34 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
   return (
     <div className="space-y-5">
       {message ? (
-        <p role={message.error ? "alert" : "status"} className={`text-sm ${message.error ? "text-destructive" : "text-muted-foreground"}`}>
+        <Notice role={message.error ? "alert" : "status"} tone={message.error ? "danger" : "success"}>
           {message.text}
-        </p>
+        </Notice>
       ) : null}
 
       {!credential ? (
-        <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">
-          <Link href="/account/ai" className="text-primary underline-offset-4 hover:underline">
+        <p className="flex flex-wrap items-baseline gap-x-1 rounded-xl border border-ink-700 bg-ink-900 px-4 py-3 text-sm text-fog-400">
+          <Link href="/account/ai" className={TEXT_LINK}>
             Add your AI key to get written fixes (titles, descriptions, alt text, FAQs, links).
           </Link>{" "}
           {NO_KEY_COPY}
         </p>
       ) : null}
 
-      <ProposeButton siteId={siteId} state={propose} />
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        {view.total > 0 || filtered ? <Filters siteId={siteId} view={view} /> : <span />}
+        <div className="shrink-0">
+          <ProposeButton siteId={siteId} state={propose} />
+        </div>
+      </div>
 
       {view.statusCounts.pending === 0 && !filtered ? (
-        <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">{EMPTY_COPY}</p>
+        <EmptyState icon={Inbox} title="All caught up">{EMPTY_COPY}</EmptyState>
       ) : null}
 
       {bulk.length > 0 ? (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[13px] text-fog-400">Approve in bulk:</span>
           {bulk.map((b) => (
             <form key={b.type} action={bulkApproveType.bind(null, siteId, b.type, b.seen, itemFilters)}>
               <Button type="submit" size="sm" variant="outline">
@@ -179,30 +188,28 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
         </div>
       ) : null}
 
-      {view.total > 0 || filtered ? <Filters siteId={siteId} view={view} /> : null}
-
       {view.items.length > 0 ? (
-        <ul className="space-y-3">
+        <ul className="space-y-4">
           {view.items.map((item) => (
             <QueueItem key={item.id} siteId={siteId} item={item} filters={itemFilters} />
           ))}
         </ul>
       ) : filtered ? (
-        <p className="text-sm text-muted-foreground">Nothing matches these filters.</p>
+        <EmptyState title="Nothing matches these filters." />
       ) : null}
 
       {view.pageCount > 1 ? (
-        <nav aria-label="Pages" className="flex items-center gap-3 text-sm">
+        <nav aria-label="Pages" className="flex items-center justify-center gap-4 pt-2 text-sm">
           {view.page > 1 ? (
-            <Link href={href(siteId, { ...view.filters, page: view.page - 1 })} className="text-primary underline-offset-4 hover:underline">
+            <Link href={href(siteId, { ...view.filters, page: view.page - 1 })} className={TEXT_LINK}>
               Newer
             </Link>
           ) : null}
-          <span className="text-muted-foreground">
+          <span className="tabular-nums text-fog-400">
             Page {view.page} of {view.pageCount}
           </span>
           {view.page < view.pageCount ? (
-            <Link href={href(siteId, { ...view.filters, page: view.page + 1 })} className="text-primary underline-offset-4 hover:underline">
+            <Link href={href(siteId, { ...view.filters, page: view.page + 1 })} className={TEXT_LINK}>
               Older
             </Link>
           ) : null}

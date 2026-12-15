@@ -51,6 +51,17 @@ export type CaseStudy = {
 
 export const testimonials: Testimonial[] = [];
 
+/** Heading for the case-study section and index: these are the founder's sites, not customers'. */
+export const caseStudiesTitle = "Results on our founder's own sites";
+
+/** Shown with every case-study listing, at full contrast. */
+export const caseStudiesDisclaimer =
+  "These are two sites owned by our founder, run with hands-on attention. Results vary by site, competition and season. We don't guarantee any ranking or traffic result.";
+
+/** Label for `whatHuiDid`, and the note that goes with it. */
+export const whatWeDidLabel = "What we did";
+export const whatWeDidNote = "Using the workflow HUI now automates.";
+
 /**
  * Snack Plushies figures: Google Search Console (sc-domain:snackplushies.com) and Shopify reports,
  * pulled 2026-12-12. Windows: the 28 days to 2026-10-14 vs the 28 days to 2026-12-09 (Search

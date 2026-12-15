@@ -3,8 +3,11 @@ import type { PageChange } from "@/lib/daily/diff";
 import type { DailyReadout, GscHeadline } from "@/lib/daily/readout-types";
 import type { SiteView } from "@/lib/daily/view";
 import { CHANGE_TYPE_LABEL } from "@/lib/queue/types";
-import { CATEGORY_LABEL, CATEGORY_ORDER, scoreHue } from "@/components/report/labels";
+import { CATEGORY_LABEL, CATEGORY_ORDER } from "@/components/report/labels";
 import { Metric } from "@/components/report/metric";
+import { cn } from "cn";
+import { ChevronRight } from "lucide-react";
+import { Badge, Meter, Notice, PANEL, ScoreRing, type Tone } from "@/components/app/ui";
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}/;
 
@@ -21,13 +24,20 @@ const NO_SCORE_REASON: Record<DailyReadout["reachability"], string> = {
   unreachable: "HUI could not reach your site today, so no checks ran.",
 };
 
-function Collapsible({ title, count, children }: { title: string; count: number; children: React.ReactNode }) {
+/** One expandable row of the readout. `tone` colors the count when there is something to look at. */
+function Collapsible({ title, count, tone = "neutral", children }: { title: string; count: number; tone?: Tone; children: React.ReactNode }) {
   return (
-    <details className="rounded-xl border bg-card px-5 py-3">
-      <summary className="cursor-pointer text-sm font-medium">
-        {title} <span className="text-muted-foreground">({count})</span>
+    <details className="group">
+      <summary className="flex cursor-pointer list-none items-center gap-3 px-5 py-3.5 text-sm font-medium text-fog-100 transition-colors duration-150 hover:bg-ink-800/60 [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden className="size-4 shrink-0 text-fog-500 transition-transform duration-150 group-open:rotate-90" />
+        <span className="flex-1">{title}</span>
+        <Badge tone={count > 0 ? tone : "neutral"} className="tabular-nums">
+          <span className="sr-only">(</span>
+          {count}
+          <span className="sr-only">)</span>
+        </Badge>
       </summary>
-      <div className="mt-3 text-sm">{children}</div>
+      <div className="px-5 pb-4 pl-12 text-sm text-fog-200">{children}</div>
     </details>
   );
 }
@@ -44,8 +54,8 @@ function ChangeList({ changes }: { changes: PageChange[] }) {
       {changes.map((c, i) => (
         <li key={`${c.url}-${c.kind}-${i}`} className="min-w-0">
           <span className="font-medium">{c.kind.replaceAll("_", " ")}</span>{" "}
-          <span className="break-all text-muted-foreground">{c.url}</span>
-          <div className="break-words text-muted-foreground">
+          <span className="break-all font-mono text-xs text-fog-400">{c.url}</span>
+          <div className="break-words text-fog-400">
             {show(c.before)} &rarr; {show(c.after)}
           </div>
         </li>
@@ -63,59 +73,65 @@ export function ScoreSummary({ score, reachability }: { score: DailyReadout["sco
   const value = score.score;
   const carriedBy = new Map(score.carried.map((c) => [c.category, c.from]));
   return (
-    <section aria-label="Today's score" className="rounded-2xl border bg-card p-6 sm:p-8">
+    <section aria-label="Today's score" className={cn(PANEL, "p-5 sm:p-6")}>
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="font-heading text-xl font-semibold">Today&apos;s score</h2>
-        {value !== null && score.partial ? (
-          <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-900">Partial</span>
-        ) : null}
+        <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Today&apos;s score</h2>
+        {value !== null && score.partial ? <Badge tone="warning">Partial</Badge> : null}
       </div>
-      {value === null ? (
-        <div className="mt-3">
-          <p className="font-heading text-3xl font-semibold">No score today</p>
-          <p className="mt-1 text-sm text-muted-foreground">{NO_SCORE_REASON[reachability]}</p>
-        </div>
-      ) : (
-        <p className="mt-3 font-heading text-5xl font-semibold leading-none" style={{ color: `oklch(0.5 0.16 ${scoreHue(value)})` }}>
-          {value}
-          <span className="ml-1 text-sm font-normal text-muted-foreground">out of 100</span>
-        </p>
-      )}
-      {value !== null && score.partial ? (
-        <p className="mt-2 text-sm text-muted-foreground">This score only covers the categories HUI could measure. It is not extrapolated.</p>
-      ) : null}
-      <ul className="mt-5 grid gap-x-8 gap-y-1.5 text-sm sm:grid-cols-2">
-        {CATEGORY_ORDER.map((c: Category) => {
-          const from = carriedBy.get(c);
-          return (
-            <li key={c} className="flex items-baseline justify-between gap-3">
-              <span>{CATEGORY_LABEL[c]}</span>
-              <span className="text-right">
-                <Metric value={score.categories[c] ?? null} />
+      <div className="mt-5 grid gap-6 sm:grid-cols-[auto_1fr] sm:items-center sm:gap-8">
+        {value === null ? (
+          <div className="flex items-center gap-4 sm:flex-col sm:items-start">
+            <ScoreRing value={null} size={112} />
+            <div className="max-w-56">
+              <p className="text-xl font-semibold text-fog-100">No score today</p>
+              <p className="mt-1 text-sm text-fog-400">{NO_SCORE_REASON[reachability]}</p>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-4 sm:flex-col sm:items-start">
+            <ScoreRing value={value} size={112} label={`Today's score: ${value} out of 100`} />
+            {score.partial ? (
+              <p className="max-w-56 text-xs leading-relaxed text-fog-400">This score only covers the categories HUI could measure. It is not extrapolated.</p>
+            ) : (
+              <p className="text-xs text-fog-500">out of 100</p>
+            )}
+          </div>
+        )}
+        <ul className="grid gap-x-8 gap-y-3.5 text-sm sm:grid-cols-2">
+          {CATEGORY_ORDER.map((c: Category) => {
+            const from = carriedBy.get(c);
+            const v = score.categories[c] ?? null;
+            return (
+              <li key={c} className="min-w-0 space-y-1.5">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-fog-300">{CATEGORY_LABEL[c]}</span>
+                  <Metric value={v} className="font-medium text-fog-100" />
+                </div>
+                <Meter value={v} />
                 {from ? (
-                  <span className="block text-xs text-muted-foreground">
+                  <span className="block text-xs text-fog-500">
                     {c === "performance" ? `carried from PageSpeed check on ${formatDate(from)}` : `carried from audit on ${formatDate(from)}`}
                   </span>
                 ) : null}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </section>
   );
 }
 
 function Headline({ label, h }: { label: string; h: GscHeadline | null }) {
   return (
-    <div>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="font-medium tabular-nums">
+    <div className="rounded-xl border border-ink-700 bg-ink-950/60 px-4 py-3">
+      <dt className="text-[13px] text-fog-400">{label}</dt>
+      <dd className="mt-1 text-lg font-semibold tabular-nums tracking-[-0.01em] text-fog-100">
         {h === null ? (
-          <span className="font-normal italic text-muted-foreground">Not measured</span>
+          <span className="text-sm font-normal italic text-fog-400">Not measured</span>
         ) : h.previous === null ? (
           <>
-            {h.current.toLocaleString("en-US")} <span className="font-normal text-muted-foreground">(No previous-period data)</span>
+            {h.current.toLocaleString("en-US")} <span className="text-sm font-normal text-fog-400">(No previous-period data)</span>
           </>
         ) : (
           <>
@@ -131,28 +147,29 @@ function SearchSection({ readout }: { readout: DailyReadout }) {
   const g = readout.gsc;
   if (!g || !g.hasData) {
     return (
-      <section aria-label="Search Console results" className="rounded-xl border bg-card px-5 py-4 text-sm">
-        <h3 className="font-medium">Search Console</h3>
-        <p className="mt-1 text-muted-foreground">{readout.gscNotMeasured ?? "No Search Console data"}</p>
+      <section aria-label="Search Console results" className={cn(PANEL, "px-5 py-4 text-sm")}>
+        <h3 className="font-semibold text-fog-100">Search Console</h3>
+        <p className="mt-1 text-fog-400">{readout.gscNotMeasured ?? "No Search Console data"}</p>
       </section>
     );
   }
   return (
-    <section aria-label="Search Console results" className="space-y-3">
-      <div className="rounded-xl border bg-card px-5 py-4 text-sm">
-        <h3 className="font-medium">Search Console, last 28 days</h3>
-        <dl className="mt-2 grid gap-3 sm:grid-cols-2">
+    <section aria-label="Search Console results" className={cn(PANEL, "overflow-hidden")}>
+      <div className="px-5 py-4 text-sm">
+        <h3 className="font-semibold text-fog-100">Search Console, last 28 days</h3>
+        <dl className="mt-3 grid gap-3 sm:grid-cols-2">
           <Headline label="Clicks" h={g.clicks} />
           <Headline label="Impressions" h={g.impressions} />
         </dl>
       </div>
+      <div className="divide-y divide-ink-700/80 border-t border-ink-700/80">
       {g.lostQueries.length > 0 ? (
-        <Collapsible title="Lost queries" count={g.lostQueries.length}>
+        <Collapsible title="Lost queries" count={g.lostQueries.length} tone="danger">
           <ul className="space-y-2">
             {g.lostQueries.map((q) => (
               <li key={`${q.query}-${q.page}`}>
-                <span className="font-medium">{q.query}</span> <span className="break-all text-muted-foreground">{q.page}</span>
-                <div className="text-muted-foreground">
+                <span className="font-medium">{q.query}</span> <span className="break-all text-fog-400">{q.page}</span>
+                <div className="text-fog-400">
                   clicks {q.clicksBefore} &rarr; {q.clicksNow}; position {q.positionBefore.toFixed(1)} &rarr;{" "}
                   {q.positionNow === null ? "not ranking" : q.positionNow.toFixed(1)}
                 </div>
@@ -161,15 +178,15 @@ function SearchSection({ readout }: { readout: DailyReadout }) {
           </ul>
         </Collapsible>
       ) : null}
-      <Collapsible title="Quick wins" count={g.quickWins.length}>
+      <Collapsible title="Quick wins" count={g.quickWins.length} tone="accent">
         {g.quickWins.length === 0 ? (
-          <p className="text-muted-foreground">None found today.</p>
+          <p className="text-fog-400">None found today.</p>
         ) : (
           <ul className="space-y-2">
             {g.quickWins.map((q) => (
               <li key={`${q.query}-${q.page}`}>
-                <span className="font-medium">{q.query}</span> <span className="break-all text-muted-foreground">{q.page}</span>
-                <div className="text-muted-foreground">
+                <span className="font-medium">{q.query}</span> <span className="break-all text-fog-400">{q.page}</span>
+                <div className="text-fog-400">
                   position {q.position.toFixed(1)}, {q.impressions.toLocaleString("en-US")} impressions
                 </div>
               </li>
@@ -177,15 +194,15 @@ function SearchSection({ readout }: { readout: DailyReadout }) {
           </ul>
         )}
       </Collapsible>
-      <Collapsible title="Content gaps" count={g.contentGaps.length}>
+      <Collapsible title="Content gaps" count={g.contentGaps.length} tone="info">
         {g.contentGaps.length === 0 ? (
-          <p className="text-muted-foreground">None found today.</p>
+          <p className="text-fog-400">None found today.</p>
         ) : (
           <ul className="space-y-2">
             {g.contentGaps.map((q) => (
               <li key={q.query}>
                 <span className="font-medium">{q.query}</span>
-                <div className="text-muted-foreground">
+                <div className="text-fog-400">
                   {q.impressions.toLocaleString("en-US")} impressions, best position {q.bestPosition.toFixed(1)}
                 </div>
               </li>
@@ -193,7 +210,8 @@ function SearchSection({ readout }: { readout: DailyReadout }) {
           </ul>
         )}
       </Collapsible>
-      {readout.gscNotMeasured ? <p className="text-sm text-muted-foreground">{readout.gscNotMeasured}</p> : null}
+      </div>
+      {readout.gscNotMeasured ? <p className="border-t border-ink-700/80 px-5 py-3 text-sm text-fog-400">{readout.gscNotMeasured}</p> : null}
     </section>
   );
 }
@@ -201,51 +219,51 @@ function SearchSection({ readout }: { readout: DailyReadout }) {
 export function DailyReadoutView({ readout }: { readout: DailyReadout }) {
   const { checks } = readout;
   return (
-    <div className="space-y-5">
-      <p className="text-sm text-muted-foreground">
+    <div className="space-y-4">
+      <p className="text-sm text-fog-400">
         Readout for {formatDate(readout.localDate)} ({readout.full ? "full crawl" : "incremental crawl"})
       </p>
       {readout.baseline ? (
-        <p className="rounded-xl border bg-card px-5 py-3 text-sm">
-          This is the first daily run, so it is the baseline. Changes appear from tomorrow.
-        </p>
+        <Notice tone="info">This is the first daily run, so it is the baseline. Changes appear from tomorrow.</Notice>
       ) : null}
       <ScoreSummary score={readout.score} reachability={readout.reachability} />
 
       {readout.autoApplied && readout.autoApplied.length > 0 ? (
-        <section aria-label="Applied automatically" className="rounded-xl border bg-card px-5 py-4 text-sm">
-          <h3 className="font-medium">Applied automatically</h3>
+        <section aria-label="Applied automatically" className={cn(PANEL, "border-emerald-400/20 px-5 py-4 text-sm")}>
+          <h3 className="font-semibold text-fog-100">Applied automatically</h3>
           <ul className="mt-2 space-y-1.5">
             {readout.autoApplied.map((a) => (
               <li key={a.id} className="min-w-0">
                 <span className="font-medium">{CHANGE_TYPE_LABEL[a.type] ?? a.type}</span>{" "}
-                <span className="break-all text-muted-foreground">{a.url}</span>
+                <span className="break-all font-mono text-xs text-fog-400">{a.url}</span>
               </li>
             ))}
           </ul>
         </section>
       ) : null}
 
-      <Collapsible title="Regressions" count={readout.regressions.length}>
-        {readout.regressions.length === 0 ? <p className="text-muted-foreground">No regressions today.</p> : <ChangeList changes={readout.regressions} />}
+      <div className={cn(PANEL, "divide-y divide-ink-700/80 overflow-hidden")}>
+      <h3 className="px-5 py-3.5 text-sm font-semibold text-fog-100">Since the last check</h3>
+      <Collapsible title="Regressions" count={readout.regressions.length} tone="danger">
+        {readout.regressions.length === 0 ? <p className="text-fog-400">No regressions today.</p> : <ChangeList changes={readout.regressions} />}
       </Collapsible>
-      <Collapsible title="New problems" count={checks.newFindings.length}>
+      <Collapsible title="New problems" count={checks.newFindings.length} tone="warning">
         {checks.newFindings.length === 0 ? (
-          <p className="text-muted-foreground">No new problems today.</p>
+          <p className="text-fog-400">No new problems today.</p>
         ) : (
           <ul className="space-y-2">
             {checks.newFindings.map((f, i) => (
               <li key={`${f.code}-${f.url ?? ""}-${i}`}>
-                <span className="font-medium">{f.message}</span> <span className="text-muted-foreground">({f.severity})</span>
-                {f.url ? <div className="break-all text-muted-foreground">{f.url}</div> : null}
+                <span className="font-medium">{f.message}</span> <span className="text-fog-400">({f.severity})</span>
+                {f.url ? <div className="break-all text-fog-400">{f.url}</div> : null}
               </li>
             ))}
           </ul>
         )}
       </Collapsible>
-      <Collapsible title="Resolved" count={checks.resolvedCodes.length}>
+      <Collapsible title="Resolved" count={checks.resolvedCodes.length} tone="success">
         {checks.resolvedCodes.length === 0 ? (
-          <p className="text-muted-foreground">Nothing resolved today.</p>
+          <p className="text-fog-400">Nothing resolved today.</p>
         ) : (
           <ul className="space-y-1.5">
             {checks.resolvedCodes.map((key) => {
@@ -253,7 +271,7 @@ export function DailyReadoutView({ readout }: { readout: DailyReadout }) {
               return (
                 <li key={key}>
                   <span className="font-medium">{code}</span>
-                  {url ? <span className="break-all text-muted-foreground"> {url}</span> : null}
+                  {url ? <span className="break-all text-fog-400"> {url}</span> : null}
                 </li>
               );
             })}
@@ -261,19 +279,20 @@ export function DailyReadoutView({ readout }: { readout: DailyReadout }) {
         )}
       </Collapsible>
       <Collapsible title="All changes" count={readout.changes.length}>
-        {readout.changes.length === 0 ? <p className="text-muted-foreground">No page changes today.</p> : <ChangeList changes={readout.changes} />}
+        {readout.changes.length === 0 ? <p className="text-fog-400">No page changes today.</p> : <ChangeList changes={readout.changes} />}
       </Collapsible>
+      </div>
 
       <SearchSection readout={readout} />
 
       {readout.notMeasured.length > 0 ? (
-        <section aria-label="Not measured" className="rounded-xl border bg-card px-5 py-4 text-sm">
-          <h3 className="font-medium">Not measured</h3>
+        <section aria-label="Not measured" className={cn(PANEL, "px-5 py-4 text-sm")}>
+          <h3 className="font-semibold text-fog-100">Not measured</h3>
           <ul className="mt-2 space-y-1.5">
             {readout.notMeasured.map((n) => (
               <li key={`${n.what}-${n.reason}`}>
                 <span className="font-medium">{n.what}</span>
-                <span className="text-muted-foreground"> (not measured): {n.reason}</span>
+                <span className="text-fog-400"> (not measured): {n.reason}</span>
               </li>
             ))}
           </ul>
@@ -285,14 +304,13 @@ export function DailyReadoutView({ readout }: { readout: DailyReadout }) {
 
 export function MissedRunBanner({ missedRun }: { missedRun: NonNullable<SiteView["missedRun"]> }) {
   return (
-    <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-950">
-      <p className="font-medium">
-        {missedRun.lastSuccessAt
-          ? `No successful daily run since ${formatDate(missedRun.lastSuccessAt)}.`
-          : "No daily run has succeeded yet."}
-      </p>
-      {missedRun.lastFailure ? <p className="mt-1">Last failure: {missedRun.lastFailure}</p> : null}
-    </div>
+    <Notice
+      role="alert"
+      tone="warning"
+      title={missedRun.lastSuccessAt ? `No successful daily run since ${formatDate(missedRun.lastSuccessAt)}.` : "No daily run has succeeded yet."}
+    >
+      {missedRun.lastFailure ? <p>Last failure: {missedRun.lastFailure}</p> : null}
+    </Notice>
   );
 }
 
@@ -304,7 +322,11 @@ export function ScoreTrend({ trend }: { trend: SiteView["scoreTrend"] }) {
   const n = trend.length;
   if (n === 0) return null;
   const x = (i: number) => (n === 1 ? W / 2 : pad + (i * (W - 2 * pad)) / (n - 1));
-  const y = (s: number) => H - pad - (s / 100) * (H - 2 * pad);
+  // Scale to the scores' own range (at least 10 points tall), so a climb from 80 to 86 is visible.
+  const scored = trend.map((p) => p.score).filter((v): v is number => v !== null);
+  const lo = scored.length ? Math.max(0, Math.min(...scored) - 5) : 0;
+  const hi = scored.length ? Math.min(100, Math.max(Math.max(...scored) + 5, lo + 10)) : 100;
+  const y = (s: number) => H - pad - ((s - lo) / (hi - lo)) * (H - 2 * pad);
   const segments: { i: number; s: number }[][] = [];
   let cur: { i: number; s: number }[] = [];
   trend.forEach((p, i) => {
@@ -316,28 +338,35 @@ export function ScoreTrend({ trend }: { trend: SiteView["scoreTrend"] }) {
   if (cur.length) segments.push(cur);
   const measured = trend.filter((p) => p.score !== null).length;
   return (
-    <section aria-label="Score trend" className="rounded-xl border bg-card px-5 py-4">
-      <h3 className="text-sm font-medium">Score, last {n} daily runs</h3>
+    <section aria-label="Score trend" className={cn(PANEL, "px-5 py-4")}>
+      <h3 className="text-sm font-semibold text-fog-100">Score, last {n} daily runs</h3>
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="mt-2 h-20 w-full"
+        className="mt-3 h-20 w-full overflow-visible"
         role="img"
         aria-label={`Daily score trend: ${measured} of ${n} days have a score`}
       >
+        <line x1={0} x2={W} y1={H - 1} y2={H - 1} stroke="var(--color-ink-700)" strokeWidth="1" />
         {segments.map((seg) => (
           <g key={seg[0].i}>
             {seg.length > 1 ? (
-              <polyline fill="none" stroke="var(--primary)" strokeWidth="2" points={seg.map((p) => `${x(p.i)},${y(p.s)}`).join(" ")} />
+              <polyline fill="none" stroke="var(--color-accent-500)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={seg.map((p) => `${x(p.i)},${y(p.s)}`).join(" ")} />
             ) : null}
             {seg.map((p) => (
-              <circle key={p.i} cx={x(p.i)} cy={y(p.s)} r="2.5" fill="var(--primary)">
+              <circle key={p.i} cx={x(p.i)} cy={y(p.s)} r="3" fill="var(--color-ink-900)" stroke="var(--color-accent-500)" strokeWidth="2">
                 <title>{`${trend[p.i].localDate}: ${p.s}${trend[p.i].partial ? " (partial)" : ""}`}</title>
               </circle>
             ))}
           </g>
         ))}
       </svg>
-      {measured < n ? <p className="mt-1 text-xs text-muted-foreground">Gaps are days with no score because the checks did not run.</p> : null}
+      {scored.length > 0 ? (
+        <p className="mt-2 flex justify-between text-xs tabular-nums text-fog-500">
+          <span>Low {Math.min(...scored)}</span>
+          <span>High {Math.max(...scored)}</span>
+        </p>
+      ) : null}
+      {measured < n ? <p className="mt-1 text-xs text-fog-500">Gaps are days with no score because the checks did not run.</p> : null}
     </section>
   );
 }

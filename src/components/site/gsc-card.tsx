@@ -70,34 +70,34 @@ export function GscCard({
 }) {
   const flash = visibleFlash(rawFlash, gsc.state);
   return (
-    <section aria-label="Search Console" className="rounded-xl border bg-card px-5 py-4 text-sm">
-      <h3 className="font-medium">Search Console</h3>
+    <section aria-label="Search Console" className="rounded-2xl border border-ink-700 bg-ink-900 px-5 py-4 text-sm text-fog-200">
+      <h3 className="font-semibold text-fog-100">Search Console</h3>
       {flash ? (
-        <p role="status" className={cn("mt-2", flash === "connected" ? "text-foreground" : "text-amber-900")}>
+        <p role="status" className={cn("mt-2", flash === "connected" ? "text-emerald-300" : "text-amber-300")}>
           {FLASH_COPY[flash]}
         </p>
       ) : null}
       {gsc.state === "coming_soon" ? (
-        <p className="mt-1 text-muted-foreground">Search Console: coming soon. HUI runs your daily checks without it for now.</p>
+        <p className="mt-1 text-fog-400">Search Console: coming soon. HUI runs your daily checks without it for now.</p>
       ) : null}
       {gsc.state === "connect" ? (
         <div className="mt-2 space-y-3">
-          <p className="text-muted-foreground">Connect read-only Search Console access to see clicks, impressions, lost queries and quick wins.</p>
+          <p className="text-fog-400">Connect read-only Search Console access to see clicks, impressions, lost queries and quick wins.</p>
           <ConnectLink siteId={siteId} label="Connect Search Console" />
         </div>
       ) : null}
       {gsc.state === "pick_property" ? (
         <div className="mt-2 space-y-3">
-          <p className="text-muted-foreground">
+          <p className="text-fog-400">
             {gsc.googleEmail ? `Connected as ${gsc.googleEmail}. ` : ""}Choose the property to use for this site.
           </p>
           {propertiesFailed ? (
-            <p role="alert" className="text-amber-900">Could not load your Search Console properties. Reload to try again.</p>
+            <p role="alert" className="text-amber-300">Could not load your Search Console properties. Reload to try again.</p>
           ) : properties && properties.length > 0 ? (
             <form action={pickAction} className="flex flex-wrap items-center gap-2">
               <input type="hidden" name="siteId" value={siteId} />
               <label htmlFor="gsc-property" className="sr-only">Search Console property</label>
-              <select id="gsc-property" name="property" required className="h-8 min-w-0 rounded-lg border bg-background px-2 text-sm">
+              <select id="gsc-property" name="property" required className="h-8 min-w-0 rounded-lg border border-ink-600 bg-ink-950 px-2 text-sm text-fog-100">
                 {sortProperties(domain, properties).map((p) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
@@ -105,7 +105,7 @@ export function GscCard({
               <button type="submit" className={cn(buttonVariants({ variant: "default" }))}>Use this property</button>
             </form>
           ) : (
-            <p className="text-muted-foreground">No verified properties found for this Google account.</p>
+            <p className="text-fog-400">No verified properties found for this Google account.</p>
           )}
           <DisconnectButton siteId={siteId} />
         </div>
@@ -113,15 +113,15 @@ export function GscCard({
       {gsc.state === "connected" ? (
         <div className="mt-2 space-y-3">
           <p>
-            Connected{gsc.googleEmail ? <> as <span className="font-medium">{gsc.googleEmail}</span></> : null}
-            {gsc.property ? <>, property <span className="break-all font-medium">{gsc.property}</span></> : null}.
+            Connected{gsc.googleEmail ? <> as <span className="font-medium text-fog-100">{gsc.googleEmail}</span></> : null}
+            {gsc.property ? <>, property <span className="break-all font-mono text-xs text-fog-100">{gsc.property}</span></> : null}.
           </p>
           <DisconnectButton siteId={siteId} />
         </div>
       ) : null}
       {gsc.state === "revoked" ? (
         <div className="mt-2 space-y-3">
-          <p className="text-amber-900">Search Console access was revoked or has stopped working. Reconnect to bring back search data.</p>
+          <p className="text-amber-300">Search Console access was revoked or has stopped working. Reconnect to bring back search data.</p>
           <div className="flex flex-wrap gap-2">
             <ConnectLink siteId={siteId} label="Reconnect Search Console" />
             <DisconnectButton siteId={siteId} />

@@ -34,7 +34,7 @@ SOFTWARE.
 
 Used for the daily-loop methodology.
 
-Source: seo-god
+Source: https://github.com/AKCodez/seo-god
 
 MIT License
 

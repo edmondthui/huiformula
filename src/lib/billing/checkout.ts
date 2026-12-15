@@ -111,6 +111,11 @@ export function priceFor(priceIds: Record<string, string>, key: string): string 
   return id;
 }
 
+/** Shown above Stripe Checkout's pay button: the plan renews until cancelled. */
+export function renewalNotice(interval: Interval): string {
+  return `Your plan renews automatically every ${interval} until you cancel. Cancel anytime in Billing.`;
+}
+
 /**
  * Checkout Session params for a new subscription. Pure. The founding coupon is auto-applied only to
  * Agency annual while valid (Stripe rejects `discounts` together with `allow_promotion_codes`, so
@@ -130,6 +135,9 @@ export function buildCheckoutParams(args: CheckoutArgs): CustomerSessionParams {
     line_items: lineItems,
     subscription_data: { metadata: { accountId: args.accountId } },
     ...(founding ? { discounts: [{ coupon: FOUNDING_COUPON_ID }] } : { allow_promotion_codes: true }),
+    // Needs a Terms of Service URL in the Stripe dashboard (Settings > Public details), or Stripe rejects the session.
+    consent_collection: { terms_of_service: "required" },
+    custom_text: { submit: { message: renewalNotice(args.interval) } },
     success_url: `${args.baseUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${args.baseUrl}/pricing`,
     integration_identifier: args.identifier,

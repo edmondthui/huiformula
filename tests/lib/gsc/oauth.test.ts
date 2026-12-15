@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { decryptSecret } from "@/lib/crypto/secrets";
+import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import { gscConnections, gscDailyTotals, gscWindows, sites } from "@/lib/db/schema";
 import { buildAuthUrl, emailFromIdToken, isGscBetaUser, pickProperty, signState, verifyState } from "@/lib/gsc/oauth";
 import { createTestDb } from "../../helpers/db";
@@ -170,7 +170,8 @@ describe("routes", () => {
     const [row] = await state.db.select().from(gscConnections).where(eq(gscConnections.siteId, siteId));
     expect(row).toMatchObject({ googleEmail: "g@example.com", property: "sc-domain:example.com", status: "active", accountId: "owner" });
     expect(row!.refreshTokenEnc).not.toContain(REFRESH);
-    expect(decryptSecret(row!.refreshTokenEnc)).toBe(REFRESH);
+    expect(row!.refreshTokenEnc.startsWith("v2:")).toBe(true);
+    expect(decryptSecret(row!.refreshTokenEnc, SECRET_CONTEXT.gscRefreshToken(siteId))).toBe(REFRESH);
   });
 
   it("callback stores nothing when webmasters.readonly was not granted", async () => {
@@ -249,12 +250,22 @@ describe("routes", () => {
   });
 
   describe("disconnect revoke policy (R12)", () => {
-    const post = () => disconnect(new Request("https://hui.test/api/gsc/disconnect", { method: "POST", body: JSON.stringify({ siteId }) }));
+    const post = () => disconnect(new Request("https://hui.test/api/gsc/disconnect", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ siteId }) }));
     async function seedConn(email = "g@x.com") {
       const { encryptSecret } = await import("@/lib/crypto/secrets");
       await state.db.insert(gscConnections).values({ siteId, accountId: "owner", googleEmail: email, refreshTokenEnc: encryptSecret(REFRESH) });
     }
     const revokes = (m: ReturnType<typeof mockGoogle>) => m.mock.calls.filter((c) => String(c[0]).includes("/revoke"));
+
+    it("rejects non-JSON (415) and cross-site (403) requests and keeps the row", async () => {
+      mockGoogle({});
+      await seedConn();
+      const send = (headers: Record<string, string>) =>
+        disconnect(new Request("https://hui.test/api/gsc/disconnect", { method: "POST", headers, body: JSON.stringify({ siteId }) }));
+      expect((await send({ "content-type": "text/plain" })).status).toBe(415);
+      expect((await send({ "content-type": "application/json", origin: "https://evil.example" })).status).toBe(403);
+      expect(await state.db.select().from(gscConnections)).toHaveLength(1);
+    });
 
     it("non-owners get 404 and the row stays", async () => {
       mockGoogle({});

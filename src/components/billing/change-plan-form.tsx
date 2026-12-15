@@ -19,17 +19,17 @@ function planDetail(plan: PlanId): string {
  */
 export function ChangePlanForm({ plan, interval, founding = false }: { plan: PlanId; interval: Interval; founding?: boolean }) {
   return (
-    <form action={changePlan} className="mt-8 border-t pt-6">
-      <h2 className="font-heading text-lg font-semibold">Change plan</h2>
+    <form action={changePlan} className="mt-8 border-t border-ink-700/80 pt-6">
+      <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Change plan</h2>
       <fieldset className="mt-3 space-y-2">
         <legend className="sr-only">Plan</legend>
         {PLAN_ORDER.map((id) => (
-          <label key={id} className="flex items-start gap-3 rounded-lg border px-4 py-3 text-sm has-[:checked]:border-foreground">
-            <input type="radio" name="plan" value={id} defaultChecked={id === plan} className="mt-1" />
+          <label key={id} className="flex cursor-pointer items-start gap-3 rounded-xl border border-ink-600 px-4 py-3 text-sm transition-colors duration-150 hover:border-ink-500 has-[:checked]:border-accent-500/50 has-[:checked]:bg-accent-500/[0.05]">
+            <input type="radio" name="plan" value={id} defaultChecked={id === plan} className="mt-1 accent-[var(--color-accent-500)]" />
             <span>
-              <span className="font-medium">{PLANS[id].name}</span>
-              {id === plan ? <span className="ml-2 text-muted-foreground">Current</span> : null}
-              <span className="block text-muted-foreground">{planDetail(id)}</span>
+              <span className="font-medium text-fog-100">{PLANS[id].name}</span>
+              {id === plan ? <span className="ml-2 text-fog-400">Current</span> : null}
+              <span className="block text-fog-400">{planDetail(id)}</span>
             </span>
           </label>
         ))}
@@ -40,15 +40,15 @@ export function ChangePlanForm({ plan, interval, founding = false }: { plan: Pla
           <label key={id} className="flex items-center gap-2">
             <input type="radio" name="interval" value={id} defaultChecked={id === interval} />
             {id === "month" ? "Monthly" : "Annual"}
-            {id === interval ? <span className="text-muted-foreground">(current)</span> : null}
+            {id === interval ? <span className="text-fog-400">(current)</span> : null}
           </label>
         ))}
       </fieldset>
-      <p className="mt-4 text-sm text-muted-foreground">
+      <p className="mt-4 text-sm text-fog-400">
         Upgrades are charged now, prorated. Downgrades become credit on your next invoice. Sites over the new plan&apos;s limit are paused, not deleted. Moving to Agency resumes paused sites, and each site past {PLANS.agency.includedSites} is charged now, prorated.
       </p>
       {founding ? <p className="mt-2 text-sm font-medium">Switching to monthly ends your Founding 30% discount.</p> : null}
-      <button type="submit" className="mt-4 inline-flex h-10 items-center rounded-full border px-5 text-sm font-semibold hover:bg-muted">
+      <button type="submit" className="mt-4 inline-flex h-10 items-center rounded-full border border-ink-600 px-5 text-sm font-semibold text-fog-100 transition-colors duration-150 hover:border-ink-500 hover:bg-ink-800">
         Change plan
       </button>
     </form>

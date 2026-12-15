@@ -1,8 +1,9 @@
 /** Picks the connector for a site: its active WordPress connection, else the manual connector. */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { readBody } from "@/lib/crawl/read-body";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { canonicalizeLink, isSameSite } from "@/lib/crawl/url";
-import { decryptSecret } from "@/lib/crypto/secrets";
+import { decryptAndUpgrade, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections } from "@/lib/db/schema";
 import { SITE_WIDE } from "@/lib/queue/types";
@@ -14,7 +15,8 @@ import { CONNECTOR_USER_AGENT } from "./wp-client";
 
 const PAGE_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 5;
-const MAX_PAGE_CHARS = 5_000_000;
+/** Bodies are streamed and cut off here: a bigger page is refused without being held in memory whole. */
+const MAX_PAGE_BYTES = 5_000_000;
 
 /**
  * Loads a live page for the manual connector: same-site redirects followed by hand (each hop
@@ -37,8 +39,8 @@ export function livePageFetcher(fetch: FetchLike = safeFetch): (url: string) => 
       }
       if (res.status === 404 || res.status === 410) return null;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const text = await res.text();
-      if (text.length > MAX_PAGE_CHARS) throw new Error("page too large");
+      const { text, truncated } = await readBody(res, MAX_PAGE_BYTES);
+      if (truncated) throw new Error("page too large");
       return text;
     }
     throw new Error("too many redirects");
@@ -49,12 +51,20 @@ export async function connectorForSite(db: Db, siteId: string, fetch: FetchLike 
   const manual = () => manualConnector(livePageFetcher(fetch));
   const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
   if (!row || row.platform !== "wordpress" || row.status !== "active") return manual();
-  let password: string;
+  let opened: { plain: string; upgraded: string | null };
   try {
-    password = decryptSecret(row.secretEnc);
+    opened = decryptAndUpgrade(row.secretEnc, SECRET_CONTEXT.wpPassword(siteId));
   } catch {
     await markConnectionError(db, siteId, "HUI couldn't read the saved WordPress password. Connect WordPress again.");
     return manual();
+  }
+  const password = opened.plain;
+  if (opened.upgraded) {
+    // Lazy re-encryption (legacy v1 or an old key): only if the row still holds what was read.
+    await db
+      .update(connections)
+      .set({ secretEnc: opened.upgraded })
+      .where(and(eq(connections.siteId, siteId), eq(connections.secretEnc, row.secretEnc)));
   }
   return wordpressConnector(
     {

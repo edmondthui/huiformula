@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
+import { SELECT, SWITCH } from "@/components/app/ui";
 import { saveLoopSettings } from "@/app/sites/[siteId]/loop/actions";
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
@@ -33,20 +34,23 @@ export function LoopSettingsForm({
 
   return (
     <form
-      className="space-y-4 rounded-xl border bg-card px-5 py-4"
+      className="h-full space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5"
       onSubmit={(e) => {
         e.preventDefault();
         startTransition(() => saveLoopSettings(siteId, { enabled, timezone, dailyHour }));
       }}
     >
-      <label className="flex items-center gap-2 text-sm font-medium">
-        <input type="checkbox" checked={enabled} onChange={(e) => toggle(e.target.checked)} />
-        Run a daily check on this site
+      <label className="flex cursor-pointer items-start justify-between gap-4">
+        <span className="space-y-0.5">
+          <span className="block text-[15px] font-semibold text-fog-100">Run a daily check on this site</span>
+          <span className="block text-[13px] text-fog-400">HUI crawls the site, compares it with yesterday and emails you what changed.</span>
+        </span>
+        <input type="checkbox" role="switch" checked={enabled} onChange={(e) => toggle(e.target.checked)} className={SWITCH} />
       </label>
       <div className="grid gap-4 sm:grid-cols-2">
-        <label className="space-y-1 text-sm">
-          <span className="font-medium">Time of day (site local time)</span>
-          <select className="block w-full rounded-md border bg-background px-2 py-1.5" value={dailyHour} onChange={(e) => setDailyHour(Number(e.target.value))}>
+        <label className="space-y-1.5 text-sm">
+          <span className="font-medium text-fog-200">Time of day (site local time)</span>
+          <select className={`${SELECT} block w-full`} value={dailyHour} onChange={(e) => setDailyHour(Number(e.target.value))}>
             {HOURS.map((h) => (
               <option key={h} value={h}>
                 {label(h)}
@@ -54,10 +58,10 @@ export function LoopSettingsForm({
             ))}
           </select>
         </label>
-        <label className="space-y-1 text-sm">
-          <span className="font-medium">Timezone</span>
+        <label className="space-y-1.5 text-sm">
+          <span className="font-medium text-fog-200">Timezone</span>
           <select
-            className="block w-full rounded-md border bg-background px-2 py-1.5"
+            className={`${SELECT} block w-full`}
             value={timezone}
             onChange={(e) => {
               setTouchedZone(true);
@@ -72,7 +76,7 @@ export function LoopSettingsForm({
           </select>
         </label>
       </div>
-      <Button type="submit" size="sm" disabled={pending}>
+      <Button type="submit" size="nav" disabled={pending}>
         {pending ? "Saving" : "Save schedule"}
       </Button>
     </form>

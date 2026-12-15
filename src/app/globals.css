@@ -189,6 +189,18 @@
   ::-webkit-scrollbar-thumb:hover { background: var(--color-ink-500); }
 }
 
+/* ---------- App shell (src/components/app/app-shell.tsx) ----------
+   Signed-in pages bring their own sidebar: hide the marketing header, footer and backdrop glows,
+   and drop the fixed-header offset. Unlayered so it beats the `contents` utility. */
+:root:has([data-app-shell]) {
+  --nav-height: 0rem;
+  scroll-padding-top: 1.5rem;
+}
+body:has([data-app-shell]) [data-marketing-chrome],
+body:has([data-app-shell]) [data-backdrop] {
+  display: none;
+}
+
 /* ---------- Surfaces ---------- */
 
 @utility glass {

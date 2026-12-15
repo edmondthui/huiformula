@@ -1,5 +1,6 @@
 "use client";
 
+import { Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { proposeNow } from "@/app/sites/[siteId]/queue/actions";
@@ -20,21 +21,22 @@ export function estimateLine(state: Pick<ProposeState, "tokens" | "costUsd">): s
 export function ProposeButton({ siteId, state }: { siteId: string; state: ProposeState }) {
   const [confirming, setConfirming] = useState(false);
   if (!state.hasSource) {
-    return <p className="text-sm text-muted-foreground">HUI can propose fixes after your first daily check or audit.</p>;
+    return <p className="text-sm text-fog-400">HUI can propose fixes after your first daily check or audit.</p>;
   }
   if (state.recent) {
-    return <p className="text-sm text-muted-foreground">HUI proposed fixes less than an hour ago. You can ask again later.</p>;
+    return <p className="text-sm text-fog-400">HUI proposed fixes less than an hour ago. You can ask again later.</p>;
   }
   if (!confirming) {
     return (
-      <Button type="button" size="sm" variant="outline" onClick={() => setConfirming(true)}>
+      <Button type="button" size="nav" variant="outline" onClick={() => setConfirming(true)}>
+        <Sparkles aria-hidden />
         Propose fixes now
       </Button>
     );
   }
   const line = estimateLine(state);
   return (
-    <div className="space-y-2 rounded-xl border bg-card px-5 py-4 text-sm">
+    <div className="max-w-sm space-y-3 rounded-xl border border-accent-500/25 bg-ink-900 px-4 py-3 text-sm text-fog-200">
       <p>{state.hasKey ? line : "No AI key, so HUI proposes only the fixes that need no AI."}</p>
       <div className="flex flex-wrap gap-2">
         <form action={proposeNow.bind(null, siteId)}>

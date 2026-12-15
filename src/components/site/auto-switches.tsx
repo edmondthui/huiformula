@@ -3,6 +3,7 @@
 import { useActionState } from "react";
 import { saveAutoTypes } from "@/app/sites/[siteId]/settings/actions";
 import { Button } from "@/components/ui/button";
+import { SWITCH } from "@/components/app/ui";
 import { CHANGE_TYPE_LABEL, CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 
 export const AUTO_LINE =
@@ -25,28 +26,28 @@ export function AutoSwitches({ siteId, capabilities, autoTypes }: { siteId: stri
   const alwaysAsks = CHANGE_TYPES.filter((t) => capabilities.includes(t) && NEVER_AUTO.includes(t));
 
   if (switchable.length === 0) {
-    return <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">{AUTO_NEEDS_CONNECTION}</p>;
+    return <p className="rounded-2xl border border-dashed border-ink-600 px-5 py-5 text-sm text-fog-400">{AUTO_NEEDS_CONNECTION}</p>;
   }
 
   return (
-    <div className="space-y-4 rounded-xl border bg-card px-5 py-5">
-      <p className="text-sm">{AUTO_LINE}</p>
+    <div className="space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5">
+      <p className="text-sm text-fog-300">{AUTO_LINE}</p>
       <form action={action} className="space-y-4">
-        <fieldset className="space-y-2">
+        <fieldset className="divide-y divide-ink-700/70 rounded-xl border border-ink-700">
           <legend className="sr-only">Automatic fixes</legend>
           {switchable.map((t) => (
-            <label key={t} className="flex items-center gap-3 text-sm">
-              <input type="checkbox" role="switch" name="type" value={t} defaultChecked={autoTypes.includes(t)} className="size-4" />
+            <label key={t} className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-sm text-fog-100">
               {CHANGE_TYPE_LABEL[t]}
+              <input type="checkbox" role="switch" name="type" value={t} defaultChecked={autoTypes.includes(t)} className={SWITCH} />
             </label>
           ))}
         </fieldset>
-        <Button type="submit" disabled={pending}>{pending ? "Saving" : "Save automatic fixes"}</Button>
+        <Button type="submit" size="nav" disabled={pending}>{pending ? "Saving" : "Save automatic fixes"}</Button>
       </form>
       {alwaysAsks.length > 0 ? (
         <div className="space-y-1">
-          <h3 className="text-sm font-medium">{ALWAYS_ASKS}</h3>
-          <ul aria-label={ALWAYS_ASKS} className="list-disc pl-5 text-sm text-muted-foreground">
+          <h3 className="text-xs font-medium text-fog-400">{ALWAYS_ASKS}</h3>
+          <ul aria-label={ALWAYS_ASKS} className="flex flex-wrap gap-1.5 text-xs text-fog-300 [&_li]:rounded-full [&_li]:border [&_li]:border-ink-600 [&_li]:px-2.5 [&_li]:py-0.5">
             {alwaysAsks.map((t) => (
               <li key={t}>{CHANGE_TYPE_LABEL[t]}</li>
             ))}

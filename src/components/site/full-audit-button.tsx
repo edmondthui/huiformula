@@ -14,9 +14,9 @@ export function FullAuditButton({ siteId, state }: { siteId: string; state: Full
   const [confirming, setConfirming] = useState(false);
   if (!state.hasKey) {
     return (
-      <p className="text-sm text-muted-foreground">
+      <p className="text-sm text-fog-400">
         {NO_KEY_AUDIT_MESSAGE}{" "}
-        <Link href="/account/ai" className="text-primary underline-offset-4 hover:underline">
+        <Link href="/account/ai" className="font-medium text-accent-400 underline-offset-4 hover:underline">
           Add a key
         </Link>
       </p>
@@ -24,15 +24,15 @@ export function FullAuditButton({ siteId, state }: { siteId: string; state: Full
   }
   if (state.inProgress) {
     return (
-      <p className="text-sm text-muted-foreground">
+      <p className="text-sm text-fog-400">
         An audit of this site is running.{" "}
-        <Link href={`/audits/${state.inProgress.runId}`} className="text-primary underline-offset-4 hover:underline">
+        <Link href={`/audits/${state.inProgress.runId}`} className="font-medium text-accent-400 underline-offset-4 hover:underline">
           See progress
         </Link>
       </p>
     );
   }
-  if (state.overCap) return <p className="text-sm text-muted-foreground">{OVER_CAP_AUDIT_MESSAGE}</p>;
+  if (state.overCap) return <p className="text-sm text-fog-400">{OVER_CAP_AUDIT_MESSAGE}</p>;
   if (!confirming) {
     return (
       <Button type="button" size="sm" variant="outline" onClick={() => setConfirming(true)}>
@@ -41,7 +41,7 @@ export function FullAuditButton({ siteId, state }: { siteId: string; state: Full
     );
   }
   return (
-    <div className="space-y-2 rounded-xl border bg-card px-5 py-4 text-sm">
+    <div className="space-y-3 rounded-xl border border-accent-500/25 bg-ink-950/60 px-4 py-3 text-sm text-fog-200">
       <p>Crawls up to 100 pages and has AI review a sample of them. {estimateLine(state)}</p>
       <div className="flex flex-wrap gap-2">
         <form action={runFullAudit.bind(null, siteId)}>

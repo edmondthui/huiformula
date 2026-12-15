@@ -1,0 +1,220 @@
+import { eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Db } from "@/lib/db/client";
+import { articleTopics, runs, sites } from "@/lib/db/schema";
+import { createTestDb } from "../helpers/db";
+
+const state = vi.hoisted(() => ({
+  db: null as unknown,
+  user: null as { id: string; email: string; emailVerified: boolean } | null,
+}));
+const trigger = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
+  notFound: () => { throw new Error("NOT_FOUND"); },
+}));
+vi.mock("@trigger.dev/sdk", () => ({
+  idempotencyKeys: { create: async (k: string) => `key(${k})` },
+  tasks: { trigger },
+}));
+
+import { acceptTopic, addTopic, changeIntent, rejectTopic, restoreTopic, suggestMore } from "@/app/sites/[siteId]/articles/actions";
+
+let db: Db;
+let siteId: string;
+let otherSiteId: string;
+const topic = async (id: string) => (await db.select().from(articleTopics).where(eq(articleTopics.id, id)))[0];
+const articles = (q: string, filters = "") => `REDIRECT:/sites/${siteId}/articles?${filters}q=${q}`;
+
+async function make(over: Partial<typeof articleTopics.$inferInsert> = {}): Promise<string> {
+  const [row] = await db
+    .insert(articleTopics)
+    .values({
+      siteId,
+      title: "How to clean a plush",
+      targetQuery: "how to clean a plush",
+      queryKey: "how to clean a plush",
+      intent: "informational",
+      source: "ai",
+      ...over,
+    })
+    .returning({ id: articleTopics.id });
+  return row.id;
+}
+
+function form(fields: Record<string, string>): FormData {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+  return fd;
+}
+
+const topicsRun = (over: Partial<typeof runs.$inferInsert> = {}) =>
+  db.insert(runs).values({ siteId, type: "topics", mode: "paid", status: "succeeded", tokenBudget: 1, startedAt: new Date(), ...over });
+
+beforeEach(async () => {
+  process.env.HUI_BETA_EMAILS = "beta@example.com";
+  trigger.mockReset();
+  trigger.mockResolvedValue({ id: "run_1" });
+  db = await createTestDb();
+  state.db = db;
+  state.user = { id: "acct", email: "beta@example.com", emailVerified: true };
+  const [s, o] = await db
+    .insert(sites)
+    .values([
+      { accountId: "acct", url: "https://example.com", domain: "example.com" },
+      { accountId: "intruder", url: "https://other.example", domain: "other.example" },
+    ])
+    .returning();
+  siteId = s.id;
+  otherSiteId = o.id;
+});
+
+describe("owner checks", () => {
+  it("404s for a non-owner", async () => {
+    const theirs = await make({ siteId: otherSiteId });
+    await expect(acceptTopic(otherSiteId, theirs)).rejects.toThrow("NOT_FOUND");
+    await expect(suggestMore(otherSiteId)).rejects.toThrow("NOT_FOUND");
+    await expect(addTopic(otherSiteId, form({ title: "T", targetQuery: "q", intent: "informational" }))).rejects.toThrow("NOT_FOUND");
+    // My site id with their topic, or a malformed id.
+    await expect(acceptTopic(siteId, theirs)).rejects.toThrow("NOT_FOUND");
+    await expect(rejectTopic(siteId, "not-a-uuid")).rejects.toThrow("NOT_FOUND");
+    expect((await topic(theirs)).status).toBe("suggested");
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("non-paid owner goes back to the locked tab; signed-out goes to sign-in", async () => {
+    const id = await make();
+    state.user = { id: "acct", email: "other@example.com", emailVerified: true };
+    await expect(acceptTopic(siteId, id)).rejects.toThrow(`REDIRECT:/sites/${siteId}/articles`);
+    state.user = null;
+    await expect(acceptTopic(siteId, id)).rejects.toThrow("REDIRECT:/sign-in");
+    expect((await topic(id)).status).toBe("suggested");
+  });
+});
+
+describe("decisions", () => {
+  it("accept, reject and restore move the topic and keep the filters", async () => {
+    const id = await make();
+    await expect(acceptTopic(siteId, id, { intent: "informational", status: "suggested" })).rejects.toThrow(
+      articles("accepted", "intent=informational&status=suggested&"),
+    );
+    expect((await topic(id)).status).toBe("accepted");
+    await expect(rejectTopic(siteId, id, { intent: "<x>", status: "nope" })).rejects.toThrow(articles("rejected"));
+    expect((await topic(id)).status).toBe("rejected");
+    await expect(restoreTopic(siteId, id)).rejects.toThrow(articles("restored"));
+    expect(await topic(id)).toMatchObject({ status: "suggested", decidedAt: null });
+  });
+
+  it("changeIntent sets the intent and marks it edited", async () => {
+    const id = await make();
+    await expect(changeIntent(siteId, id, "commercial")).rejects.toThrow(articles("intent"));
+    expect(await topic(id)).toMatchObject({ intent: "commercial", intentEdited: true });
+  });
+
+  it("changeIntent rejects an unknown intent", async () => {
+    const id = await make();
+    await expect(changeIntent(siteId, id, "shopping" as never)).rejects.toThrow("NOT_FOUND");
+    await expect(changeIntent(siteId, id, 7 as never)).rejects.toThrow("NOT_FOUND");
+    expect(await topic(id)).toMatchObject({ intent: "informational", intentEdited: false });
+  });
+
+  it("decisions stay open on a paused site", async () => {
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    const id = await make();
+    await expect(acceptTopic(siteId, id)).rejects.toThrow(articles("accepted"));
+    await expect(rejectTopic(siteId, id)).rejects.toThrow(articles("rejected"));
+    await expect(restoreTopic(siteId, id)).rejects.toThrow(articles("restored"));
+    await expect(changeIntent(siteId, id, "navigational")).rejects.toThrow(articles("intent"));
+    await expect(addTopic(siteId, form({ title: "Plush care", targetQuery: "plush care", intent: "informational" }))).rejects.toThrow(
+      articles("added"),
+    );
+  });
+});
+
+describe("addTopic", () => {
+  it("adds an accepted manual topic", async () => {
+    await expect(addTopic(siteId, form({ title: "Best plush toys", targetQuery: "best plush toys", intent: "commercial" }))).rejects.toThrow(
+      articles("added"),
+    );
+    const [row] = await db.select().from(articleTopics).where(eq(articleTopics.siteId, siteId));
+    expect(row).toMatchObject({ source: "manual", status: "accepted", intent: "commercial" });
+  });
+
+  it("promotes an existing topic with the same query", async () => {
+    const id = await make({ status: "rejected" });
+    await expect(addTopic(siteId, form({ title: "Plush cleaning", targetQuery: "How to clean a plush", intent: "informational" }))).rejects.toThrow(
+      articles("promoted"),
+    );
+    expect(await topic(id)).toMatchObject({ status: "accepted", title: "Plush cleaning" });
+  });
+
+  it("keeps the filters sent with the form", async () => {
+    await expect(
+      addTopic(siteId, form({ title: "T", targetQuery: "q", intent: "informational", filterIntent: "commercial", filterStatus: "accepted" })),
+    ).rejects.toThrow(articles("added", "intent=commercial&status=accepted&"));
+  });
+
+  it("refuses invalid, over-length or missing input", async () => {
+    await expect(addTopic(siteId, form({ title: "", targetQuery: "q", intent: "informational" }))).rejects.toThrow(articles("invalid"));
+    await expect(addTopic(siteId, form({ title: "T", targetQuery: "q", intent: "shopping" }))).rejects.toThrow(articles("invalid"));
+    await expect(addTopic(siteId, form({ title: "T", intent: "informational" }))).rejects.toThrow(articles("invalid"));
+    await expect(addTopic(siteId, form({ title: "x".repeat(121), targetQuery: "q", intent: "informational" }))).rejects.toThrow(articles("too_long"));
+    expect(await db.select().from(articleTopics)).toHaveLength(0);
+  });
+});
+
+describe("suggestMore", () => {
+  it("suggestMore enqueues once and redirects q=suggesting", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_765_000_000_000);
+    try {
+      await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+    }
+    expect(trigger).toHaveBeenCalledTimes(1);
+    expect(trigger).toHaveBeenCalledWith(
+      "suggest-topics",
+      { siteId, reason: "manual" },
+      { idempotencyKey: `key(topics:manual:${siteId}:1765000000000)`, idempotencyKeyTTL: "1h" },
+    );
+  });
+
+  it("refuses while a topics run is in flight", async () => {
+    await topicsRun({ status: "running" });
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("running"));
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("refuses after 3 topics runs in 24 hours", async () => {
+    await topicsRun({ status: "succeeded" });
+    await topicsRun({ status: "failed" });
+    await topicsRun({ status: "succeeded", startedAt: new Date(Date.now() - 23 * 3600_000) });
+    // Older than 24 hours: not counted.
+    await topicsRun({ status: "succeeded", startedAt: new Date(Date.now() - 25 * 3600_000) });
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("limit"));
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("two runs in 24 hours still allows one more", async () => {
+    await topicsRun();
+    await topicsRun();
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
+  });
+
+  it("suggestMore on a paused site redirects q=paused", async () => {
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("paused"));
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("a failed hand-off redirects q=not_started", async () => {
+    trigger.mockRejectedValueOnce(new Error("trigger down"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("not_started"));
+    expect(log).toHaveBeenCalledWith(expect.any(String), "Error");
+    log.mockRestore();
+  });
+});

@@ -5,6 +5,7 @@
  * plugin), so the password can't end up in one.
  */
 import { sanitizeError } from "@/lib/ai/providers";
+import { readBody } from "@/lib/crawl/read-body";
 import { BlockedRequestError, safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { ConnectorError } from "./types";
 
@@ -86,7 +87,10 @@ export interface WpClient {
 export type PublicFile = "/robots.txt" | "/llms.txt";
 const PUBLIC_FILES: PublicFile[] = ["/robots.txt", "/llms.txt"];
 /** Public files are small; a bigger reply is cut off rather than held in memory whole. */
-const PUBLIC_MAX_CHARS = 200_000;
+const PUBLIC_MAX_BYTES = 200_000;
+/** A REST reply bigger than this is refused (streamed and cut off, never held whole). */
+export const REST_MAX_BYTES = 10_000_000;
+export const TOO_LARGE_MESSAGE = "WordPress sent a reply too large for HUI to read.";
 
 /** `https://host` for a connection URL; null unless it is exactly an https origin on the default port. */
 export function wpOrigin(wpUrl: string): string | null {
@@ -138,6 +142,7 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
 
     let res: Response;
     let text: string;
+    let truncated = false;
     try {
       res = await fetch(url.toString(), {
         method,
@@ -151,7 +156,11 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
-      text = res.status >= 300 && res.status < 400 ? "" : await res.text();
+      if (res.status >= 300 && res.status < 400) {
+        text = "";
+      } else {
+        ({ text, truncated } = await readBody(res, REST_MAX_BYTES));
+      }
     } catch (err) {
       if (err instanceof BlockedRequestError) throw new ConnectorError(BLOCKED_MESSAGE);
       throw new ConnectorError("Could not reach WordPress.", { transient: true });
@@ -159,6 +168,7 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
 
     const { status } = res;
     if (status >= 300 && status < 400) throw new WpError(REDIRECTED_MESSAGE, status, null);
+    if (truncated) throw new WpError(TOO_LARGE_MESSAGE, status, null);
 
     let json: unknown;
     let parsed = true;
@@ -218,7 +228,7 @@ export function wpClient(conn: WpCredentials, fetch: FetchLike = safeFetch): WpC
         signal: AbortSignal.timeout(WP_TIMEOUT_MS),
         headers: { Accept: "text/plain", "User-Agent": CONNECTOR_USER_AGENT },
       });
-      const text = res.status >= 300 && res.status < 400 ? "" : (await res.text()).slice(0, PUBLIC_MAX_CHARS);
+      const text = res.status >= 300 && res.status < 400 ? "" : (await readBody(res, PUBLIC_MAX_BYTES)).text;
       return { status: res.status, text };
     } catch (err) {
       if (err instanceof BlockedRequestError) throw new ConnectorError(BLOCKED_MESSAGE);

@@ -122,6 +122,12 @@ describe("ConnectionCard", () => {
     expect(screen.getByText(/isn't an Administrator/)).toBeTruthy();
   });
 
+  it("an Administrator connection is allowed, with a note recommending a dedicated Editor-role user", () => {
+    card(connected());
+    expect(screen.getByText(/is an Administrator.*dedicated Editor-role user/)).toBeTruthy();
+    expect(screen.queryByText(/isn't an Administrator/)).toBeNull();
+  });
+
   it("a broken connection shows its error and lets the owner connect again or disconnect", () => {
     card(connected({ status: "error", lastError: "WordPress didn't accept that username and application password." }));
     expect(screen.getByText("WordPress didn't accept that username and application password.")).toBeTruthy();

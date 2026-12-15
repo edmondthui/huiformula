@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
 import type { OwnedSite } from "@/lib/dashboard/owned-site";
@@ -87,7 +87,8 @@ describe("layout shell", () => {
   it("renders the domain heading and tabs for the owner", async () => {
     render(await SiteShell({ params, children: <p>child</p> }));
     expect(screen.getByRole("heading", { name: "example.com" })).toBeTruthy();
-    expect(screen.getAllByRole("link")).toHaveLength(6);
+    expect(within(screen.getByRole("navigation", { name: "Site sections" })).getAllByRole("link")).toHaveLength(6);
+    expect(screen.getByRole("link", { name: "All sites" }).getAttribute("href")).toBe("/dashboard");
     expect(screen.getByText("child")).toBeTruthy();
   });
 

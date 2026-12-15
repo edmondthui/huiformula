@@ -9,7 +9,7 @@ import {
 } from "@/app/sites/[siteId]/settings/actions";
 import { Button } from "@/components/ui/button";
 
-const input = "h-10 w-full rounded-lg border bg-background px-3 text-sm";
+const input = "h-10 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 text-sm text-fog-100 outline-none transition-[border-color] duration-150 hover:border-ink-500 focus-visible:border-accent-500/60";
 const initial: ConnectWpState = {};
 const initialStart: StartWpState = {};
 
@@ -24,18 +24,18 @@ export function ConnectWpForm({ siteId, defaultUrl, defaultUser }: { siteId: str
     <div className="space-y-4">
       <form action={action} className="space-y-4">
         <div className="space-y-1">
-          <label htmlFor="wp-connect-url" className="block text-sm font-medium">WordPress address</label>
+          <label htmlFor="wp-connect-url" className="block text-sm font-medium text-fog-200">WordPress address</label>
           <input id="wp-connect-url" name="wpUrl" type="text" inputMode="url" required maxLength={300} defaultValue={state.wpUrl ?? defaultUrl} autoComplete="off" className={input} aria-describedby="wp-connect-help" />
-          <p id="wp-connect-help" className="text-sm text-muted-foreground">
+          <p id="wp-connect-help" className="text-sm text-fog-400">
             You&apos;ll go to your WordPress admin to click Approve, then come straight back. Sign in as an
             Administrator so HUI can also manage robots.txt, llms.txt and title templates.
           </p>
         </div>
-        <p aria-live="polite" role={state.error ? "alert" : undefined} className="text-sm">{state.error ?? ""}</p>
+        <p aria-live="polite" role={state.error ? "alert" : undefined} className="text-sm text-rose-300">{state.error ?? ""}</p>
         <Button type="submit" disabled={pending}>{pending ? "Opening WordPress" : "Connect WordPress"}</Button>
       </form>
       <details className="text-sm">
-        <summary className="cursor-pointer text-muted-foreground">Connect with an Application Password instead</summary>
+        <summary className="cursor-pointer text-fog-400 transition-colors duration-150 hover:text-fog-100">Connect with an Application Password instead</summary>
         <div className="pt-4">
           <ManualConnectForm siteId={siteId} defaultUrl={defaultUrl} defaultUser={defaultUser} />
         </div>
@@ -55,21 +55,21 @@ function ManualConnectForm({ siteId, defaultUrl, defaultUser }: { siteId: string
   return (
     <form action={action} className="space-y-4">
       <div className="space-y-1">
-        <label htmlFor="wp-url" className="block text-sm font-medium">WordPress address</label>
+        <label htmlFor="wp-url" className="block text-sm font-medium text-fog-200">WordPress address</label>
         <input id="wp-url" name="wpUrl" type="text" inputMode="url" required maxLength={300} defaultValue={state.wpUrl ?? defaultUrl} autoComplete="off" className={input} />
       </div>
       <div className="space-y-1">
-        <label htmlFor="wp-user" className="block text-sm font-medium">Username</label>
+        <label htmlFor="wp-user" className="block text-sm font-medium text-fog-200">Username</label>
         <input id="wp-user" name="wpUser" type="text" required maxLength={200} defaultValue={state.wpUser ?? defaultUser} autoComplete="off" className={input} />
       </div>
       <div className="space-y-1">
-        <label htmlFor="wp-password" className="block text-sm font-medium">Application Password</label>
+        <label htmlFor="wp-password" className="block text-sm font-medium text-fog-200">Application Password</label>
         <input id="wp-password" name="appPassword" type="password" required maxLength={200} autoComplete="new-password" className={input} aria-describedby="wp-password-help" />
-        <p id="wp-password-help" className="text-sm text-muted-foreground">
+        <p id="wp-password-help" className="text-sm text-fog-400">
           Create one in WordPress under Users → Profile → Application Passwords.
         </p>
       </div>
-      <p aria-live="polite" role={state.error ? "alert" : undefined} className="text-sm">{state.error ?? ""}</p>
+      <p aria-live="polite" role={state.error ? "alert" : undefined} className="text-sm text-rose-300">{state.error ?? ""}</p>
       <Button type="submit" variant="outline" disabled={pending}>{pending ? "Connecting" : "Connect with password"}</Button>
     </form>
   );

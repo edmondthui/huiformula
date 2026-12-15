@@ -96,7 +96,16 @@ describe("pricing page", () => {
     expect((pro.querySelector("input[name=interval]") as HTMLInputElement).value).toBe("year");
     expect(screen.getByRole("link", { name: "Book a call" }).getAttribute("href")).toBe("mailto:hello@huiformula.com?subject=Done-for-you");
     expect(screen.getByRole("link", { name: /free audit/i }).getAttribute("href")).toBe("/start");
-    expect(container.textContent).toContain("14-day money-back guarantee. Email hello@huiformula.com.");
+    expect(container.textContent).toContain("Full refund of your first payment if you ask within 14 days: email hello@huiformula.com.");
+  });
+
+  it("says under each Choose button that the plan renews automatically at its price until cancelled", async () => {
+    render(<PricingPage searchParams={Promise.resolve({})} />);
+    expect(within(card("Pro")).getByText("Renews automatically every year at $1,290 until you cancel. Cancel anytime in Billing.")).toBeTruthy();
+    expect(within(card("Agency")).getByText("Renews automatically every year at $2,790 plus any extra sites until you cancel. Cancel anytime in Billing.")).toBeTruthy();
+    expect(within(card("Agency")).getByText(/For life means for as long as the subscription stays active/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("radio", { name: "Monthly" }));
+    expect(within(card("Starter")).getByText("Renews automatically every month at $49 until you cancel. Cancel anytime in Billing.")).toBeTruthy();
   });
 
   it("has no waitlist form while billing is configured", () => {

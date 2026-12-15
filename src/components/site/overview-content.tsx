@@ -1,4 +1,6 @@
+import { CalendarClock, ChevronRight, Inbox, TrendingUp } from "lucide-react";
 import Link from "next/link";
+import { EmptyState, Notice, PANEL, TEXT_LINK } from "@/components/app/ui";
 import { LatestAuditCard } from "@/components/site/latest-audit";
 import { DailyReadoutView, MissedRunBanner, ScoreTrend, formatDate } from "@/components/site/readout";
 import { RunInProgress } from "@/components/site/run-in-progress";
@@ -30,28 +32,48 @@ export async function OverviewContent({
   // The newest run failed after the last report: say so above the (older) report.
   const failedLatest = latestRun?.status === "failed" && latestRun.localDate !== view.latestReadout?.localDate ? latestRun : null;
 
+  const report = picked ? (
+    <DailyReport readout={picked} siteId={siteId} isLatest={picked.localDate === view.latestReadout?.localDate} />
+  ) : view.latestReadout ? (
+    <DailyReport readout={view.latestReadout} siteId={siteId} isLatest />
+  ) : active ? null : (
+    <EmptyState icon={CalendarClock} title="No daily report yet">
+      {view.dailyEnabled ? "No daily readout yet. The first one appears after the next scheduled run." : "Daily checks are not turned on for this site."}
+    </EmptyState>
+  );
+
   return (
     <div className="space-y-6">
       {view.missedRun ? <MissedRunBanner missedRun={view.missedRun} /> : null}
       {active && !picked ? <RunInProgress status={active} /> : null}
       {failedLatest && !view.missedRun && !picked ? (
-        <p role="alert" className="rounded-xl border border-destructive/40 bg-destructive/5 px-5 py-4 text-sm">
-          <span className="font-medium">The daily check on {formatDate(failedLatest.localDate)} failed.</span>{" "}
+        <Notice role="alert" tone="danger" title={`The daily check on ${formatDate(failedLatest.localDate)} failed.`}>
           {failedLatest.error ?? "Nothing was changed on your site."}
-        </p>
+        </Notice>
       ) : null}
-      <LatestAuditCard audit={audit} />
-      {picked ? (
-        <DailyReport readout={picked} siteId={siteId} isLatest={picked.localDate === view.latestReadout?.localDate} />
-      ) : view.latestReadout ? (
-        <DailyReport readout={view.latestReadout} siteId={siteId} isLatest />
-      ) : active ? null : (
-        <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">
-          {view.dailyEnabled ? "No daily readout yet. The first one appears after the next scheduled run." : "Daily checks are not turned on for this site."}
-        </p>
-      )}
-      <ScoreTrend trend={view.scoreTrend} />
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-start">
+        <div className="min-w-0">{report}</div>
+        <aside aria-label="Site summary" className="space-y-4 lg:sticky lg:top-6">
+          <LatestAuditCard audit={audit} />
+          <ScoreTrend trend={view.scoreTrend} />
+          <nav aria-label="Next steps" className={`${PANEL} divide-y divide-ink-700/80 text-sm`}>
+            <QuickLink href={`/sites/${siteId}/queue`} icon={Inbox}>Review fixes</QuickLink>
+            <QuickLink href={`/sites/${siteId}/rankings`} icon={TrendingUp}>See rankings</QuickLink>
+            <QuickLink href={`/sites/${siteId}/loop`} icon={CalendarClock}>Daily loop and run history</QuickLink>
+          </nav>
+        </aside>
+      </div>
     </div>
+  );
+}
+
+function QuickLink({ href, icon: Icon, children }: { href: string; icon: typeof Inbox; children: React.ReactNode }) {
+  return (
+    <Link href={href} className="group flex items-center gap-3 px-5 py-3 text-fog-300 transition-colors duration-150 first:rounded-t-2xl last:rounded-b-2xl hover:bg-ink-800/60 hover:text-fog-100">
+      <Icon aria-hidden className="size-4 shrink-0 text-fog-500 group-hover:text-fog-300" />
+      <span className="flex-1">{children}</span>
+      <ChevronRight aria-hidden className="size-4 text-fog-600 transition-transform duration-150 group-hover:translate-x-0.5" />
+    </Link>
   );
 }
 
@@ -59,15 +81,15 @@ function DailyReport({ readout, siteId, isLatest }: { readout: DailyReadout; sit
   return (
     <section id="daily-report" aria-labelledby="daily-report-heading" className="scroll-mt-6 space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="daily-report-heading" className="font-heading text-lg font-semibold">
+        <h2 id="daily-report-heading" className="text-lg font-semibold tracking-[-0.01em]">
           {isLatest ? "Latest daily report" : `Daily report, ${formatDate(readout.localDate)}`}
         </h2>
         {isLatest ? (
-          <Link href={`/sites/${siteId}/loop`} className="text-sm text-primary underline-offset-4 hover:underline">
+          <Link href={`/sites/${siteId}/loop`} className={TEXT_LINK + " text-sm"}>
             Run history
           </Link>
         ) : (
-          <Link href={`/sites/${siteId}`} className="text-sm text-primary underline-offset-4 hover:underline">
+          <Link href={`/sites/${siteId}`} className={TEXT_LINK + " text-sm"}>
             Back to latest
           </Link>
         )}

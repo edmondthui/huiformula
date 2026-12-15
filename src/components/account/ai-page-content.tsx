@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { AppPageHeader } from "@/components/app/ui";
 import { AiKeyPanel } from "@/components/account/ai-key-form";
 import { LockedTab } from "@/components/site/locked-tab";
 import { getCredentialSummary, monthlyTokensUsed, recentKeyRuns } from "@/lib/ai/credentials";
@@ -21,12 +22,10 @@ export async function AiPageContent({ searchParams }: { searchParams: Promise<{ 
   ]);
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <h1 className="font-heading text-2xl font-semibold">Your AI key</h1>
-        <p className="text-sm text-muted-foreground">
-          HUI runs its AI work on your own key, so you pay your provider directly. The key is encrypted, and only its last four characters are ever shown.
-        </p>
-      </div>
+      <AppPageHeader
+        title="Your AI key"
+        description="HUI runs its AI work on your own key, so you pay your provider directly. The key is encrypted, and only its last four characters are ever shown."
+      />
       <AiKeyPanel summary={summary} tokensThisMonth={tokensThisMonth} runs={runs} flash={typeof ai === "string" ? ai : undefined} />
     </div>
   );

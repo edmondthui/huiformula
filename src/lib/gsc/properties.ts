@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { decryptSecret } from "@/lib/crypto/secrets";
+import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { gscConnections, sites } from "@/lib/db/schema";
 import { refreshAccessToken, type GscFetch } from "./client";
@@ -24,7 +24,7 @@ export async function listVerifiedProperties(
   const client = gscClient();
   if (!conn || conn.status !== "active" || !client) return null;
 
-  const accessToken = await refreshAccessToken({ refreshToken: decryptSecret(conn.refreshTokenEnc), ...client, fetchImpl });
+  const accessToken = await refreshAccessToken({ refreshToken: decryptSecret(conn.refreshTokenEnc, SECRET_CONTEXT.gscRefreshToken(siteId)), ...client, fetchImpl });
   const res = await fetchImpl(GSC_SITES_URL, { headers: { authorization: `Bearer ${accessToken}` } });
   if (!res.ok) throw new Error(`Search Console site list failed: HTTP ${res.status}`);
   const body = (await res.json().catch(() => ({}))) as { siteEntry?: { siteUrl?: unknown; permissionLevel?: unknown }[] };

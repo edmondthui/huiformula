@@ -1,3 +1,4 @@
+import { Sparkles } from "lucide-react";
 import { getPaidState } from "@/lib/billing/entitlement";
 import { db } from "@/lib/db/client";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
@@ -20,13 +21,18 @@ export async function GatedTab({
   const { paid, inactive } = await getPaidState(db, user);
   if (!paid) return <LockedTab title={title} inactive={inactive} />;
   return (
-    <section className="space-y-2">
-      <h2 className="font-heading text-xl font-semibold">{title}</h2>
+    <section className="space-y-4">
+      <h2 className="sr-only">{title}</h2>
       {children}
     </section>
   );
 }
 
 export function ComingNext({ children }: { children: string }) {
-  return <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">{children}</p>;
+  return (
+    <div className="flex items-start gap-3 rounded-2xl border border-dashed border-ink-600 px-5 py-8 text-sm text-fog-400">
+      <Sparkles aria-hidden className="mt-0.5 size-4 shrink-0 text-accent-400" />
+      <p>{children}</p>
+    </div>
+  );
 }

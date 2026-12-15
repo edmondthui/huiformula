@@ -8,6 +8,7 @@ import { GscCard, parseGscFlash } from "@/components/site/gsc-card";
 import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { INACTIVE_COPY } from "@/lib/billing/copy";
 import Link from "next/link";
+import { Notice } from "@/components/app/ui";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import { getConnectionSummary } from "@/lib/connectors/connections";
 import { EXPIRED_MESSAGE, WP_ERROR_COOKIE } from "@/lib/connectors/wp-authorize";
@@ -56,12 +57,29 @@ async function readWpError(): Promise<string | undefined> {
   return (await cookies()).get(WP_ERROR_COOKIE)?.value?.slice(0, 300) || undefined;
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+/** A settings row: what it is on the left, the controls on the right (stacked below lg). */
+function Section({ title, description, region = true, children }: { title: string; description?: string; region?: boolean; children: React.ReactNode }) {
   return (
-    <section aria-label={title} className="space-y-2">
-      <h2 className="font-heading text-xl font-semibold">{title}</h2>
-      {children}
+    <section aria-label={region ? title : undefined} className="grid gap-3 border-t border-ink-700/80 pt-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-10">
+      <div className="space-y-1">
+        <h2 className="text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
+        {description ? <p className="text-[13px] leading-relaxed text-fog-400">{description}</p> : null}
+      </div>
+      <div className="min-w-0">{children}</div>
     </section>
+  );
+}
+
+/** Same row layout for a block that carries its own heading. */
+function Row({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
+  return (
+    <div className="grid gap-3 border-t border-ink-700/80 pt-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-10">
+      <div aria-hidden className="hidden space-y-1 lg:block">
+        <p className="text-[15px] font-semibold tracking-[-0.01em] text-fog-100">{label}</p>
+        {description ? <p className="text-[13px] leading-relaxed text-fog-400">{description}</p> : null}
+      </div>
+      <div className="min-w-0">{children}</div>
+    </div>
   );
 }
 
@@ -103,43 +121,43 @@ export async function SettingsContent({
   return (
     <div className="space-y-6">
       {flash ? (
-        <p role={flash.error ? "alert" : "status"} className="rounded-xl border bg-card px-5 py-3 text-sm">{flash.text}</p>
+        <Notice role={flash.error ? "alert" : "status"} tone={flash.error ? "danger" : "success"}>{flash.text}</Notice>
       ) : null}
-      <section className="space-y-1">
-        <h2 className="font-heading text-xl font-semibold">Site</h2>
-        <p className="break-all text-sm text-muted-foreground">{site.url}</p>
-      </section>
       {paid && paused ? (
-        <p role="status" className="rounded-xl border bg-card px-5 py-3 text-sm">
+        <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">
           {PAUSED_SITE_LABEL}. Automatic fixes and proposals don&apos;t run, and you can&apos;t connect WordPress or turn automatic fixes on, until your plan allows this site again. You can still turn automatic fixes off or disconnect.
         </p>
       ) : null}
+      <Section title="Site" description="The address HUI checks every day." region={false}>
+        <p className="break-all rounded-xl border border-ink-700 bg-ink-900 px-4 py-3 font-mono text-sm text-fog-200">{site.url}</p>
+      </Section>
       {paid ? (
         <>
-          <Section title="Connection">
+          <Section title="Connection" description="Connect WordPress so HUI can apply the fixes you approve.">
             <ConnectionCard siteId={siteId} siteUrl={site.url} summary={connection} />
           </Section>
-          <Section title="AI key">
+          <Section title="AI key" description="HUI writes titles, descriptions and articles on your own key.">
             <AiKeySummary
               summary={credential ? { provider: credential.provider, model: credential.model, keyMask: credential.keyMask } : null}
             />
           </Section>
-          <Section title="Automatic fixes">
+          <Section title="Automatic fixes" description="Fix types HUI may apply without asking you first.">
             <AutoSwitches siteId={siteId} capabilities={capabilities} autoTypes={settings[0]?.autoTypes ?? []} />
           </Section>
         </>
       ) : (
         <Section title="Connection">
-          <p className="rounded-xl border bg-card px-5 py-4 text-sm text-muted-foreground">
+          <p className="rounded-2xl border border-dashed border-ink-600 px-5 py-5 text-sm text-fog-300">
             {inactive ? INACTIVE_COPY : LOCKED_COPY}{" "}
             {inactive ? (
-              <Link href="/dashboard/billing" className="font-medium underline underline-offset-2">Reactivate</Link>
+              <Link href="/dashboard/billing" className="font-medium text-accent-400 underline-offset-4 hover:underline">Reactivate</Link>
             ) : (
-              <Link href="/pricing" className="font-medium underline underline-offset-2">See plans</Link>
+              <Link href="/pricing" className="font-medium text-accent-400 underline-offset-4 hover:underline">See plans</Link>
             )}
           </p>
         </Section>
       )}
+      <Row label="Search Console" description="Read-only access to clicks, impressions and positions.">
       <GscCard
         siteId={siteId}
         domain={view.domain}
@@ -149,6 +167,7 @@ export async function SettingsContent({
         propertiesFailed={propertiesFailed}
         pickAction={selectGscProperty}
       />
+      </Row>
     </div>
   );
 }
