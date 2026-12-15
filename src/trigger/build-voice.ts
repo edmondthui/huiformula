@@ -17,11 +17,14 @@ export { VOICE_FAILED_COPY };
 
 export interface BuildVoicePayload {
   siteId: string;
+  /** Owner asked to rebuild: the new voice replaces the old one (story facts are never added again). */
+  rebuild?: boolean;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const validPayload = (p: unknown): p is BuildVoicePayload =>
-  typeof p === "object" && p !== null && typeof (p as BuildVoicePayload).siteId === "string" && UUID.test((p as BuildVoicePayload).siteId);
+  typeof p === "object" && p !== null && typeof (p as BuildVoicePayload).siteId === "string" && UUID.test((p as BuildVoicePayload).siteId) &&
+  ((p as BuildVoicePayload).rebuild === undefined || typeof (p as BuildVoicePayload).rebuild === "boolean");
 
 /** The `runs` row of this Trigger run (a retry reuses the first attempt's row). */
 async function voiceRun(siteId: string, triggerRunId: string): Promise<string> {
@@ -95,6 +98,7 @@ export const buildVoiceTask = task({
         // What an earlier attempt spent counts.
         budget: new TokenBudget(run.tokenBudget, run.tokensUsed),
         model: await ownerWriterModel(site.accountId),
+        replaceVoice: payload.rebuild === true,
       });
       const finishedAt = new Date();
       if (outcome === "built" || outcome === "too_little_text") {

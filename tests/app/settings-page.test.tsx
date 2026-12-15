@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { render, screen } from "@testing-library/react";
+import { eq } from "drizzle-orm";
+import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, connections, siteSettings, sites } from "@/lib/db/schema";
+import { aiCredentials, connections, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
 import type { OwnedSite } from "@/lib/dashboard/owned-site";
 import { createTestDb } from "../helpers/db";
 
@@ -31,7 +32,7 @@ vi.mock("@/lib/daily/view", () => ({
 }));
 vi.mock("@/lib/gsc/properties", () => ({ listVerifiedProperties: async () => [] }));
 vi.mock("@/app/(app)/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
-vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn() }));
+vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn(), saveWritingSettings: vi.fn(), saveVoiceStory: vi.fn(), rebuildVoice: vi.fn() }));
 
 import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { SettingsContent } from "@/components/site/settings-content";
@@ -67,16 +68,34 @@ async function connect(over: Partial<typeof connections.$inferInsert> = {}) {
 describe("Settings tab", () => {
   it("sections in order: Site, Connection, AI key, Automatic fixes, Search Console", async () => {
     await page();
-    expect(headings()).toEqual(["Site", "Connection", "AI key", "Automatic fixes"]);
+    expect(headings()).toEqual(["Site", "Connection", "AI key", "Automatic fixes", "Writing", "Voice and story"]);
     const sections = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
-    expect(sections).toEqual(["Connection", "AI key", "Automatic fixes", "Search Console"]);
+    expect(sections).toEqual(["Connection", "AI key", "Automatic fixes", "Writing", "Voice and story", "Search Console"]);
+  });
+
+  it("shows the writing settings with the stored values, the detected language and the voice files", async () => {
+    await db.update(sites).set({ interviewsEnabled: false, articlePublishStatus: "publish" }).where(eq(sites.id, state.site!.id));
+    await db.insert(siteWritingProfiles).values({ siteId: state.site!.id, voice: "warm and plain", story: "Founded 2019" });
+    await page();
+    expect((screen.getByRole("switch", { name: /Interview me before each article/ }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("When you approve an article") as HTMLSelectElement).value).toBe("publish");
+    expect((screen.getByLabelText("Article language") as HTMLInputElement).placeholder).toBe("en");
+    expect((screen.getByLabelText("Voice") as HTMLTextAreaElement).value).toBe("warm and plain");
+    expect(screen.getByRole("button", { name: "Rebuild from my site" })).toBeTruthy();
+  });
+
+  it("an owner-edited voice has no rebuild button, and a full file shows the notice", async () => {
+    await db.insert(siteWritingProfiles).values({ siteId: state.site!.id, ownerEditedAt: new Date(), fullSince: new Date() });
+    await page();
+    expect(screen.queryByRole("button", { name: "Rebuild from my site" })).toBeNull();
+    expect(screen.getByText(/is full/)).toBeTruthy();
   });
 
   it("a manual site: the connect form, no key, no switches", async () => {
     await page();
     expect(screen.getByText("HUI shows each fix for you to copy into your site.")).toBeTruthy();
     expect(screen.getByText("No AI key yet")).toBeTruthy();
-    expect(screen.queryAllByRole("switch")).toHaveLength(0);
+    expect(within(screen.getByRole("region", { name: "Automatic fixes" })).queryAllByRole("switch")).toHaveLength(0);
   });
 
   it("never renders the WordPress password, its ciphertext or the AI key", async () => {
@@ -110,7 +129,7 @@ describe("Settings tab", () => {
   it("a broken connection gets no switches", async () => {
     await connect({ status: "error", lastError: "WordPress didn't accept that username and application password." });
     await page();
-    expect(screen.queryAllByRole("switch")).toHaveLength(0);
+    expect(within(screen.getByRole("region", { name: "Automatic fixes" })).queryAllByRole("switch")).toHaveLength(0);
     expect(screen.getByText("WordPress didn't accept that username and application password.")).toBeTruthy();
   });
 

@@ -85,6 +85,15 @@ describe("build-voice task", () => {
     expect(rows[0].internalError).not.toContain("secret detail");
   });
 
+  it("passes a rebuild flag to buildVoice as replaceVoice (and not otherwise)", async () => {
+    h.build.mockResolvedValue("built");
+    await cfg.run({ siteId }, ctx("run_n"));
+    await cfg.run({ siteId, rebuild: true }, ctx("run_y"));
+    expect(h.build.mock.calls[0][1].replaceVoice).toBe(false);
+    expect(h.build.mock.calls[1][1].replaceVoice).toBe(true);
+    await expect(cfg.run({ siteId, rebuild: "yes" }, ctx("run_bad"))).rejects.toBeInstanceOf(h.Abort);
+  });
+
   it("aborts on an invalid payload", async () => {
     await expect(cfg.run({ siteId: "x" }, ctx("r"))).rejects.toBeInstanceOf(h.Abort);
     expect(await voiceRuns()).toHaveLength(0);
@@ -95,5 +104,10 @@ describe("enqueueBuildVoice", () => {
   it("triggers build-voice with a global one-hour idempotency key", async () => {
     await enqueueBuildVoice(siteId, "voice:1");
     expect(h.trigger).toHaveBeenCalledWith("build-voice", { siteId }, { idempotencyKey: "idem:voice:1", idempotencyKeyTTL: "1h" });
+  });
+
+  it("a rebuild carries the rebuild flag in the payload", async () => {
+    await enqueueBuildVoice(siteId, "build-voice:x:rebuild:1", { rebuild: true });
+    expect(h.trigger).toHaveBeenCalledWith("build-voice", { siteId, rebuild: true }, { idempotencyKey: "idem:build-voice:x:rebuild:1", idempotencyKeyTTL: "1h" });
   });
 });

@@ -137,6 +137,18 @@ describe("buildVoice", () => {
     expect(run.tokensUsed).toBeGreaterThan(0);
   });
 
+  it("a rebuild (replaceVoice) replaces the voice of a built site and adds no story facts again", async () => {
+    await crawlRun([snap("/blog/a", 900)]);
+    expect(await build(fakeGenerate({ voice: "old voice", storyFacts: "- Founded in 2019" }).generate)).toBe("built");
+    const kept = await build(fakeGenerate({ voice: "new voice", storyFacts: "- Founded in 2019" }).generate);
+    expect(kept).toBe("built");
+    expect((await getProfile(db, siteId)).voice).toBe("old voice");
+    expect(await build(fakeGenerate({ voice: "new voice", storyFacts: "- Founded in 2019" }).generate, { replaceVoice: true })).toBe("built");
+    const p = await getProfile(db, siteId);
+    expect(p.voice).toBe("new voice");
+    expect(p.story.match(/Founded in 2019/g)).toHaveLength(1);
+  });
+
   it("truncates the voice to its cap", async () => {
     await crawlRun([snap("/blog/a", 900)]);
     const { generate } = fakeGenerate({ voice: Array.from({ length: 800 }, (_, i) => `- line ${i} here`).join("\n"), storyFacts: "" });

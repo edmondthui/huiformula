@@ -78,7 +78,7 @@ export async function saveOwnerProfile(
   db: Db,
   siteId: string,
   input: { voice: string; story: string; expectedUpdatedAt: Date },
-): Promise<{ ok: true } | { ok: false; reason: "stale"; current: WritingProfile } | { ok: false; reason: "too_long" }> {
+): Promise<{ ok: true; updatedAt: Date } | { ok: false; reason: "stale"; current: WritingProfile } | { ok: false; reason: "too_long" }> {
   if (input.voice.length > VOICE_CAP || input.story.length > STORY_CAP) return { ok: false, reason: "too_long" };
   const roomy = input.voice.length <= VOICE_CAP * ROOM && input.story.length <= STORY_CAP * ROOM;
   const updated = await db
@@ -91,17 +91,25 @@ export async function saveOwnerProfile(
       ...(roomy ? { fullSince: null } : {}),
     })
     .where(and(eq(t.siteId, siteId), sql`date_trunc('milliseconds', ${t.updatedAt}) = ${input.expectedUpdatedAt.toISOString()}::timestamptz`))
-    .returning({ siteId: t.siteId });
-  if (updated.length > 0) return { ok: true };
+    .returning({ updatedAt: t.updatedAt });
+  if (updated.length > 0) return { ok: true, updatedAt: updated[0].updatedAt };
   return { ok: false, reason: "stale", current: await getProfile(db, siteId) };
 }
 
 /**
  * Bootstrap result: voice only into an untouched empty voice; story facts are appended only the
  * first time (voiceBuiltAt null). One transaction, so a failure cannot leave facts appended
- * without voiceBuiltAt set (a retry would append them twice).
+ * without voiceBuiltAt set (a retry would append them twice). `replaceVoice` (a rebuild) swaps a
+ * non-empty voice too, but still never touches a voice the owner has edited.
  */
-export async function setVoiceBuilt(db: Db, siteId: string, voice: string | null, storyFacts: string | null, at: Date): Promise<void> {
+export async function setVoiceBuilt(
+  db: Db,
+  siteId: string,
+  voice: string | null,
+  storyFacts: string | null,
+  at: Date,
+  opts: { replaceVoice?: boolean } = {},
+): Promise<void> {
   await getProfile(db, siteId);
   await db.transaction(async (tx) => {
     const [row] = await tx.select({ builtAt: t.voiceBuiltAt }).from(t).where(eq(t.siteId, siteId)).for("update");
@@ -110,7 +118,7 @@ export async function setVoiceBuilt(db: Db, siteId: string, voice: string | null
       await tx
         .update(t)
         .set({ voice: text, updatedAt: nextUpdatedAt })
-        .where(and(eq(t.siteId, siteId), eq(t.voice, ""), isNull(t.ownerEditedAt)));
+        .where(and(eq(t.siteId, siteId), isNull(t.ownerEditedAt), ...(opts.replaceVoice ? [] : [eq(t.voice, "")])));
     }
     const facts = storyFacts?.trim();
     if (facts && row?.builtAt === null) {

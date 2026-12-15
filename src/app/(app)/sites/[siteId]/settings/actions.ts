@@ -1,10 +1,13 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { sanitizeError } from "@/lib/ai/providers";
 import { getSessionUser } from "@/lib/auth/auth";
+import { getCredentialSummary } from "@/lib/ai/credentials";
+import { enqueueBuildVoice } from "@/lib/articles/enqueue";
+import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
 import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { connectWordPress, disconnectWordPress, keepAllowedAutoTypes, resolveWpUrl, settleWpUrl } from "@/lib/connectors/connections";
 import {
@@ -18,7 +21,7 @@ import {
 } from "@/lib/connectors/wp-authorize";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
 import { db } from "@/lib/db/client";
-import { connections, siteSettings } from "@/lib/db/schema";
+import { connections, runs, siteSettings, sites } from "@/lib/db/schema";
 import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 
 /** What the connect form shows after a refused connect. Never holds the password. */
@@ -43,7 +46,7 @@ const settingsPath = (siteId: string) => `/sites/${siteId}/settings`;
  * unless `allowPaused` (disconnecting only ever removes access, so it stays open; saving switches
  * checks for itself that it only turns types off). `paused` tells the caller.
  */
-async function requirePaidOwner(siteId: string, pausedFlag: "wp" | "auto", allowPaused = false): Promise<{ id: string; paused: boolean }> {
+async function requirePaidOwner(siteId: string, pausedFlag: "wp" | "auto" | "voice", allowPaused = false): Promise<{ id: string; paused: boolean }> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(settingsPath(siteId))}`);
   const site = await getOwnedSite(db, siteId, user.id);
@@ -166,4 +169,84 @@ export async function saveAutoTypes(siteId: string, types: string[]): Promise<vo
   }
   await writeAutoTypes(siteId, allowedAuto(types, await activeCapabilities(siteId)));
   redirect(`${settingsPath(siteId)}?auto=saved`);
+}
+
+/** A BCP 47 language tag ("en", "pt-BR", "zh-Hant-TW"), 35 characters at most. */
+const LANGUAGE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+const MAX_LANGUAGE = 35;
+
+/**
+ * Saves how HUI writes: interview first or draft by itself, what Approve creates in WordPress, and
+ * the article language (null = the site's own). Spends nothing, so a paused site may still save.
+ */
+export async function saveWritingSettings(
+  siteId: string,
+  input: { interviewsEnabled: boolean; articlePublishStatus: "draft" | "publish"; articleLanguage: string | null },
+): Promise<void> {
+  await requirePaidOwner(siteId, "auto", true);
+  const language = typeof input?.articleLanguage === "string" ? input.articleLanguage.trim() : input?.articleLanguage;
+  const valid =
+    typeof input?.interviewsEnabled === "boolean" &&
+    (input.articlePublishStatus === "draft" || input.articlePublishStatus === "publish") &&
+    (language === null || (typeof language === "string" && language.length <= MAX_LANGUAGE && LANGUAGE.test(language)));
+  if (!valid) redirect(`${settingsPath(siteId)}?writing=invalid`);
+  await db
+    .update(sites)
+    .set({ interviewsEnabled: input.interviewsEnabled, articlePublishStatus: input.articlePublishStatus, articleLanguage: language })
+    .where(eq(sites.id, siteId));
+  redirect(`${settingsPath(siteId)}?writing=saved`);
+}
+
+/** What the voice and story form shows after a save. `updatedAt` is the file version the next save must name. */
+export type VoiceStoryState =
+  | { status: "saved"; updatedAt: string }
+  | { status: "stale"; voice: string; story: string; updatedAt: string }
+  | { status: "too_long" };
+
+/**
+ * useActionState action (bind `siteId`). The owner's save is versioned on the version the page
+ * loaded (`expectedUpdatedAt`): when HUI changed the files since, nothing is saved and the current
+ * text comes back. Spends nothing, so a paused site may still save. Never logs the text.
+ */
+export async function saveVoiceStory(siteId: string, _prev: VoiceStoryState | null, formData: FormData): Promise<VoiceStoryState> {
+  await requirePaidOwner(siteId, "voice", true);
+  const voice = formData.get("voice");
+  const story = formData.get("story");
+  const version = formData.get("expectedUpdatedAt");
+  const expectedUpdatedAt = typeof version === "string" ? new Date(version) : null;
+  if (typeof voice !== "string" || typeof story !== "string" || !expectedUpdatedAt || Number.isNaN(expectedUpdatedAt.getTime())) {
+    redirect(`${settingsPath(siteId)}?voice=invalid`);
+  }
+  await getProfile(db, siteId);
+  const res = await saveOwnerProfile(db, siteId, { voice, story, expectedUpdatedAt });
+  if (res.ok) return { status: "saved", updatedAt: res.updatedAt.toISOString() };
+  if (res.reason === "too_long") return { status: "too_long" };
+  return { status: "stale", voice: res.current.voice, story: res.current.story, updatedAt: res.current.updatedAt.toISOString() };
+}
+
+/**
+ * Learns the voice from the site again, on the owner's key. Only while the owner has never edited
+ * the voice file (it would replace their text otherwise) and no voice run is queued or running.
+ * A rebuild replaces the voice and never adds the site's story facts a second time. Spends AI
+ * tokens, so a paused site is refused. Each request gets its own idempotency key: the one-hour
+ * key of the first build would swallow it.
+ */
+export async function rebuildVoice(siteId: string): Promise<void> {
+  const { id } = await requirePaidOwner(siteId, "voice");
+  if ((await getProfile(db, siteId)).ownerEditedAt !== null) redirect(`${settingsPath(siteId)}?voice=edited`);
+  const busy = await db
+    .select({ id: runs.id })
+    .from(runs)
+    .where(and(eq(runs.siteId, siteId), eq(runs.type, "voice"), inArray(runs.status, ["queued", "running"])))
+    .limit(1);
+  if (busy.length > 0) redirect(`${settingsPath(siteId)}?voice=busy`);
+  if (!(await getCredentialSummary(db, id))) redirect(`${settingsPath(siteId)}?voice=no_key`);
+  let outcome: "rebuilding" | "failed" = "rebuilding";
+  try {
+    await enqueueBuildVoice(siteId, `build-voice:${siteId}:rebuild:${Date.now()}`, { rebuild: true });
+  } catch (err) {
+    console.error("voice rebuild hand-off failed:", err instanceof Error ? err.name : "unknown error");
+    outcome = "failed";
+  }
+  redirect(`${settingsPath(siteId)}?voice=${outcome}`);
 }

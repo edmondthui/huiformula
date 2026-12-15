@@ -83,12 +83,12 @@ describe("saveOwnerProfile", () => {
   it("saves after a fresh read and sets ownerEditedAt", async () => {
     const p = await getProfile(db, siteId);
     const r = await saveOwnerProfile(db, siteId, { voice: "warm", story: "we roast", expectedUpdatedAt: p.updatedAt });
-    expect(r).toEqual({ ok: true });
+    expect(r).toMatchObject({ ok: true });
     const after = await getProfile(db, siteId);
     expect(after).toMatchObject({ voice: "warm", story: "we roast" });
     expect(after.ownerEditedAt).toBeInstanceOf(Date);
     // a second save with the new version also works
-    expect(await saveOwnerProfile(db, siteId, { voice: "warmer", story: "we roast", expectedUpdatedAt: after.updatedAt })).toEqual({ ok: true });
+    expect(await saveOwnerProfile(db, siteId, { voice: "warmer", story: "we roast", expectedUpdatedAt: after.updatedAt })).toMatchObject({ ok: true });
   });
 
   it("stale owner save is refused, not merged", async () => {
@@ -145,6 +145,17 @@ describe("setVoiceBuilt", () => {
     await setRow({ voice: "existing" });
     await setVoiceBuilt(db, siteId, "AI voice", null, at);
     expect((await getProfile(db, siteId)).voice).toBe("existing");
+  });
+
+  it("a rebuild replaces an AI voice, never re-adds story facts, and never touches an owner-edited voice", async () => {
+    await setVoiceBuilt(db, siteId, "first voice", "Founded 2019", at);
+    await setVoiceBuilt(db, siteId, "second voice", "Founded 2019", new Date("2026-12-16T10:00:00Z"), { replaceVoice: true });
+    const p = await getProfile(db, siteId);
+    expect(p.voice).toBe("second voice");
+    expect(p.story.match(/Founded 2019/g)).toHaveLength(1);
+    await saveOwnerProfile(db, siteId, { voice: "mine", story: p.story, expectedUpdatedAt: p.updatedAt });
+    await setVoiceBuilt(db, siteId, "third voice", null, at, { replaceVoice: true });
+    expect((await getProfile(db, siteId)).voice).toBe("mine");
   });
 
   it("marks bootstrap facts as added from the site", async () => {

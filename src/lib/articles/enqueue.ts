@@ -3,10 +3,13 @@ import type { buildVoiceTask } from "@/trigger/build-voice";
 import type { publishArticleTask } from "@/trigger/publish-article";
 import type { writeArticleTask } from "@/trigger/write-article";
 
-/** Hands a site to the `build-voice` task. The global key lives one hour: a double submit runs once. */
-export async function enqueueBuildVoice(siteId: string, key: string): Promise<void> {
+/**
+ * Hands a site to the `build-voice` task (`rebuild`: replace the voice the owner never edited). The
+ * global key lives one hour: a double submit runs once, so a rebuild passes a key of its own.
+ */
+export async function enqueueBuildVoice(siteId: string, key: string, opts: { rebuild?: boolean } = {}): Promise<void> {
   const idempotencyKey = await idempotencyKeys.create(key, { scope: "global" });
-  await tasks.trigger<typeof buildVoiceTask>("build-voice", { siteId }, { idempotencyKey, idempotencyKeyTTL: "1h" });
+  await tasks.trigger<typeof buildVoiceTask>("build-voice", opts.rebuild ? { siteId, rebuild: true } : { siteId }, { idempotencyKey, idempotencyKeyTTL: "1h" });
 }
 
 /**

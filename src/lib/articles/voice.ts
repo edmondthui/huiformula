@@ -96,6 +96,8 @@ export interface BuildVoiceOptions {
   budget: TokenBudget;
   /** The owner's writer model; null when no key could be loaded (no AI call, `no_key`). */
   model: LanguageModel | null;
+  /** A rebuild: replaces an existing voice (never an owner-edited one) instead of filling an empty one. */
+  replaceVoice?: boolean;
   /** Injectable for tests. */
   generate?: typeof generateText;
   now?: () => Date;
@@ -138,6 +140,6 @@ export async function buildVoice(db: Db, opts: BuildVoiceOptions): Promise<Voice
   const voice = cleanDocument(parsed.data.voice, VOICE_CAP);
   const facts = cleanDocument(parsed.data.storyFacts, STORY_CAP);
   if (voice === "") return "failed";
-  await setVoiceBuilt(db, opts.siteId, voice, facts === "" ? null : facts, now());
+  await setVoiceBuilt(db, opts.siteId, voice, facts === "" ? null : facts, now(), { replaceVoice: opts.replaceVoice });
   return "built";
 }

@@ -1,7 +1,9 @@
-import { eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { AiKeySummary } from "@/components/site/ai-key-summary";
+import { VoiceStoryForm } from "@/components/site/voice-story-form";
+import { WritingSettings } from "@/components/site/writing-settings";
 import { AutoSwitches } from "@/components/site/auto-switches";
 import { ConnectionCard } from "@/components/site/connection-card";
 import { GscCard, parseGscFlash } from "@/components/site/gsc-card";
@@ -17,7 +19,9 @@ import { buildSiteView } from "@/lib/daily/view";
 import { getPaidState } from "@/lib/billing/entitlement";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
-import { siteSettings } from "@/lib/db/schema";
+import { runs, siteSettings, sites } from "@/lib/db/schema";
+import { getProfile } from "@/lib/articles/profile";
+import { siteArticleLanguage } from "@/lib/articles/write";
 import { listVerifiedProperties } from "@/lib/gsc/properties";
 import { selectGscProperty } from "@/app/(app)/sites/[siteId]/actions";
 
@@ -48,6 +52,28 @@ export function settingsFlash(query: Query, wpError?: string): { text: string; e
       return { text: `${PAUSED_SITE_LABEL}. You can turn automatic fixes off, but not on, until your plan allows this site again.`, error: true };
     case "invalid":
       return { text: "Those settings were not valid, so nothing was saved.", error: true };
+  }
+  switch (first(query.writing)) {
+    case "saved":
+      return { text: "Writing settings saved." };
+    case "invalid":
+      return { text: "Those writing settings were not valid, so nothing was saved. Use a language code such as en or pt-BR.", error: true };
+  }
+  switch (first(query.voice)) {
+    case "rebuilding":
+      return { text: "HUI is reading your site to learn your voice again. Reload in a minute." };
+    case "busy":
+      return { text: "HUI is already reading your site. Wait for it to finish.", error: true };
+    case "edited":
+      return { text: "You've edited the voice yourself, so HUI won't replace it.", error: true };
+    case "paused":
+      return { text: `${PAUSED_SITE_LABEL}. HUI can't learn your voice again until your plan allows this site.`, error: true };
+    case "no_key":
+      return { text: "Add your AI key first so HUI can learn your voice.", error: true };
+    case "failed":
+      return { text: "HUI couldn't start reading your site. Try again.", error: true };
+    case "invalid":
+      return { text: "That save was not valid, so nothing was saved.", error: true };
   }
   return null;
 }
@@ -115,6 +141,23 @@ export async function SettingsContent({
         db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId)),
       ])
     : [null, null, []];
+  const [writing] = paid
+    ? await db
+        .select({ interviewsEnabled: sites.interviewsEnabled, articlePublishStatus: sites.articlePublishStatus, articleLanguage: sites.articleLanguage })
+        .from(sites)
+        .where(eq(sites.id, siteId))
+    : [null];
+  const profile = paid ? await getProfile(db, siteId) : null;
+  const [voiceRun] = paid
+    ? await db
+        .select({ status: runs.status, error: runs.error })
+        .from(runs)
+        .where(and(eq(runs.siteId, siteId), eq(runs.type, "voice")))
+        .orderBy(sql`${runs.startedAt} desc nulls last`, desc(runs.id))
+        .limit(1)
+    : [];
+  const voiceBuilding = voiceRun?.status === "queued" || voiceRun?.status === "running";
+  const detectedLanguage = paid && writing && !writing.articleLanguage ? await siteArticleLanguage(db, siteId) : "en";
   const capabilities = connection?.status === "active" ? connection.capabilities : [];
   const flash = paid ? settingsFlash(query, ["failed", "expired"].includes(first(query.wp) ?? "") ? await readWpError() : undefined) : null;
 
@@ -144,6 +187,34 @@ export async function SettingsContent({
           <Section title="Automatic fixes" description="Fix types HUI may apply without asking you first.">
             <AutoSwitches siteId={siteId} capabilities={capabilities} autoTypes={settings[0]?.autoTypes ?? []} />
           </Section>
+          {writing && profile ? (
+            <>
+              <Section title="Writing" description="How HUI writes your articles and what happens when you approve one.">
+                <WritingSettings
+                  siteId={siteId}
+                  interviewsEnabled={writing.interviewsEnabled}
+                  articlePublishStatus={writing.articlePublishStatus}
+                  articleLanguage={writing.articleLanguage}
+                  detectedLanguage={detectedLanguage}
+                />
+              </Section>
+              <Section title="Voice and story" description="HUI reads both before every article. Edit them any time.">
+                {voiceRun?.status === "failed" && voiceRun.error ? (
+                  <Notice tone="warning" role="status" className="mb-4">{voiceRun.error}</Notice>
+                ) : null}
+                <VoiceStoryForm
+                  siteId={siteId}
+                  voice={profile.voice}
+                  story={profile.story}
+                  updatedAt={profile.updatedAt.toISOString()}
+                  full={profile.fullSince !== null}
+                  canRebuild={profile.ownerEditedAt === null}
+                  rebuildBlocked={paused ? "Rebuilding is off while this site is paused." : null}
+                  voiceBuilding={voiceBuilding}
+                />
+              </Section>
+            </>
+          ) : null}
         </>
       ) : (
         <Section title="Connection">
