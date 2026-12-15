@@ -1,6 +1,6 @@
 # Article writer with interview chat, voice and story files: design
 
-Date: 2026-12-15. Status: builder check done; for Edmond's approval.
+Date: 2026-12-15. Status: approved by Edmond, 2026-12-15.
 Parent designs: `2026-12-11-mvp-design.md` §9 (Articles), `2026-12-14-article-topics-intent-design.md` (topics, done).
 Builds on: `src/lib/articles/humanize.ts` (humanize step, built and tested, paused until this exists).
 
