@@ -174,4 +174,10 @@ describe("latestTopicsRunId", () => {
     expect(older.id).not.toBe(newer.id);
     expect(await latestTopicsRunId(db, siteId)).toBe(newer.id);
   });
+
+  it("breaks a started_at tie by id, descending", async () => {
+    const at = new Date("2026-12-12T00:00:00Z");
+    const ids = [(await run({ startedAt: at }))[0].id, (await run({ startedAt: at }))[0].id].sort();
+    expect(await latestTopicsRunId(db, siteId)).toBe(ids[1]);
+  });
 });

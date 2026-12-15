@@ -118,7 +118,7 @@ function AddTopicToggle() {
   );
 }
 
-function AddTopicForm({ siteId, filters }: { siteId: string; filters: TopicFilters }) {
+function AddTopicForm({ siteId, filters, limit }: { siteId: string; filters: TopicFilters; limit: number }) {
   return (
     <form
       id={ADD_FORM_ID}
@@ -127,6 +127,7 @@ function AddTopicForm({ siteId, filters }: { siteId: string; filters: TopicFilte
     >
       {filters.intent ? <input type="hidden" name="filterIntent" value={filters.intent} /> : null}
       {filters.status ? <input type="hidden" name="filterStatus" value={filters.status} /> : null}
+      {limit > TOPIC_PAGE ? <input type="hidden" name="filterLimit" value={limit} /> : null}
       <label className="grid gap-1 text-xs font-medium text-fog-400">
         Title
         <input name="title" required maxLength={TOPIC_LIMITS.title} className={INPUT} />
@@ -182,7 +183,9 @@ function TopicsBody({
   handedOff: boolean;
   q: string | undefined;
 }) {
-  const message = q !== undefined && Object.hasOwn(FLASH, q) ? FLASH[q] : null;
+  const message = q !== undefined && Object.hasOwn(FLASH, q) && !(q === "no_key" && !view.hasKey) ? FLASH[q] : null;
+  // What row actions, Suggest and the add form hand back so the redirect keeps the page size.
+  const actionFilters = limit > TOPIC_PAGE ? { ...filters, limit } : filters;
   const run = view.latestRun;
   const inFlight = run?.status === "queued" || run?.status === "running" || handedOff;
   // A run that failed for want of a key says the same thing as the no-key line: show it once.
@@ -226,11 +229,11 @@ function TopicsBody({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <h3 className="text-[15px] font-semibold tracking-[-0.01em]">Topics</h3>
           <div className="flex shrink-0 flex-wrap items-start gap-2">
-            <SuggestButton siteId={siteId} filters={filters} label="Suggest more topics" disabled={inFlight || !view.hasKey} />
+            <SuggestButton siteId={siteId} filters={actionFilters} label="Suggest more topics" disabled={inFlight || !view.hasKey} />
             <AddTopicToggle />
           </div>
         </div>
-        <AddTopicForm siteId={siteId} filters={filters} />
+        <AddTopicForm siteId={siteId} filters={filters} limit={limit} />
       </div>
 
       {total > 0 || filtered ? <Filters siteId={siteId} filters={filters} view={view} /> : null}
@@ -239,18 +242,20 @@ function TopicsBody({
         <div className="space-y-3">
           <ul className={`${PANEL} divide-y divide-ink-700/80`}>
             {view.topics.map((t) => (
-              <TopicRow key={t.id} siteId={siteId} topic={t} filters={filters} />
+              <TopicRow key={t.id} siteId={siteId} topic={t} filters={actionFilters} />
             ))}
           </ul>
           {view.hasMore && limit < TOPIC_PAGE_MAX ? (
             <Link href={href(siteId, filters, limit + TOPIC_PAGE)} scroll={false} className={TEXT_LINK}>
               Show more topics
             </Link>
+          ) : view.hasMore ? (
+            <p className="text-sm text-fog-400">Showing the first {TOPIC_PAGE_MAX} topics. Use the filters to narrow the list.</p>
           ) : null}
         </div>
       ) : total === 0 && !filters.intent ? (
         view.hasKey && !inFlight ? (
-          <EmptyState icon={Lightbulb} title={EMPTY_COPY} action={<SuggestButton siteId={siteId} filters={filters} label="Suggest topics" disabled={false} variant="default" />} />
+          <EmptyState icon={Lightbulb} title={EMPTY_COPY} action={<SuggestButton siteId={siteId} filters={actionFilters} label="Suggest topics" disabled={false} variant="default" />} />
         ) : null
       ) : (
         <EmptyState title={filtered ? "Nothing matches these filters." : "No suggested or accepted topics."} />

@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { cloneElement, isValidElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
@@ -35,9 +35,11 @@ vi.mock("@/lib/billing/entitlement", () => ({
 }));
 vi.mock("@/lib/dashboard/owned-site", () => ({ getOwnedSite: async () => state.site }));
 vi.mock("@/lib/ai/credentials", () => ({ getCredentialSummary: async () => state.credential }));
-vi.mock("@/app/(app)/sites/[siteId]/articles/actions", () => ({
-  acceptTopic: vi.fn(), rejectTopic: vi.fn(), restoreTopic: vi.fn(), changeIntent: vi.fn(), addTopic: vi.fn(), suggestMore: vi.fn(),
+const actions = vi.hoisted(() => ({
+  acceptTopic: vi.fn(async () => {}), rejectTopic: vi.fn(async () => {}), restoreTopic: vi.fn(async () => {}),
+  changeIntent: vi.fn(async () => {}), addTopic: vi.fn(async () => {}), suggestMore: vi.fn(async () => {}),
 }));
+vi.mock("@/app/(app)/sites/[siteId]/articles/actions", () => actions);
 
 import ArticlesPage from "@/app/(app)/sites/[siteId]/articles/page";
 import { LOCKED_COPY } from "@/components/site/locked-tab";
@@ -177,6 +179,36 @@ describe("Articles page", () => {
       expect(titles()).toHaveLength(101);
       expect(more()).toBeNull();
     });
+
+    it("at the cap with more left, shows a note instead of the link", async () => {
+      await many(1001);
+      await page({ limit: "1000" });
+      expect(titles()).toHaveLength(1000);
+      expect(more()).toBeNull();
+      expect(screen.getByText("Showing the first 1000 topics. Use the filters to narrow the list.")).toBeTruthy();
+    });
+
+    it("binds the current limit into the row actions, Suggest and the add form", async () => {
+      await many(250);
+      await page({ status: "suggested", limit: "300" });
+      const first = screen.getAllByRole("button", { name: /^Accept "/ })[0];
+      fireEvent.click(first);
+      await waitFor(() => expect(actions.acceptTopic).toHaveBeenCalled());
+      expect((actions.acceptTopic.mock.calls[0] as unknown[])[2]).toEqual({ status: "suggested", limit: 300 });
+      fireEvent.click(screen.getByRole("button", { name: "Suggest more topics" }));
+      await waitFor(() => expect(actions.suggestMore).toHaveBeenCalled());
+      expect((actions.suggestMore.mock.calls[0] as unknown[])[1]).toEqual({ status: "suggested", limit: 300 });
+      const form = screen.getByLabelText("Title").closest("form")!;
+      expect((form.querySelector('input[name="filterLimit"]') as HTMLInputElement).value).toBe("300");
+    });
+  });
+
+  it("without a key, q=no_key is not shown again (the persistent notice covers it)", async () => {
+    state.credential = null;
+    await topic("Something");
+    await page({ q: "no_key" });
+    expect(screen.getAllByText("Add your AI key in Settings to get topic suggestions.")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows the in-progress block while a topics run is running", async () => {

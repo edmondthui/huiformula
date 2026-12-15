@@ -91,7 +91,7 @@ export async function latestTopicsRunId(db: Db, siteId: string): Promise<string 
     .select({ id: runs.id })
     .from(runs)
     .where(and(eq(runs.siteId, siteId), eq(runs.type, "topics")))
-    .orderBy(sql`${runs.startedAt} desc nulls last`)
+    .orderBy(sql`${runs.startedAt} desc nulls last, ${runs.id} desc`)
     .limit(1);
   return row?.id ?? null;
 }

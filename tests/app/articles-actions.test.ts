@@ -111,6 +111,19 @@ describe("decisions", () => {
     expect(await topic(id)).toMatchObject({ status: "suggested", decidedAt: null });
   });
 
+  it("keeps a valid page size across the redirect and drops an invalid one", async () => {
+    const id = await make();
+    await expect(acceptTopic(siteId, id, { status: "suggested", limit: 300 })).rejects.toThrow(articles("accepted", "status=suggested&limit=300&"));
+    await expect(rejectTopic(siteId, id, { limit: 100 })).rejects.toThrow(articles("rejected"));
+    for (const limit of [250, 0, 1100, -100, 300.5, "300" as never, NaN])
+      await expect(restoreTopic(siteId, id, { limit })).rejects.toThrow(articles("restored"));
+  });
+
+  it("addTopic reads filterLimit", async () => {
+    await expect(addTopic(siteId, form({ title: "T", targetQuery: "q", intent: "informational", filterLimit: "300" }))).rejects.toThrow(articles("added", "limit=300&"));
+    await expect(addTopic(siteId, form({ title: "T2", targetQuery: "q2", intent: "informational", filterLimit: "abc" }))).rejects.toThrow(articles("added"));
+  });
+
   it("changeIntent sets the intent and marks it edited", async () => {
     const id = await make();
     await expect(changeIntent(siteId, id, "commercial")).rejects.toThrow(articles("intent"));
