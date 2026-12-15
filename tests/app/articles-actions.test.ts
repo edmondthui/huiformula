@@ -168,22 +168,40 @@ describe("addTopic", () => {
 
 describe("suggestMore", () => {
   it("suggestMore enqueues once and redirects q=suggesting", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(1_765_000_000_000);
-    try {
-      await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
-    } finally {
-      vi.mocked(Date.now).mockRestore();
-    }
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
     expect(trigger).toHaveBeenCalledTimes(1);
     expect(trigger).toHaveBeenCalledWith(
       "suggest-topics",
       { siteId, reason: "manual" },
-      { idempotencyKey: `key(topics:manual:${siteId}:1765000000000)`, idempotencyKeyTTL: "1h" },
+      { idempotencyKey: `key(topics:manual:${siteId}:0)`, idempotencyKeyTTL: "1h" },
     );
+  });
+
+  it("clicks before the run row exists share one idempotency key; a later run gets a new one", async () => {
+    const keyOf = (call: number) => (trigger.mock.calls[call][2] as { idempotencyKey: string }).idempotencyKey;
+    // Double click: the task has not started yet, so no runs row exists between the two calls.
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
+    expect(keyOf(0)).toBe(keyOf(1));
+    // The task started: while its row is running, the next click is refused.
+    const [run] = await db
+      .insert(runs)
+      .values({ siteId, type: "topics", mode: "paid", status: "running", tokenBudget: 1, startedAt: new Date() })
+      .returning({ id: runs.id });
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("running"));
+    expect(trigger).toHaveBeenCalledTimes(2);
+    // Once it finished, the next click is a new run with a different key.
+    await db.update(runs).set({ status: "succeeded" }).where(eq(runs.id, run.id));
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
+    expect(trigger).toHaveBeenCalledTimes(3);
+    expect(keyOf(2)).toBe(`key(topics:manual:${siteId}:1)`);
+    expect(keyOf(2)).not.toBe(keyOf(0));
   });
 
   it("refuses while a topics run is in flight", async () => {
     await topicsRun({ status: "running" });
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("running"));
+    await db.update(runs).set({ status: "queued" });
     await expect(suggestMore(siteId)).rejects.toThrow(articles("running"));
     expect(trigger).not.toHaveBeenCalled();
   });

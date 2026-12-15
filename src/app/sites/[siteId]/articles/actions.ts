@@ -111,7 +111,7 @@ export async function addTopic(siteId: string, formData: FormData): Promise<void
 
 /**
  * "Suggest more topics": one on-demand topics run, refused while one is queued or running and
- * after 3 topics runs in the last 24 hours.
+ * after 3 topics runs in the last 24 hours. The idempotency key is the 24-hour run count.
  */
 export async function suggestMore(siteId: string, filters?: ArticleFilters): Promise<void> {
   await requirePaidOwner(siteId);
@@ -120,7 +120,9 @@ export async function suggestMore(siteId: string, filters?: ArticleFilters): Pro
   if (runs.count >= SUGGEST_LIMIT) back(siteId, filters, "limit");
   let started = true;
   try {
-    await enqueueTopics(siteId, "manual", `topics:manual:${siteId}:${Date.now()}`);
+    // The run's row only exists once the task starts, so clicks before then see the same count:
+    // keyed on it, they share one idempotency key and Trigger keeps a single run.
+    await enqueueTopics(siteId, "manual", `topics:manual:${siteId}:${runs.count}`);
   } catch (err) {
     started = false;
     console.error("suggest topics hand-off failed:", err instanceof Error ? err.name : "unknown error");
