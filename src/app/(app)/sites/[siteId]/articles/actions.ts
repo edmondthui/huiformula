@@ -100,6 +100,12 @@ export async function changeIntent(siteId: string, topicId: string, intent: Inte
   back(siteId, filters, "intent");
 }
 
+/** Form-data entry for `changeIntent`: the select is named `intent`, so a plain form post saves without JavaScript. */
+export async function changeIntentForm(siteId: string, topicId: string, filters: ArticleFilters | undefined, formData: FormData): Promise<void> {
+  const intent = formData instanceof FormData ? formData.get("intent") : null;
+  await changeIntent(siteId, topicId, intent as Intent, filters);
+}
+
 const field = (formData: FormData, name: string): string | undefined => {
   const v = formData.get(name);
   return typeof v === "string" ? v : undefined;
