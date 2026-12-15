@@ -74,7 +74,7 @@ function SortHeader({
       <button
         type="button"
         onClick={() => onSort(column)}
-        className={`inline-flex items-center gap-1 rounded transition-colors duration-150 hover:text-fog-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${align === "right" ? "flex-row-reverse" : ""} ${active ? "text-fog-100" : ""}`}
+        className={`inline-flex items-center gap-1 whitespace-nowrap rounded transition-colors duration-150 hover:text-fog-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${align === "right" ? "flex-row-reverse" : ""} ${active ? "text-fog-100" : ""}`}
       >
         {label}
         <Icon aria-hidden className={`size-3.5 ${active ? "" : "opacity-40"}`} />
