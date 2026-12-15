@@ -65,7 +65,8 @@ export const briefSchema = z.object({
   summaryPoint: z.string(),
   outline: z.array(z.object({ heading: z.string(), level: z.union([z.literal(2), z.literal(3)]), notes: z.string() })),
   useFromOwner: z.array(z.string()),
-  internalLinks: z.array(z.object({ url: z.string(), anchor: z.string() })).max(LINKS_MAX),
+  // No max here: one extra link must not fail a paid step; cleanBrief keeps the first LINKS_MAX valid ones.
+  internalLinks: z.array(z.object({ url: z.string(), anchor: z.string() })),
 });
 export const draftSchema = z.object({ html: z.string() });
 export const reviewSchema = z.object({ html: z.string(), checklist: z.array(z.object({ item: z.string(), pass: z.boolean(), note: z.string() })) });
@@ -127,6 +128,7 @@ function cleanBrief(raw: Brief, crawled: Set<string>): Brief {
   for (const l of raw.internalLinks) {
     const url = l.url.trim();
     const anchor = plain(l.anchor, 120);
+    if (internalLinks.length >= LINKS_MAX) break;
     if (!crawled.has(url) || anchor === "" || seen.has(url)) continue;
     seen.add(url);
     internalLinks.push({ url, anchor });
@@ -149,6 +151,45 @@ function cleanChecklist(raw: ChecklistItem[], language: string): ChecklistItem[]
     const hit = raw.find((r) => key(r.item) === key(item));
     return hit ? { item, pass: hit.pass, note: plain(hit.note, 300) } : { item, pass: false, note: "Not checked." };
   });
+}
+
+/** origin + path, no query or fragment, trailing slash ignored; null when not a URL. */
+function linkKey(href: string, base: string): string | null {
+  try {
+    const u = new URL(href, base);
+    return `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Same-site links (relative or on the site's origin) survive only when they point at a crawled
+ * live page; any other is unwrapped, keeping its text. External links stay.
+ */
+export function unwrapUncrawledLinks(html: string, siteUrl: string, crawledUrls: string[]): string {
+  let origin: string;
+  try {
+    origin = new URL(siteUrl).origin;
+  } catch {
+    return html;
+  }
+  const crawled = new Set(crawledUrls.map((u) => linkKey(u, siteUrl)).filter((k): k is string => k !== null));
+  const $ = cheerio.load(html, null, false);
+  $("a[href]").each((_, a) => {
+    const href = ($(a).attr("href") ?? "").trim();
+    let target: URL;
+    try {
+      target = new URL(href, siteUrl);
+    } catch {
+      return;
+    }
+    if (target.origin !== origin) return;
+    const key = linkKey(href, siteUrl);
+    if (key !== null && crawled.has(key)) return;
+    $(a).replaceWith($(a).contents());
+  });
+  return sanitizeSectionHtml($.html());
 }
 
 const textOf = (html: string) => cheerio.load(html, null, false).root().text().replace(/\s+/g, " ").trim();
@@ -325,7 +366,8 @@ export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<W
   if (reviewRes.status !== "ok") return stop(stopFor(reviewRes));
   const reviewed = sanitizeSectionHtml(reviewRes.value.html);
   // The humanize guards apply to the review's rewrite too; on a problem the checklist is still kept.
-  const html = rewriteProblem(humanized.html, reviewed, quotes) === null ? reviewed : humanized.html;
+  const kept = rewriteProblem(humanized.html, reviewed, quotes) === null ? reviewed : humanized.html;
+  const html = unwrapUncrawledLinks(kept, row.siteUrl, crawl.urls);
   const checklist = cleanChecklist(reviewRes.value.checklist, language);
 
   const seoRes = await step("seo_pass", seoSchema, SEO_SYSTEM, seoPrompt(ctx, html), WRITE_OUTPUT_TOKENS.seo_pass);

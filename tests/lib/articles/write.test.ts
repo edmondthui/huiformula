@@ -6,7 +6,7 @@ import { HUMANIZE_SYSTEM } from "@/lib/articles/humanize";
 import { getProfile } from "@/lib/articles/profile";
 import { BRIEF_SYSTEM, DRAFT_SYSTEM, PROFILE_UPDATE_SYSTEM, REVIEW_SYSTEM, SEO_SYSTEM, VOICE_SYSTEM } from "@/lib/articles/prompts";
 import { ARTICLE_TOKEN_BUDGET } from "@/lib/articles/types";
-import { writeArticle, WRITE_STEP_LABELS, type WriteOutcome } from "@/lib/articles/write";
+import { briefSchema, writeArticle, WRITE_STEP_LABELS, type WriteOutcome } from "@/lib/articles/write";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, articles, articleTopics, interviewMessages, pageSnapshots, runs, runSteps, sites, siteWritingProfiles, user } from "@/lib/db/schema";
@@ -254,6 +254,38 @@ describe("writeArticle", () => {
     expect(draft).not.toContain("not-crawled");
     // Only live pages are offered to the brief.
     expect(calls.find((c) => c.step === "brief")!.prompt).not.toContain(`${ORIGIN}/gone`);
+  });
+
+  it("keeps the first 6 crawled brief links when the model returns more", async () => {
+    await db.delete(pageSnapshots);
+    await crawlRun([snap("/"), ...Array.from({ length: 8 }, (_, i) => snap(`/p${i}`))]);
+    await builtVoice();
+    const links = [
+      { url: `${ORIGIN}/nope`, anchor: "ghost" },
+      ...Array.from({ length: 8 }, (_, i) => ({ url: `${ORIGIN}/p${i}`, anchor: `page ${i}` })),
+    ];
+    const brief = { ...(defaults().brief as object), internalLinks: links };
+    // The schema itself takes any number of links, so an extra one never fails the paid step.
+    expect(briefSchema.safeParse(brief).success).toBe(true);
+    const out = await write(fakeGenerate({ brief }).generate);
+    if (out.status !== "ready") throw new Error(out.status);
+    expect(out.brief.internalLinks.map((l) => l.url)).toEqual(Array.from({ length: 6 }, (_, i) => `${ORIGIN}/p${i}`));
+  });
+
+  it("unwraps invented same-site links in the final html and keeps crawled and external ones", async () => {
+    await builtVoice();
+    const body =
+      `<p>Short answer: 14 days. Read <a href="${ORIGIN}/made-up-page">our made-up guide</a>, ` +
+      `<a href="${ORIGIN}/guides/storage/?utm=x#top">storage guide</a>, <a href="/guides/storage">relative storage</a>, ` +
+      `<a href="/invented">relative invented</a> and <a href="https://other.example/page">an outside source</a>.</p>`;
+    const { generate } = fakeGenerate({ draft: { html: body }, humanize: { html: body }, review: { html: body, checklist: CHECKLIST } });
+    const out = await write(generate);
+    if (out.status !== "ready") throw new Error(out.status);
+    expect(out.html).toBe(
+      `<p>Short answer: 14 days. Read our made-up guide, ` +
+        `<a href="${ORIGIN}/guides/storage/?utm=x#top">storage guide</a>, <a href="/guides/storage">relative storage</a>, ` +
+        `relative invented and <a href="https://other.example/page">an outside source</a>.</p>`,
+    );
   });
 
   it("sanitizes the article and falls back to a slug from the title", async () => {
