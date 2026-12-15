@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { PROPOSAL_FAILED_MESSAGE } from "@/lib/queue/copy";
+import { TOPICS_FAILED_COPY } from "@/lib/topics/copy";
 import { releaseFreeAuditClaim } from "./claim";
 import { releaseSpend, utcDay } from "./spend";
 
@@ -113,7 +114,7 @@ export async function reapStuckRuns(args: {
     failed.push(run.id);
     await notify(run.id);
   }
-  failed.push(...(await reapStuckProposals(db, now, retrieveTriggerRun)));
+  failed.push(...(await reapStuckTaskRuns(db, now, retrieveTriggerRun)));
   return { requeued, failed };
 }
 
@@ -134,25 +135,35 @@ async function stuckReason(
   return `trigger run status ${info.status}`;
 }
 
+/** Fixed owner-facing copy for a reaped task-created run, per type. */
+const TASK_RUN_FAILED_COPY = {
+  proposal: PROPOSAL_FAILED_MESSAGE,
+  topics: TOPICS_FAILED_COPY.failed,
+} as const;
+type TaskRunType = keyof typeof TASK_RUN_FAILED_COPY;
+const TASK_RUN_TYPES = Object.keys(TASK_RUN_FAILED_COPY) as TaskRunType[];
+
 /**
- * Proposal runs (owner's key) are created by the propose-changes task itself, so a row exists
- * only once its Trigger run has started. One left queued/running whose Trigger run has ended
- * (crash without onFailure), is gone, or never got capacity blocks "Propose fixes now" for the
- * site: fail it with fixed copy. Not re-triggered: the row does not record its source run. No
- * claim or spend to release. The update is guarded on the row still being queued/running.
+ * Proposal and topics runs (owner's key) are created by their own task (propose-changes,
+ * suggest-topics), so a row exists only once its Trigger run has started. One left queued/running
+ * whose Trigger run has ended (crash without onFailure), is gone, or never got capacity blocks
+ * "Propose fixes now" or the automatic topics trigger for the site: fail it with its type's fixed
+ * copy. Not re-triggered: the row does not record its payload. No claim or spend to release. The
+ * update is guarded on the row still being queued/running. MIN_AGE_MS (10 min) is already past
+ * suggest-topics's maxDuration (300s); an EXECUTING run is left alone whatever its age.
  */
-async function reapStuckProposals(
+async function reapStuckTaskRuns(
   db: Db,
   now: Date,
   retrieveTriggerRun: (triggerRunId: string) => Promise<TriggerRunInfo | null>,
 ): Promise<string[]> {
   const cutoff = new Date(now.getTime() - MIN_AGE_MS);
   const candidates = await db
-    .select({ id: runs.id, triggerRunId: runs.triggerRunId, enqueuedAt: runs.enqueuedAt })
+    .select({ id: runs.id, type: runs.type, triggerRunId: runs.triggerRunId, enqueuedAt: runs.enqueuedAt })
     .from(runs)
     .where(
       and(
-        eq(runs.type, "proposal"),
+        inArray(runs.type, TASK_RUN_TYPES),
         eq(runs.mode, "paid"),
         inArray(runs.status, ["queued", "running"]),
         or(lt(runs.enqueuedAt, cutoff), and(isNull(runs.enqueuedAt), lt(runs.startedAt, cutoff))),
@@ -170,7 +181,7 @@ async function reapStuckProposals(
     if (reason === null) continue;
     const done = await db
       .update(runs)
-      .set({ status: "failed", error: PROPOSAL_FAILED_MESSAGE, internalError: `reaper: ${reason}`, finishedAt: now })
+      .set({ status: "failed", error: TASK_RUN_FAILED_COPY[run.type as TaskRunType], internalError: `reaper: ${reason}`, finishedAt: now })
       .where(and(eq(runs.id, run.id), inArray(runs.status, ["queued", "running"])))
       .returning({ id: runs.id });
     if (done.length === 0) continue;

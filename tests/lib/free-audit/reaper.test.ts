@@ -6,6 +6,7 @@ import { freeAuditClaims, platformSpendDaily, runs, sites } from "@/lib/db/schem
 import { requestFreeAudit, FREE_TOKEN_BUDGET } from "@/lib/free-audit/gate";
 import { REAPED_NON_FREE_MESSAGE, REAPED_RUN_MESSAGE, reapStuckRuns, type TriggerRunInfo } from "@/lib/free-audit/reaper";
 import { PROPOSAL_FAILED_MESSAGE } from "@/lib/queue/copy";
+import { TOPICS_FAILED_COPY } from "@/lib/topics/enqueue";
 
 const NOW = new Date("2026-12-12T12:00:00Z");
 const minsAgo = (m: number) => new Date(NOW.getTime() - m * 60_000);
@@ -313,5 +314,26 @@ describe("reapStuckRuns: runs on the owner's key (paid)", () => {
     expect(await reap()).toEqual({ requeued: [], failed: [] });
     await db.update(runs).set({ startedAt: minsAgo(20), enqueuedAt: minsAgo(20) }).where(eq(runs.id, recent));
     expect((await reap()).failed).toEqual([recent]);
+  });
+
+  it("a topics run left running after its Trigger run ended is failed with the topics copy; an executing one is left", async () => {
+    const stuck = await paidRun({ type: "topics", status: "running", claimedBy: "run_t", startedAt: minsAgo(30), enqueuedAt: minsAgo(30) });
+    info = { status: "EXECUTING", createdAt: minsAgo(30) };
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    info = { status: "CRASHED", createdAt: minsAgo(30) };
+    expect(await reap()).toEqual({ requeued: [], failed: [stuck] });
+    const run = await get(stuck);
+    expect(run).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY.failed });
+    expect(run.internalError).toContain("reaper:");
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a recent topics run is never touched; once old, a gone Trigger run (404) counts as stuck", async () => {
+    const recent = await paidRun({ type: "topics", status: "running", startedAt: minsAgo(5), enqueuedAt: minsAgo(5) });
+    info = null;
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    await db.update(runs).set({ startedAt: minsAgo(20), enqueuedAt: minsAgo(20) }).where(eq(runs.id, recent));
+    expect((await reap()).failed).toEqual([recent]);
+    expect(await get(recent)).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY.failed });
   });
 });

@@ -6,7 +6,7 @@ import { getModel } from "@/lib/ai/providers";
 import { isRetryableError } from "@/lib/audit/pipeline";
 import { db } from "@/lib/db/client";
 import { runs, sites } from "@/lib/db/schema";
-import { TOPICS_FAILED_COPY } from "@/lib/topics/enqueue";
+import { TOPICS_FAILED_COPY } from "@/lib/topics/copy";
 import { suggestTopics, TOPICS_TOKEN_BUDGET } from "@/lib/topics/suggest";
 
 const MAX_ATTEMPTS = 2;

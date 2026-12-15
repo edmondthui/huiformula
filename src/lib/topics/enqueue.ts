@@ -3,16 +3,9 @@ import { and, eq, inArray } from "drizzle-orm";
 import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, runs, sites } from "@/lib/db/schema";
-import type { TopicsOutcome } from "@/lib/topics/suggest";
 import type { suggestTopicsTask } from "@/trigger/suggest-topics";
 
-/** Fixed, owner-facing copy for a topics run that ended without suggestions (never provider text). */
-export const TOPICS_FAILED_COPY: Record<Exclude<TopicsOutcome, "ran">, string> = {
-  no_key: "Add your AI key in Settings to get topic suggestions.",
-  over_cap: "Your monthly AI token cap is reached. Topics will be suggested again next month or when you raise the cap.",
-  budget_hit: "Topic suggestions stopped at their token budget. Try again.",
-  failed: "Topic suggestions didn't finish. Try again.",
-};
+export { TOPICS_FAILED_COPY } from "@/lib/topics/copy";
 
 /** Hands a site to the `suggest-topics` task. The global key lives one hour: a double submit runs once. */
 export async function enqueueTopics(siteId: string, reason: "auto" | "manual", key: string): Promise<void> {
