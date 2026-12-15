@@ -38,6 +38,7 @@ vi.mock("@/lib/ai/credentials", () => ({ getCredentialSummary: async () => state
 vi.mock("@/app/(app)/sites/[siteId]/articles/actions", () => ({
   acceptTopic: vi.fn(), rejectTopic: vi.fn(), restoreTopic: vi.fn(), changeIntent: vi.fn(), addTopic: vi.fn(), suggestMore: vi.fn(), writeArticleAction: vi.fn(),
 }));
+vi.mock("@/app/(app)/sites/[siteId]/articles/[articleId]/actions", () => ({ discard: vi.fn() }));
 
 import ArticlesPage from "@/app/(app)/sites/[siteId]/articles/page";
 import { LOCKED_COPY } from "@/components/site/locked-tab";

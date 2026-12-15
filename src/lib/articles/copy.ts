@@ -42,3 +42,6 @@ export const INTERVIEW_NOT_SENT_COPY = "That didn't send. Check your connection 
 
 /** Shown while the site's voice is learned, before the opening question. */
 export const VOICE_WAIT_COPY = "Reading your site to learn your voice…";
+
+/** Asked before an interview is discarded (article page and topic row). */
+export const DISCARD_CONFIRM = "Discard this interview? Your answers here are deleted.";

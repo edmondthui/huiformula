@@ -13,6 +13,8 @@ const actions = vi.hoisted(() => ({
   writeArticleAction: vi.fn(async () => {}),
 }));
 vi.mock("@/app/(app)/sites/[siteId]/articles/actions", () => actions);
+const articleActions = vi.hoisted(() => ({ discard: vi.fn(async () => {}) }));
+vi.mock("@/app/(app)/sites/[siteId]/articles/[articleId]/actions", () => articleActions);
 
 import { TopicRow } from "@/components/site/topic-row";
 
@@ -124,6 +126,24 @@ describe("TopicRow", () => {
     expect(screen.getByRole("link", { name: `Open the article for "${T}"` })).toHaveAttribute("href", "/sites/s1/articles/a1");
     expect(button("Write article for")).toBeNull();
     expect(button("Reject")).toBeNull();
+  });
+
+  it("an interview in progress can be discarded from the row, after a confirm", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    show({ status: "accepted", article: { id: "a1", status: "interviewing" } });
+    const discard = screen.getByRole("button", { name: `Discard the interview for "${T}"` });
+    fireEvent.click(discard);
+    expect(confirm).toHaveBeenCalledWith("Discard this interview? Your answers here are deleted.");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(articleActions.discard).not.toHaveBeenCalled();
+    fireEvent.click(discard);
+    await waitFor(() => expect(articleActions.discard).toHaveBeenCalledWith("s1", "a1", expect.anything()));
+    confirm.mockRestore();
+  });
+
+  it("only an interview in progress offers Discard", () => {
+    show({ status: "accepted", article: { id: "a1", status: "ready" } });
+    expect(screen.queryByRole("button", { name: `Discard the interview for "${T}"` })).toBeNull();
   });
 
   it("a manual topic without a reason says you added it", () => {

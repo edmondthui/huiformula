@@ -171,6 +171,26 @@ describe("ArticleChat", () => {
     expect(body(fetchMock.mock.calls[1])).toEqual({ message: null });
   });
 
+  it("a reply that was only the ready-to-write call (no text) is not a failure", async () => {
+    const s = controlledStream();
+    fetchMock.mockResolvedValueOnce(s.response);
+    show();
+    fireEvent.change(composer(), { target: { value: "That's everything." } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await act(async () => s.close());
+    await waitFor(() => expect(router.refresh).toHaveBeenCalled());
+    expect(screen.queryByText(INTERVIEW_FAILED_COPY)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("ready to write after the owner's last answer: no failure, composer closed, Write it now offered", () => {
+    show({ messages: [opening, { id: "m2", role: "owner", content: "That's everything." }], readyToWrite: true, needsReply: false });
+    expect(screen.queryByText(INTERVIEW_FAILED_COPY)).toBeNull();
+    expect(composer().disabled).toBe(true);
+    expect(screen.getByText("I have what I need. Write the article?")).toBeTruthy();
+  });
+
   it("a request that never reached HUI gives the text back", async () => {
     fetchMock.mockRejectedValueOnce(new TypeError("network"));
     show();

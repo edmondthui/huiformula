@@ -108,7 +108,7 @@ export async function buildArticleView(db: Db, siteId: string, articleId: string
 
   const [messages, pending, [profile], [connection], progress] = await Promise.all([
     db
-      .select({ id: interviewMessages.id, role: interviewMessages.role, content: interviewMessages.content })
+      .select({ id: interviewMessages.id, role: interviewMessages.role, content: interviewMessages.content, createdAt: interviewMessages.createdAt })
       .from(interviewMessages)
       .where(eq(interviewMessages.articleId, articleId))
       .orderBy(asc(interviewMessages.createdAt), asc(interviewMessages.id)),
@@ -118,13 +118,18 @@ export async function buildArticleView(db: Db, siteId: string, articleId: string
     progressFor(db, row.status, row.runId),
   ]);
 
+  // A reply that was only the `ready_to_write` call stores no message: the owner's answer stays last,
+  // but nothing is owed when the interviewer said it had enough after that answer.
+  const lastOwnerAt = messages.findLast((m) => m.role === "owner")?.createdAt ?? null;
+  const answeredByReady = row.readyToWriteAt !== null && lastOwnerAt !== null && row.readyToWriteAt >= lastOwnerAt;
+
   return {
     id: row.id,
     status: row.status,
     topic: { title: row.topicTitle, intent: row.intent },
-    messages,
+    messages: messages.map(({ id, role, content }) => ({ id, role, content })),
     readyToWrite: row.readyToWriteAt !== null,
-    needsReply: pending,
+    needsReply: pending && !answeredByReady,
     voiceBuilt: profile?.voiceBuiltAt != null,
     progress,
     title: row.title,

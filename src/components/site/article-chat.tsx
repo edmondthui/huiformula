@@ -11,7 +11,7 @@ import { AutoRefresh } from "@/components/site/auto-refresh";
 import { IntentBadge } from "@/components/site/intent-badge";
 import { Spinner } from "@/components/site/run-now-button";
 import { discard, writeNow } from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
-import { INTERVIEW_FAILED_COPY, INTERVIEW_NOT_SENT_COPY, INTERVIEW_REFUSAL_COPY, VOICE_WAIT_COPY } from "@/lib/articles/copy";
+import { DISCARD_CONFIRM, INTERVIEW_FAILED_COPY, INTERVIEW_NOT_SENT_COPY, INTERVIEW_REFUSAL_COPY, VOICE_WAIT_COPY } from "@/lib/articles/copy";
 import { OWNER_MESSAGE_MAX } from "@/lib/articles/types";
 import type { ArticleMessage } from "@/lib/dashboard/article";
 import type { Intent } from "@/lib/topics/types";
@@ -95,7 +95,7 @@ function DiscardButton({ siteId, articleId, disabled }: { siteId: string; articl
     <form
       action={discard.bind(null, siteId, articleId)}
       onSubmit={(e) => {
-        if (!window.confirm("Discard this interview? Your answers here are deleted.")) e.preventDefault();
+        if (!window.confirm(DISCARD_CONFIRM)) e.preventDefault();
       }}
     >
       <Button type="submit" size="sm" variant="ghost" disabled={disabled}>
@@ -188,10 +188,14 @@ export function ArticleChat({ siteId, articleId, topic, messages, readyToWrite, 
       } catch {
         broke = true;
       }
-      if (broke || text.trim() === "") {
+      if (broke) {
         // The answer (if any) was saved; the reply wasn't. Try again asks for it without resending.
         setTurn(null);
         setFailed(true);
+      } else if (text.trim() === "") {
+        // Ended normally with no text (a reply that was only the ready-to-write call): the refreshed
+        // page says what happened (the ready banner, or Try again when the server owes a reply).
+        setTurn(null);
       } else {
         setTurn((t) => (t ? { ...t, text, streaming: false } : t));
       }
@@ -231,7 +235,9 @@ export function ArticleChat({ siteId, articleId, topic, messages, readyToWrite, 
     endRef.current?.scrollIntoView?.({ block: "end" });
   }, [messages.length, streamedText]);
 
-  const canType = !streaming && !showRetry && !waitingForVoice && messages.length > 0;
+  // The interviewer has enough and owes no reply to the last answer: the next step is Write it now.
+  const awaitingWrite = readyToWrite && messages.at(-1)?.role === "owner";
+  const canType = !streaming && !showRetry && !waitingForVoice && !awaitingWrite && messages.length > 0;
   const submit = () => {
     const text = draft.trim();
     if (!canType || text === "") return;

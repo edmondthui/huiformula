@@ -7,8 +7,10 @@ import { Badge, SELECT, type Tone } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
 import { ARTICLE_STATUS_BADGE } from "@/components/site/article-status";
 import { INTENT_CLASS } from "@/components/site/intent-badge";
+import { DISCARD_CONFIRM } from "@/lib/articles/copy";
 import { cn } from "@/lib/utils";
 import { acceptTopic, changeIntent, rejectTopic, restoreTopic, writeArticleAction, type ArticleFilters } from "@/app/(app)/sites/[siteId]/articles/actions";
+import { discard } from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
 import type { TopicRowData } from "@/lib/dashboard/topics";
 import { INTENT_HINTS, INTENT_LABELS, INTENTS, isIntent, type Intent, type TopicStatus } from "@/lib/topics/types";
 
@@ -124,6 +126,18 @@ export function TopicRow({ siteId, topic, filters }: { siteId: string; topic: To
             >
               Open
             </Link>
+            {article.status === "interviewing" ? (
+              <form
+                action={discard.bind(null, siteId, article.id)}
+                onSubmit={(e) => {
+                  if (!window.confirm(DISCARD_CONFIRM)) e.preventDefault();
+                }}
+              >
+                <SubmitButton variant="outline" label={`Discard the interview for "${topic.title}"`}>
+                  Discard
+                </SubmitButton>
+              </form>
+            ) : null}
           </>
         ) : null}
         {(status === "suggested" || status === "accepted") && !article ? (
