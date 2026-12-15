@@ -117,6 +117,19 @@ describe("ReportView", () => {
     expect(within(screen.getByRole("alert")).queryByRole("link", { name: /free audit/i })).toBeNull();
   });
 
+  it("pitches the plans to an account without paid access", () => {
+    render(<ReportView report={baseReport} />);
+    expect(screen.getByRole("heading", { name: "Fix these automatically with HUI" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "See what is coming" }).getAttribute("href")).toBe("/pricing");
+  });
+
+  it("sends a subscriber to the site's fixes to apply the action plan", () => {
+    render(<ReportView report={baseReport} fixesHref="/sites/s1/queue" />);
+    expect(screen.getByRole("heading", { name: "Apply your action plan" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Review fixes" }).getAttribute("href")).toBe("/sites/s1/queue");
+    expect(screen.queryByRole("link", { name: "See what is coming" })).toBeNull();
+  });
+
   it("marks a partly assessed category instead of Not measured", () => {
     render(
       <ReportView

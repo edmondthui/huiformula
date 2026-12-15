@@ -67,7 +67,11 @@ function NoEvidenceNotice({ report, kind }: { report: AuditReportView; kind: NoE
   );
 }
 
-export function ReportView({ report }: { report: AuditReportView }) {
+/**
+ * `fixesHref`: the owner's fixes page when the account has paid access. The closing box then
+ * sends them to apply the action plan instead of pitching the plans.
+ */
+export function ReportView({ report, fixesHref = null }: { report: AuditReportView; fixesHref?: string | null }) {
   const entryFor = (category: (typeof CATEGORY_ORDER)[number]) => report.notMeasured.find((n) => n.category === category);
   return (
     <div className="space-y-8">
@@ -111,15 +115,26 @@ export function ReportView({ report }: { report: AuditReportView }) {
         <div aria-hidden className="pointer-events-none absolute inset-0 opacity-90" style={{ background: "radial-gradient(70% 100% at 50% 0%, rgba(155,253,92,0.14) 0%, transparent 65%)" }} />
         <div aria-hidden className="grid-lines absolute inset-0 opacity-40" />
         <div className="relative">
-        <h2 className="text-2xl font-semibold sm:text-3xl">Fix these automatically with HUI</h2>
-        <p className="mt-2 max-w-prose text-sm leading-relaxed text-fog-400">
-          HUI can apply the safe fixes to your site, with your approval, and keep checking it every day.
-        </p>
+        {fixesHref ? (
+          <>
+            <h2 className="text-2xl font-semibold sm:text-3xl">Apply your action plan</h2>
+            <p className="mt-2 max-w-prose text-sm leading-relaxed text-fog-400">
+              HUI turns this plan into fixes for your site. Review them and approve the ones you want applied.
+            </p>
+          </>
+        ) : (
+          <>
+            <h2 className="text-2xl font-semibold sm:text-3xl">Fix these automatically with HUI</h2>
+            <p className="mt-2 max-w-prose text-sm leading-relaxed text-fog-400">
+              HUI can apply the safe fixes to your site, with your approval, and keep checking it every day.
+            </p>
+          </>
+        )}
         <Link
-          href="/pricing"
+          href={fixesHref ?? "/pricing"}
           className="mt-6 inline-flex h-11 items-center rounded-full bg-accent-500 px-6 text-sm font-medium text-ink-950 transition-colors hover:bg-accent-400"
         >
-          See what is coming
+          {fixesHref ? "Review fixes" : "See what is coming"}
         </Link>
         </div>
       </footer>

@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { AuditProgress } from "@/components/audit-progress";
 import { ReportView } from "@/components/report/report-view";
 import { getSessionUser } from "@/lib/auth/auth";
+import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { isSkippedRun } from "@/lib/daily/run-display";
 import { db } from "@/lib/db/client";
 import { realtimeForRun } from "@/lib/realtime/token";
@@ -24,8 +25,9 @@ export async function AuditContent({ runId, siteId, path }: { runId: string; sit
   // A paid audit skipped because its site was paused has no report: say so, never "loading".
   const skipped = isSkippedRun(run);
   if (run.status === "succeeded" && !skipped) {
-    const report = await buildReportView(db, runId);
-    if (report) return <ReportView report={report} />;
+    const [report, entitlement] = await Promise.all([buildReportView(db, runId), getAccountEntitlement(db, user)]);
+    const fixesHref = hasPaidAccess(entitlement) ? `/sites/${run.siteId}/queue` : null;
+    if (report) return <ReportView report={report} fixesHref={fixesHref} />;
   }
   const live = run.status === "queued" || run.status === "running";
   const realtime = live ? await realtimeForRun(run.triggerRunId) : null;
