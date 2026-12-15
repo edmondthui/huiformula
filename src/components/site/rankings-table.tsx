@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronUp, Search } from "lucide-react";
 import { useState } from "react";
 import { Badge, INPUT } from "@/components/app/ui";
 import type { RankingRow } from "@/lib/dashboard/rankings";
@@ -14,6 +14,74 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "21+", label: "21+" },
   { id: "opportunities", label: "Opportunities" },
 ];
+
+type SortKey = "query" | "page" | "clicks" | "impressions" | "position" | "change";
+type SortDir = "asc" | "desc";
+type Sort = { key: SortKey; dir: SortDir };
+
+/** First-click direction per column: text A to Z, counts largest first, position best (lowest) first, change biggest gain first. */
+const FIRST_DIR: Record<SortKey, SortDir> = { query: "asc", page: "asc", clicks: "desc", impressions: "desc", position: "asc", change: "desc" };
+
+/** The server sends rows by clicks, then impressions, both descending: that is the starting sort. */
+const DEFAULT_SORT: Sort = { key: "clicks", dir: "desc" };
+
+/** Positions gained since the previous period (positive = moved up), or null when there is nothing to compare. */
+function changeOf(row: RankingRow): number | null {
+  return typeof row.previous === "object" ? row.previous.position - row.position : null;
+}
+
+function sortRows(rows: RankingRow[], { key, dir }: Sort): RankingRow[] {
+  const sign = dir === "asc" ? 1 : -1;
+  // Array.prototype.sort is stable, so ties keep the server's clicks-then-impressions order.
+  return [...rows].sort((a, b) => {
+    switch (key) {
+      case "query":
+        return sign * a.query.localeCompare(b.query);
+      case "page":
+        return sign * a.page.localeCompare(b.page);
+      case "change": {
+        const ca = changeOf(a);
+        const cb = changeOf(b);
+        // Rows with no comparison stay at the bottom whichever way the column is sorted.
+        if (ca === null || cb === null) return ca === null ? (cb === null ? 0 : 1) : -1;
+        return sign * (ca - cb);
+      }
+      default:
+        return sign * (a[key] - b[key]);
+    }
+  });
+}
+
+function SortHeader({
+  label,
+  column,
+  sort,
+  onSort,
+  align = "left",
+  className,
+}: {
+  label: string;
+  column: SortKey;
+  sort: Sort;
+  onSort: (key: SortKey) => void;
+  align?: "left" | "right";
+  className: string;
+}) {
+  const active = sort.key === column;
+  const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ChevronUp : ChevronDown;
+  return (
+    <th scope="col" aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"} className={`${className} font-medium`}>
+      <button
+        type="button"
+        onClick={() => onSort(column)}
+        className={`inline-flex items-center gap-1 rounded transition-colors duration-150 hover:text-fog-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${align === "right" ? "flex-row-reverse" : ""} ${active ? "text-fog-100" : ""}`}
+      >
+        {label}
+        <Icon aria-hidden className={`size-3.5 ${active ? "" : "opacity-40"}`} />
+      </button>
+    </th>
+  );
+}
 
 function Change({ row }: { row: RankingRow }) {
   const prev = row.previous;
@@ -44,12 +112,16 @@ function pagePath(page: string): string {
 export function RankingsTable({ rows, truncated = false }: { rows: RankingRow[]; truncated?: boolean }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
+  const onSort = (key: SortKey) =>
+    setSort((cur) => (cur.key === key ? { key, dir: cur.dir === "asc" ? "desc" : "asc" } : { key, dir: FIRST_DIR[key] }));
   const needle = search.trim().toLowerCase();
-  const shown = rows.filter(
+  const filtered = rows.filter(
     (r) =>
       (filter === "all" || (filter === "opportunities" ? r.opportunity : r.band === filter)) &&
       (needle === "" || r.query.toLowerCase().includes(needle) || r.page.toLowerCase().includes(needle)),
   );
+  const shown = sortRows(filtered, sort);
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -83,12 +155,12 @@ export function RankingsTable({ rows, truncated = false }: { rows: RankingRow[];
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0 z-10 bg-ink-900 text-xs text-fog-400 shadow-[inset_0_-1px_0_var(--color-ink-700)]">
             <tr>
-              <th scope="col" className="px-5 py-2.5 font-medium">Query</th>
-              <th scope="col" className="px-3 py-2.5 font-medium">Page</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Clicks</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Impressions</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Avg. position</th>
-              <th scope="col" className="px-5 py-2.5 font-medium">Change</th>
+              <SortHeader label="Query" column="query" sort={sort} onSort={onSort} className="px-5 py-2.5" />
+              <SortHeader label="Page" column="page" sort={sort} onSort={onSort} className="px-3 py-2.5" />
+              <SortHeader label="Clicks" column="clicks" sort={sort} onSort={onSort} align="right" className="px-3 py-2 text-right" />
+              <SortHeader label="Impressions" column="impressions" sort={sort} onSort={onSort} align="right" className="px-3 py-2 text-right" />
+              <SortHeader label="Avg. position" column="position" sort={sort} onSort={onSort} align="right" className="px-3 py-2 text-right" />
+              <SortHeader label="Change" column="change" sort={sort} onSort={onSort} className="px-5 py-2.5" />
             </tr>
           </thead>
           <tbody className="divide-y divide-ink-700/60">

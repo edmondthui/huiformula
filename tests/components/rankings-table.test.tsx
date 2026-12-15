@@ -49,4 +49,55 @@ describe("RankingsTable", () => {
     rerender(<RankingsTable rows={rows} />);
     expect(screen.queryByText("Showing Google's top 1,000 rows for this period.")).toBeNull();
   });
+
+  describe("sorting by column header", () => {
+    const queries = () => bodyRows().map((row) => within(row).getAllByRole("cell")[0].textContent!.replace("Opportunity", ""));
+    const header = (name: string) => screen.getByRole("columnheader", { name: new RegExp(`^${name}`) });
+    const sortButton = (name: string) => within(header(name)).getByRole("button");
+
+    it("starts in the server's order, marked as clicks descending", () => {
+      render(<RankingsTable rows={rows} />);
+      expect(queries()).toEqual(["blue shoes", "red shoes", "green hats", "tiny"]);
+      expect(header("Clicks").getAttribute("aria-sort")).toBe("descending");
+      expect(header("Query").getAttribute("aria-sort")).toBe("none");
+    });
+
+    it("sorts by average position best first, then reverses on a second click", () => {
+      render(<RankingsTable rows={rows} />);
+      fireEvent.click(sortButton("Avg. position"));
+      expect(queries()).toEqual(["blue shoes", "red shoes", "green hats", "tiny"]);
+      expect(header("Avg. position").getAttribute("aria-sort")).toBe("ascending");
+      expect(header("Clicks").getAttribute("aria-sort")).toBe("none");
+      fireEvent.click(sortButton("Avg. position"));
+      expect(queries()).toEqual(["tiny", "green hats", "red shoes", "blue shoes"]);
+      expect(header("Avg. position").getAttribute("aria-sort")).toBe("descending");
+    });
+
+    it("sorts numbers largest first and text A to Z on the first click", () => {
+      const mixed = [r("b", { impressions: 10 }), r("c", { impressions: 30 }), r("a", { impressions: 20 })];
+      render(<RankingsTable rows={mixed} />);
+      fireEvent.click(sortButton("Impressions"));
+      expect(queries()).toEqual(["c", "a", "b"]);
+      fireEvent.click(sortButton("Query"));
+      expect(queries()).toEqual(["a", "b", "c"]);
+      fireEvent.click(sortButton("Query"));
+      expect(queries()).toEqual(["c", "b", "a"]);
+    });
+
+    it("sorts by change biggest gain first and keeps unmeasured rows last in both directions", () => {
+      render(<RankingsTable rows={rows} />);
+      fireEvent.click(sortButton("Change"));
+      expect(queries()).toEqual(["red shoes", "blue shoes", "green hats", "tiny"]);
+      fireEvent.click(sortButton("Change"));
+      expect(queries()).toEqual(["blue shoes", "red shoes", "green hats", "tiny"]);
+    });
+
+    it("keeps the sort while filtering", () => {
+      render(<RankingsTable rows={rows} />);
+      fireEvent.click(sortButton("Avg. position"));
+      fireEvent.click(sortButton("Avg. position"));
+      fireEvent.click(screen.getByRole("button", { name: "Opportunities" }));
+      expect(queries()).toEqual(["green hats", "red shoes"]);
+    });
+  });
 });
