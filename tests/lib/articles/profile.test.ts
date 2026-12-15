@@ -147,6 +147,19 @@ describe("setVoiceBuilt", () => {
     expect((await getProfile(db, siteId)).voice).toBe("existing");
   });
 
+  it("marks bootstrap facts as added from the site", async () => {
+    await setVoiceBuilt(db, siteId, null, "Founded 2019", at);
+    expect((await getProfile(db, siteId)).story).toBe("\n\n<!-- added from site: your site, 2026-12-15 -->\nFounded 2019");
+  });
+
+  it("a second call does not append the facts again", async () => {
+    await setVoiceBuilt(db, siteId, "plain", "Founded 2019", at);
+    await setVoiceBuilt(db, siteId, "plain", "Founded 2019", new Date("2026-12-16T10:00:00Z"));
+    const p = await getProfile(db, siteId);
+    expect(p.story.match(/Founded 2019/g)).toHaveLength(1);
+    expect(p.voiceBuiltAt?.getTime()).toBe(new Date("2026-12-16T10:00:00Z").getTime());
+  });
+
   it("sets voiceBuiltAt even with nothing to write", async () => {
     await setVoiceBuilt(db, siteId, null, null, at);
     expect((await getProfile(db, siteId)).voiceBuiltAt?.getTime()).toBe(at.getTime());

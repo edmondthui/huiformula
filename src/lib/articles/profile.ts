@@ -35,9 +35,10 @@ export async function getProfile(db: Db, siteId: string): Promise<WritingProfile
   return toProfile(row);
 }
 
-function block(text: string, marker: { topicTitle: string; date: string }): string {
+/** `label` completes "added from <label>: <title>, <date>". */
+function block(text: string, marker: { topicTitle: string; date: string }, label: "interview" | "site" = "interview"): string {
   const title = marker.topicTitle.replace(/[\r\n]+/g, " ").replace(/-->/g, "").replace(/--/g, "-").trim();
-  return `\n\n<!-- added from interview: ${title}, ${marker.date} -->\n${text.trim()}`;
+  return `\n\n<!-- added from ${label}: ${title}, ${marker.date} -->\n${text.trim()}`;
 }
 
 async function appendOne(db: Db, siteId: string, field: "voice" | "story", addition: string): Promise<AppendResult> {
@@ -95,17 +96,26 @@ export async function saveOwnerProfile(
   return { ok: false, reason: "stale", current: await getProfile(db, siteId) };
 }
 
-/** Bootstrap result: voice only into an untouched empty voice; story facts are appended. */
+/**
+ * Bootstrap result: voice only into an untouched empty voice; story facts are appended only the
+ * first time (voiceBuiltAt null). One transaction, so a failure cannot leave facts appended
+ * without voiceBuiltAt set (a retry would append them twice).
+ */
 export async function setVoiceBuilt(db: Db, siteId: string, voice: string | null, storyFacts: string | null, at: Date): Promise<void> {
   await getProfile(db, siteId);
-  const text = voice?.trim();
-  if (text && text.length <= VOICE_CAP) {
-    await db
-      .update(t)
-      .set({ voice: text, updatedAt: nextUpdatedAt })
-      .where(and(eq(t.siteId, siteId), eq(t.voice, ""), isNull(t.ownerEditedAt)));
-  }
-  const facts = storyFacts?.trim();
-  if (facts) await appendOne(db, siteId, "story", block(facts, { topicTitle: "your site", date: at.toISOString().slice(0, 10) }).replace("added from interview", "added from site"));
-  await db.update(t).set({ voiceBuiltAt: at }).where(eq(t.siteId, siteId));
+  await db.transaction(async (tx) => {
+    const [row] = await tx.select({ builtAt: t.voiceBuiltAt }).from(t).where(eq(t.siteId, siteId)).for("update");
+    const text = voice?.trim();
+    if (text && text.length <= VOICE_CAP) {
+      await tx
+        .update(t)
+        .set({ voice: text, updatedAt: nextUpdatedAt })
+        .where(and(eq(t.siteId, siteId), eq(t.voice, ""), isNull(t.ownerEditedAt)));
+    }
+    const facts = storyFacts?.trim();
+    if (facts && row?.builtAt === null) {
+      await appendOne(tx, siteId, "story", block(facts, { topicTitle: "your site", date: at.toISOString().slice(0, 10) }, "site"));
+    }
+    await tx.update(t).set({ voiceBuiltAt: at }).where(eq(t.siteId, siteId));
+  });
 }
