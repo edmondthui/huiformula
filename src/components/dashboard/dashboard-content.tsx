@@ -50,7 +50,7 @@ export function DashboardView({ cards, paid, inactive = false, add }: { cards: S
     <div className="space-y-6 short:space-y-4 tiny:space-y-3 squat:space-y-4">
       <h1 className="font-heading text-2xl font-semibold">Your sites</h1>
       {inactive ? <InactiveNotice /> : null}
-      <ul className="space-y-4 short:space-y-3 tiny:space-y-2 squat:space-y-3">
+      <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3 short:gap-3 tiny:gap-2 squat:gap-3">
         {cards.map((c) => (
           <SiteCard key={c.siteId} card={c} />
         ))}
