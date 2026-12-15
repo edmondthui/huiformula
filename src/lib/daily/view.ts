@@ -2,6 +2,7 @@ import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
 import { isGscBetaUser } from "@/lib/gsc/oauth";
+import { displayRunStatus, isSkippedRun, type DisplayRunStatus } from "./run-display";
 import type { DailyReadout } from "./readout-types";
 
 const MISSED_AFTER_MS = 48 * 3_600_000;
@@ -29,6 +30,19 @@ export interface SiteView {
   scoreTrend: { localDate: string; score: number | null; partial: boolean }[];
   missedRun: { lastSuccessAt: string | null; lastFailure: string | null } | null;
   gsc: { state: GscUiState; property: string | null; googleEmail: string | null };
+  /** The site's newest daily run (any status), so the Overview can show one in progress or one that just failed. */
+  latestRun: { runId: string; localDate: string; status: DisplayRunStatus; error: string | null } | null;
+}
+
+/** The readout of one succeeded daily run of this site, or null (wrong site, not finished, skipped, malformed id). */
+export async function readoutForRun(db: Db, siteId: string, runId: string): Promise<DailyReadout | null> {
+  if (!UUID.test(runId)) return null;
+  const [row] = await db
+    .select({ data: dailyReadouts.data })
+    .from(runs)
+    .innerJoin(dailyReadouts, eq(dailyReadouts.runId, runs.id))
+    .where(and(eq(runs.id, runId), eq(runs.siteId, siteId), eq(runs.type, "daily"), eq(runs.status, "succeeded")));
+  return row ? (row.data as DailyReadout) : null;
 }
 
 /**
@@ -67,6 +81,17 @@ export async function buildSiteView(db: Db, siteId: string, accountId: string, n
     missedRun = { lastSuccessAt: last?.toISOString() ?? null, lastFailure: relevant ? failed.error : null };
   }
 
+  const [newest] = await db
+    .select({ id: runs.id, localDate: runs.localDate, status: runs.status, error: runs.error })
+    .from(runs)
+    .where(and(eq(runs.siteId, siteId), eq(runs.type, "daily")))
+    .orderBy(desc(runs.localDate))
+    .limit(1);
+  const latestRun: SiteView["latestRun"] =
+    newest && !isSkippedRun(newest)
+      ? { runId: newest.id, localDate: newest.localDate ?? "", status: displayRunStatus(newest), error: newest.status === "failed" ? newest.error : null }
+      : null;
+
   const [conn] = await db.select().from(gscConnections).where(eq(gscConnections.siteId, siteId));
   let state: GscUiState;
   if (conn) state = conn.status !== "active" ? "revoked" : conn.property ? "connected" : "pick_property";
@@ -83,5 +108,6 @@ export async function buildSiteView(db: Db, siteId: string, accountId: string, n
       .reverse(),
     missedRun,
     gsc: { state, property: conn?.property ?? null, googleEmail: conn?.googleEmail ?? null },
+    latestRun,
   };
 }

@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
 import { LoopSettingsForm } from "@/components/site/loop-settings-form";
 import { formatDate } from "@/components/site/readout";
 import { FullAuditButton } from "@/components/site/full-audit-button";
 import { GatedTab } from "@/components/site/gated-tab";
+import { RunInProgress } from "@/components/site/run-in-progress";
+import { RunNowButton } from "@/components/site/run-now-button";
 import { NO_KEY_AUDIT_MESSAGE, OVER_CAP_AUDIT_MESSAGE } from "@/lib/audit/paid-copy";
 import { buildFullAuditState } from "@/lib/dashboard/full-audit";
 import { buildLoopView } from "@/lib/dashboard/loop";
@@ -14,10 +15,7 @@ import { runDailyNow } from "@/app/sites/[siteId]/loop/actions";
 const FLASH: Record<string, { text: string; error?: boolean }> = {
   saved: { text: "Schedule saved." },
   invalid: { text: "That schedule was not valid, so nothing was saved.", error: true },
-  started: { text: "Today's check has started." },
-  queued: { text: "Today's check is queued and will start shortly." },
-  running: { text: "Today's check is running." },
-  exists: { text: "Today's check has already run." },
+  exists: { text: "Today's check has already run. Its report is on the Overview." },
   paused: { text: PAUSED_SITE_LABEL, error: true },
 };
 
@@ -60,6 +58,8 @@ export async function LoopContent({
 async function LoopBody({ siteId, flash }: { siteId: string; flash?: { text: string; error?: boolean } }) {
   const now = new Date();
   const [view, audit] = await Promise.all([buildLoopView(db, siteId, now), buildFullAuditState(db, siteId, now)]);
+  const active = view.todayRun && (view.todayRun.status === "queued" || view.todayRun.status === "running") ? view.todayRun.status : null;
+  const finishedToday = view.todayRun?.status === "succeeded" ? view.todayRun : null;
   const zones = new Set<string>(["UTC", ...Intl.supportedValuesOf("timeZone"), view.timezone]);
   return (
     <div className="space-y-6">
@@ -78,12 +78,17 @@ async function LoopBody({ siteId, flash }: { siteId: string; flash?: { text: str
           <p className="font-medium">Next run</p>
           <p className="text-muted-foreground">{view.nextRunAt ? when(view.nextRunAt, view.timezone) : "Daily checks are off."}</p>
         </div>
-        <form action={runDailyNow.bind(null, siteId)}>
-          <Button type="submit" size="sm" variant="outline">
-            Run now
-          </Button>
-        </form>
+        {active ? null : <RunNowButton action={runDailyNow.bind(null, siteId)} />}
       </div>
+      {active ? <RunInProgress status={active} /> : null}
+      {finishedToday ? (
+        <p role="status" className="rounded-xl border bg-card px-5 py-4 text-sm">
+          <span className="font-medium">Today&apos;s check is done.</span>{" "}
+          <Link href={`/sites/${siteId}?run=${finishedToday.runId}#daily-report`} className="text-primary underline-offset-4 hover:underline">
+            See the report on the Overview
+          </Link>
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-5 py-4 text-sm">
         <div>
           <p className="font-medium">Full audit</p>
@@ -118,9 +123,13 @@ async function LoopBody({ siteId, flash }: { siteId: string; flash?: { text: str
                   <td className="px-3 py-2">{seconds(r.durationMs)}</td>
                   <td className="px-3 py-2">{r.emails ?? NOT_MEASURED}</td>
                   <td className="px-5 py-2">
-                    <Link href={`/sites/${siteId}`} className="text-primary underline-offset-4 hover:underline">
-                      Overview
-                    </Link>
+                    {r.status === "succeeded" ? (
+                      <Link href={`/sites/${siteId}?run=${r.runId}#daily-report`} className="text-primary underline-offset-4 hover:underline">
+                        View report
+                      </Link>
+                    ) : (
+                      <span className="text-muted-foreground">None</span>
+                    )}
                   </td>
                 </tr>
               ))
