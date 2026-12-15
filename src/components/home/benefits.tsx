@@ -36,7 +36,7 @@ const BENEFITS: Benefit[] = [
   {
     id: "content",
     title: "Articles with your experience in them",
-    body: "HUI's article writer interviews you before it writes. Your answers, stories and opinions go into the article, so it has the first-hand experience Google looks for and generic AI writing can't fake. That is designed to help your articles, and your whole site, rank. Then every draft gets an editing pass to remove the tells of AI writing, so it reads like you wrote it.",
+    body: "HUI's article writer interviews you before it writes. Your answers, stories and opinions go into the article, so it has the first-hand experience Google looks for and generic AI writing can't fake. That is designed to help your articles, and your whole site, rank. Each draft then gets an edit pass that rewrites phrases that sound like AI, so it reads like you.",
     fact: {
       icon: PenLine,
       headline: "Every article starts with a short interview.",

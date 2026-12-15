@@ -21,7 +21,7 @@ const STEPS: { title: string; body: string; icon: LucideIcon; when: string; chip
   },
   {
     title: "Write",
-    body: "Interviews you about your business, then drafts articles about the questions your customers type into Google, with your own experience in them, then edits out the tells of AI writing.",
+    body: "Interviews you about your business, then drafts articles on the questions your customers type into Google, built on your own experience. A last edit pass rewrites anything that sounds like AI.",
     icon: PenLine,
     when: "Daily drafts",
     chips: ["Interview", "Search questions", "Your voice", "Sounds like you"],

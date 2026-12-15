@@ -8,21 +8,21 @@ describe("homepage humanize copy", () => {
   it("how-it-works shows the Sounds like you chip and the edit sentence", () => {
     render(<HowItWorks />);
     expect(screen.getByText("Sounds like you")).toBeTruthy();
-    expect(screen.getByText(/then edits out the tells of AI writing\./)).toBeTruthy();
+    expect(screen.getByText(/A last edit pass rewrites anything that sounds like AI\./)).toBeTruthy();
   });
 
   it("benefits mention the edit pass", () => {
     render(<Benefits testimonials={[]} />);
-    const sentence = "Then every draft gets an editing pass to remove the tells of AI writing, so it reads like you wrote it.";
-    const p = screen.getByText(/gets an editing pass to remove the tells/);
+    const sentence = "Each draft then gets an edit pass that rewrites phrases that sound like AI, so it reads like you.";
+    const p = screen.getByText(/edit pass that rewrites phrases/);
     expect(p.textContent).toContain(sentence);
     expect(p.textContent).not.toContain("is edited");
   });
 
   it("FAQ answer mentions the edit pass", () => {
     render(<Faq />);
-    const sentence = "Each draft also gets an editing pass to remove AI writing tells before you see it.";
-    const p = screen.getByText(/also gets an editing pass to remove AI writing tells/);
+    const sentence = "Before you see a draft, HUI also checks it for phrases that sound like AI and rewrites them.";
+    const p = screen.getByText(/checks it for phrases that sound like AI/);
     expect(p.textContent).toContain(sentence);
     expect(p.textContent).not.toContain("is also edited");
   });

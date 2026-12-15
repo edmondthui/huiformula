@@ -20,7 +20,7 @@ const QUESTIONS: { q: string; a: React.ReactNode }[] = [
   },
   {
     q: "Won't AI-written articles hurt my rankings?",
-    a: "Google ranks content that's helpful and shows real experience, however it was written. That's why HUI's article writer interviews you first and builds your answers, examples and opinions into each article. It's the human part that generic AI content is missing. Each draft also gets an editing pass to remove AI writing tells before you see it.",
+    a: "Google ranks content that's helpful and shows real experience, however it was written. That's why HUI's article writer interviews you first and builds your answers, examples and opinions into each article. It's the human part that generic AI content is missing. Before you see a draft, HUI also checks it for phrases that sound like AI and rewrites them.",
   },
   {
     q: "Which websites does it work with?",
