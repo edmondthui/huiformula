@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import type { Db } from "@/lib/db/client";
 import type { ArticleStatus } from "@/lib/articles/types";
@@ -92,12 +92,12 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
       .from(articleTopics)
       .where(and(eq(articleTopics.siteId, siteId), intentWhere))
       .groupBy(articleTopics.status),
-    // Topics runs get their row when the task starts, with started_at set.
+    // Topics runs are reserved `queued` at enqueue time (started_at null until the task claims them).
     db
       .select({ status: runs.status, error: runs.error })
       .from(runs)
       .where(and(eq(runs.siteId, siteId), eq(runs.type, "topics")))
-      .orderBy(sql`${runs.startedAt} desc nulls last`, desc(runs.id))
+      .orderBy(sql`coalesce(${runs.startedAt}, ${runs.enqueuedAt}) desc nulls last`, desc(runs.id))
       .limit(1),
     db
       .select({ id: gscConnections.id })
@@ -141,7 +141,10 @@ export function parseSuggestingSince(query: { [key: string]: string | string[] |
   return new Date(ms);
 }
 
-/** Whether a topics run of this site that started at or after `since` (less 5s) has succeeded or failed. */
+/**
+ * Whether a topics run of this site that started (or, never started, was reserved) at or after
+ * `since` (less 5s) has succeeded or failed.
+ */
 export async function topicsRunFinishedSince(db: Db, siteId: string, since: Date): Promise<boolean> {
   const [row] = await db
     .select({ id: runs.id })
@@ -151,7 +154,7 @@ export async function topicsRunFinishedSince(db: Db, siteId: string, since: Date
         eq(runs.siteId, siteId),
         eq(runs.type, "topics"),
         inArray(runs.status, ["succeeded", "failed"]),
-        gte(runs.startedAt, new Date(since.getTime() - RUN_START_SLACK_MS)),
+        sql`coalesce(${runs.startedAt}, ${runs.enqueuedAt}) >= ${new Date(since.getTime() - RUN_START_SLACK_MS).toISOString()}`,
       ),
     )
     .limit(1);

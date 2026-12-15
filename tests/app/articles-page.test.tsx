@@ -223,6 +223,14 @@ describe("Articles page", () => {
     expect((screen.getByRole("button", { name: "Suggest more topics" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("shows the in-progress block while a topics run waits in the queue (not started yet)", async () => {
+    await db.insert(runs).values({ siteId, type: "topics", mode: "paid", tokenBudget: 1, status: "succeeded", startedAt: new Date(Date.now() - 3600_000) });
+    await db.insert(runs).values({ siteId, type: "topics", mode: "paid", tokenBudget: 1, status: "queued", enqueuedAt: new Date() });
+    await page();
+    expect(screen.getByRole("status").textContent).toContain("Suggesting topics…");
+    expect((screen.getByRole("button", { name: "Suggest more topics" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   describe("right after Suggest (q=suggesting&since), before the run row exists", () => {
     const suggestButtons = () => screen.getAllByRole("button", { name: /^Suggest/ }) as HTMLButtonElement[];
 

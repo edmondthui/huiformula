@@ -338,6 +338,32 @@ describe("reapStuckRuns: runs on the owner's key (paid)", () => {
     expect((await reap()).failed).toEqual([recent]);
     expect(await get(recent)).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY.failed });
   });
+  it("a queued topics row whose Trigger run was cancelled, is gone or never got recorded is failed once old; a fresh one is left", async () => {
+    const fresh = await paidRun({ type: "topics", status: "queued", startedAt: null, enqueuedAt: minsAgo(5) });
+    const cancelled = await paidRun({ type: "topics", status: "queued", startedAt: null, enqueuedAt: minsAgo(15) });
+    info = { status: "CANCELED", createdAt: minsAgo(15) };
+    expect(await reap()).toEqual({ requeued: [], failed: [cancelled] });
+    expect(await get(cancelled)).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY.failed });
+    expect((await get(fresh)).status).toBe("queued");
+
+    await db.update(runs).set({ enqueuedAt: minsAgo(15) }).where(eq(runs.id, fresh));
+    info = null;
+    expect((await reap()).failed).toEqual([fresh]);
+    expect(await get(fresh)).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY.failed });
+
+    const noHandle = await paidRun({ type: "topics", status: "queued", startedAt: null, enqueuedAt: minsAgo(15), triggerRunId: null });
+    expect((await reap()).failed).toEqual([noHandle]);
+    expect((await get(noHandle)).internalError).toContain("no trigger run recorded");
+  });
+
+  it("a queued topics row waiting for capacity is left until the 2-hour backlog limit", async () => {
+    const waiting = await paidRun({ type: "topics", status: "queued", startedAt: null, enqueuedAt: minsAgo(30) });
+    info = { status: "QUEUED", createdAt: minsAgo(30) };
+    expect(await reap()).toEqual({ requeued: [], failed: [] });
+    await db.update(runs).set({ enqueuedAt: minsAgo(121) }).where(eq(runs.id, waiting));
+    expect((await reap()).failed).toEqual([waiting]);
+  });
+
   async function withArticle(status: "queued" | "writing") {
     const runId = await paidRun({ type: "article", status: "running", claimedBy: "run_t", startedAt: minsAgo(30), enqueuedAt: minsAgo(30) });
     const [run] = await db.select().from(runs).where(eq(runs.id, runId));

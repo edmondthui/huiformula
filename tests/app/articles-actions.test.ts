@@ -183,14 +183,12 @@ describe("addTopic", () => {
 });
 
 describe("suggestMore", () => {
-  it("suggestMore enqueues once and redirects q=suggesting", async () => {
+  it("suggestMore reserves a queued topics run, hands it off once and redirects q=suggesting", async () => {
     await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
     expect(trigger).toHaveBeenCalledTimes(1);
-    expect(trigger).toHaveBeenCalledWith(
-      "suggest-topics",
-      { siteId, reason: "manual" },
-      { idempotencyKey: `key(topics:manual:${siteId}:none)`, idempotencyKeyTTL: "1h" },
-    );
+    const [row] = await db.select().from(runs).where(eq(runs.type, "topics"));
+    expect(row).toMatchObject({ status: "queued", triggerRunId: "run_1", startedAt: null });
+    expect(trigger).toHaveBeenCalledWith("suggest-topics", { siteId, reason: "manual", runId: row.id }, { idempotencyKey: `key(topics:run:${row.id})` });
   });
 
   it("the q=suggesting redirect carries since = the enqueue time in ms, after the filters", async () => {
@@ -210,36 +208,45 @@ describe("suggestMore", () => {
     expect((err as Error).message).toBe(articles("not_started"));
   });
 
-  it("clicks before the run row exists share one idempotency key; a later run gets a new one", async () => {
-    const keyOf = (call: number) => (trigger.mock.calls[call][2] as { idempotencyKey: string }).idempotencyKey;
-    // Double click: the task has not started yet, so no runs row exists between the two calls.
+  it("a second click while the run waits in the queue is refused (q=running); the trigger is called once", async () => {
     await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
-    await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
-    expect(keyOf(0)).toBe(keyOf(1));
-    // The task started: while its row is running, the next click is refused.
-    const [run] = await db
-      .insert(runs)
-      .values({ siteId, type: "topics", mode: "paid", status: "running", tokenBudget: 1, startedAt: new Date() })
-      .returning({ id: runs.id });
     await expect(suggestMore(siteId)).rejects.toThrow(articles("running"));
-    expect(trigger).toHaveBeenCalledTimes(2);
-    // Once it finished, the next click is a new run with a different key.
-    await db.update(runs).set({ status: "succeeded" }).where(eq(runs.id, run.id));
+    expect(trigger).toHaveBeenCalledTimes(1);
+    // Once it finished, the next click is a new run with its own key.
+    await db.update(runs).set({ status: "succeeded", startedAt: new Date() }).where(eq(runs.type, "topics"));
     await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
-    expect(trigger).toHaveBeenCalledTimes(3);
-    expect(keyOf(2)).toBe(`key(topics:manual:${siteId}:${run.id})`);
-    expect(keyOf(2)).not.toBe(keyOf(0));
+    expect(trigger).toHaveBeenCalledTimes(2);
+    const keys = trigger.mock.calls.map((c) => (c[2] as { idempotencyKey: string }).idempotencyKey);
+    expect(keys[0]).not.toBe(keys[1]);
   });
 
-  it("the key follows the newest run, so a falling 24h count never reuses a finished run's key", async () => {
-    const keyOf = (call: number) => (trigger.mock.calls[call][2] as { idempotencyKey: string }).idempotencyKey;
-    const [old] = await topicsRun({ startedAt: new Date(Date.now() - 30 * 3600_000) }).returning({ id: runs.id });
+  it("a failed hand-off fails the reserved row so the next click can reserve again", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    trigger.mockRejectedValueOnce(new Error("down"));
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("not_started"));
+    const [row] = await db.select().from(runs).where(eq(runs.type, "topics"));
+    expect(row.status).toBe("failed");
     await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
-    expect(keyOf(0)).toBe(`key(topics:manual:${siteId}:${old.id})`);
-    const [recent] = await topicsRun({ startedAt: new Date() }).returning({ id: runs.id });
+    expect(trigger).toHaveBeenCalledTimes(2);
+    log.mockRestore();
+  });
+
+  it("a hand-off that never started does not use up a daily slot", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (let i = 0; i < 3; i++) {
+      trigger.mockRejectedValueOnce(new Error("down"));
+      await expect(suggestMore(siteId)).rejects.toThrow(articles("not_started"));
+    }
     await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
-    expect(keyOf(1)).toBe(`key(topics:manual:${siteId}:${recent.id})`);
-    expect(keyOf(1)).not.toBe(keyOf(0));
+    log.mockRestore();
+  });
+
+  it("the 24h limit counts a queued run (not started yet)", async () => {
+    await topicsRun({ status: "succeeded" });
+    await topicsRun({ status: "failed" });
+    await topicsRun({ status: "queued", startedAt: null, enqueuedAt: new Date() });
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("limit"));
+    expect(trigger).not.toHaveBeenCalled();
   });
 
   it("without an AI key redirects q=no_key and enqueues nothing", async () => {
@@ -251,7 +258,7 @@ describe("suggestMore", () => {
   it("refuses while a topics run is in flight", async () => {
     await topicsRun({ status: "running" });
     await expect(suggestMore(siteId)).rejects.toThrow(articles("running"));
-    await db.update(runs).set({ status: "queued" });
+    await db.update(runs).set({ status: "queued", startedAt: null, enqueuedAt: new Date() });
     await expect(suggestMore(siteId)).rejects.toThrow(articles("running"));
     expect(trigger).not.toHaveBeenCalled();
   });

@@ -165,6 +165,11 @@ export const runs = pgTable(
     uniqueIndex("runs_daily_site_date_uq")
       .on(t.siteId, t.localDate)
       .where(sql`${t.type} = 'daily'`),
+    // At most one queued/running topics run per site: "Suggest more" and the automatic trigger
+    // reserve the row at enqueue time (`reserveTopicsRun`, ON CONFLICT DO NOTHING).
+    uniqueIndex("runs_topics_one_active_uq")
+      .on(t.siteId)
+      .where(sql`${t.type} = 'topics' AND ${t.status} IN ('queued', 'running')`),
   ],
 );
 

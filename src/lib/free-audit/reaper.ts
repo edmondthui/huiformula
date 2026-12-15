@@ -186,11 +186,14 @@ type TaskRunType = keyof typeof TASK_RUN_FAILED_COPY;
 const TASK_RUN_TYPES = Object.keys(TASK_RUN_FAILED_COPY) as TaskRunType[];
 
 /**
- * Proposal, topics, voice and article runs (owner's key) are created by their own task
- * (propose-changes, suggest-topics, build-voice, write-article), so a row exists only once its
- * Trigger run has started. One left queued/running whose Trigger run has ended (crash without
- * onFailure), is gone, or never got capacity blocks "Propose fixes now", the automatic topics
- * trigger or the article for the site: fail it with its type's fixed
+ * Proposal, voice and article runs (owner's key) are created by their own task
+ * (propose-changes, build-voice, write-article), so a row exists only once its Trigger run has
+ * started. Topics runs are reserved `queued` at enqueue time (`reserveTopicsRun`, age from
+ * enqueued_at): one whose hand-off never recorded a Trigger run id, or whose Trigger run was
+ * cancelled, is gone or never got capacity, is failed here like the others. One left
+ * queued/running whose Trigger run has ended (crash without onFailure), is gone, or never got
+ * capacity blocks "Propose fixes now", the automatic topics trigger, "Suggest more" (one active
+ * topics run per site) or the article for the site: fail it with its type's fixed
  * copy. Not re-triggered: the row does not record its payload. No claim or spend to release. The
  * update is guarded on the row still being queued/running. MIN_AGE_MS (10 min) is already past
  * suggest-topics's maxDuration (300s); an EXECUTING run is left alone whatever its age.

@@ -13,7 +13,7 @@ import { voiceWait } from "@/lib/dashboard/article";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
 import { enqueueTopics } from "@/lib/topics/enqueue";
 import { getCredentialSummary } from "@/lib/ai/credentials";
-import { addManualTopic, latestTopicsRunId, setTopicIntent, setTopicStatus, topicsRunsSince } from "@/lib/topics/items";
+import { addManualTopic, setTopicIntent, setTopicStatus, topicsRunsSince } from "@/lib/topics/items";
 import { TOPIC_PAGE, TOPIC_PAGE_MAX } from "@/lib/dashboard/topics";
 import { INTENTS, isIntent, TOPIC_STATUSES, type Intent, type TopicStatus } from "@/lib/topics/types";
 
@@ -124,31 +124,29 @@ export async function addTopic(siteId: string, formData: FormData): Promise<void
 }
 
 /**
- * "Suggest more topics": one on-demand topics run, refused while one is queued or running and
- * after 3 topics runs in the last 24 hours. The idempotency key is the id of the newest topics run. No AI key: `q=no_key`.
+ * "Suggest more topics": one on-demand topics run, refused after 3 topics runs in the last 24 hours
+ * (a queued one counts) and while one is queued or running: the run is reserved as a `queued` row
+ * before the hand-off (`enqueueTopics`), and the one-active-topics-run index lets a double click
+ * reserve only once (`q=running`). No AI key: `q=no_key`. A failed hand-off fails the reserved row
+ * (`q=not_started`), so the next click can try again.
  */
 export async function suggestMore(siteId: string, filters?: ArticleFilters): Promise<void> {
   const { userId } = await requirePaidOwner(siteId);
   // A direct request without a key would enqueue a run that ends `no_key` and still use a daily slot.
   if (!(await getCredentialSummary(db, userId))) back(siteId, filters, "no_key");
   const runs = await topicsRunsSince(db, siteId, new Date(Date.now() - DAY_MS));
-  if (runs.inFlight) back(siteId, filters, "running");
   if (runs.count >= SUGGEST_LIMIT) back(siteId, filters, "limit");
-  let started = true;
-  // The tab shows "suggesting" from this time until a topics run that started after it has finished.
+  // The tab shows "suggesting" from this time until a topics run reserved after it has finished.
   const since = Date.now();
+  let runId: string | null;
   try {
-    // Keyed on the newest topics run's id (the 24h count can fall as old runs leave the window).
-    // The new run's row only exists once the task starts, so clicks before then share the key and
-    // Trigger keeps a single run; once it finishes, the next click sees a new latest id.
-    const latest = await latestTopicsRunId(db, siteId);
-    await enqueueTopics(siteId, "manual", `topics:manual:${siteId}:${latest ?? "none"}`);
+    runId = await enqueueTopics(db, siteId, "manual");
   } catch (err) {
-    started = false;
     console.error("suggest topics hand-off failed:", err instanceof Error ? err.name : "unknown error");
+    back(siteId, filters, "not_started");
   }
-  if (started) back(siteId, filters, "suggesting", since);
-  back(siteId, filters, "not_started");
+  if (runId === null) back(siteId, filters, "running");
+  back(siteId, filters, "suggesting", since);
 }
 
 /**
