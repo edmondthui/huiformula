@@ -314,7 +314,7 @@
 - Test: `tests/lib/daily/prune.test.ts` (extend), `tests/components/legal.test.tsx` (extend)
 
 **Interfaces:**
-- Produces: `pruneSiteData` also deletes `interview_messages` of articles `published` with `updatedAt` older than 90 days, and `interviewing` articles (with messages) whose latest message or `createdAt` is older than 90 days. Privacy page: voice and story files described (what they hold, that the owner can edit them, kept until the site is deleted) and the 90-day transcript rule.
+- Produces: `pruneSiteData` also deletes `interview_messages` of articles `published` with `updatedAt` older than 90 days, and `interviewing` articles (with messages) whose latest message or `createdAt` is older than 90 days (clearing `runs.articleId` for them first, as in Task 3). Privacy page: voice and story files described (what they hold, that the owner can edit them, kept until the site is deleted) and the 90-day transcript rule.
 
 - [ ] **Step 1: Write failing tests**: `deletes transcripts 90 days after publishing, keeps the article`; `deletes abandoned interviews after 90 days`; privacy page mentions "voice file" and "90 days".
 - [ ] **Step 2: Run** — Expected: FAIL.
