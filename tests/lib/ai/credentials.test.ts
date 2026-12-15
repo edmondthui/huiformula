@@ -275,6 +275,16 @@ describe("recentKeyRuns", () => {
     expect(out.map((r) => [r.runId, r.type])).toEqual([[audit.id, "audit"], [proposal.id, "proposal"]]);
   });
 
+  it("lists paid topics runs too: they spend on the key and count toward the monthly total", async () => {
+    await saveCredential(db, "acc1", input, ok);
+    const s = await mkSite("acc1", "a.com");
+    const proposal = await mkRun(s.id, "paid", 500, new Date("2026-12-01T00:00:00Z"));
+    const [topics] = await db.insert(runs).values({ siteId: s.id, type: "topics", mode: "paid", tokenBudget: 40000, tokensUsed: 1200, startedAt: new Date("2026-12-02T00:00:00Z") }).returning();
+    const out = await recentKeyRuns(db, "acc1", 10);
+    expect(out.map((r) => [r.runId, r.type])).toEqual([[topics.id, "topics"], [proposal.id, "proposal"]]);
+    expect(out[0]).toMatchObject({ siteDomain: "a.com", tokensUsed: 1200 });
+  });
+
   it("cost is null when the model price is unknown", async () => {
     await saveCredential(db, "acc1", { ...input, model: "mystery/model" }, ok);
     const s = await mkSite("acc1", "a.com");

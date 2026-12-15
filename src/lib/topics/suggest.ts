@@ -42,8 +42,12 @@ export const topicSchema = z.object({
   topics: z
     .array(z.object({ title: z.string(), targetQuery: z.string(), intent: z.enum(INTENTS), reason: z.string() }))
     .min(1)
-    .max(25),
+    // Room above the 25 asked for, so one extra item does not discard a paid batch; only the first 25 are kept.
+    .max(40),
 });
+
+/** The most topics one run stores. */
+export const TOPICS_MAX_PER_RUN = 25;
 
 export interface CleanTopic {
   title: string;
@@ -179,7 +183,12 @@ export async function buildTopicContext(db: Db, siteId: string): Promise<TopicCo
     latestBusinessType(db, siteId),
     latestPages(db, siteId),
     underRankingQueries(db, siteId),
-    db.select({ q: articleTopics.targetQuery }).from(articleTopics).where(eq(articleTopics.siteId, siteId)).orderBy(articleTopics.createdAt),
+    // Newest first: the prompt shows only the first PROMPT_EXISTING_MAX; dedupe checks them all.
+    db
+      .select({ q: articleTopics.targetQuery })
+      .from(articleTopics)
+      .where(eq(articleTopics.siteId, siteId))
+      .orderBy(desc(articleTopics.createdAt), desc(articleTopics.id)),
   ]);
   return { siteUrl: site?.url ?? "", businessType, pages, queries, existingQueries: existing.map((r) => r.q) };
 }
@@ -231,7 +240,7 @@ export async function suggestTopics(db: Db, opts: SuggestTopicsOptions): Promise
   const parsed = topicSchema.safeParse(res.value);
   if (!parsed.success) return none("failed");
 
-  const topics = validateTopics(parsed.data.topics, ctx);
+  const topics = validateTopics(parsed.data.topics, ctx).slice(0, TOPICS_MAX_PER_RUN);
   if (topics.length === 0) return { outcome: "ran", inserted: 0 };
   const at = now();
   const inserted = await db

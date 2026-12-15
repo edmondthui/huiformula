@@ -200,6 +200,37 @@ describe("suggestTopics", () => {
   });
 });
 
+describe("suggestTopics batch size and existing-query order (final review)", () => {
+  it("a batch over 25 is not discarded: at most the first 25 are inserted", async () => {
+    const thirty = Array.from({ length: 30 }, (_, i) => topic(`Cold brew topic ${i}`, `cold brew question ${i}`));
+    const res = await suggest(fakeGenerate(thirty).generate);
+    expect(res).toEqual({ outcome: "ran", inserted: 25 });
+    const rows = await db.select().from(articleTopics).where(eq(articleTopics.siteId, siteId));
+    expect(rows).toHaveLength(25);
+    expect(rows.map((r) => r.targetQuery)).not.toContain("cold brew question 25");
+  });
+
+  it("the prompt lists the 300 newest existing queries; dedupe still checks all of them", async () => {
+    const base = Date.UTC(2026, 10, 1);
+    await db.insert(articleTopics).values(
+      Array.from({ length: 305 }, (_, i) => ({
+        siteId, title: `T ${i}`, targetQuery: `existing query ${i}`, queryKey: `existing query ${i}`, intent: "informational" as const, source: "manual" as const,
+        createdAt: new Date(base + i * 60_000),
+      })),
+    );
+    const c = await buildTopicContext(db, siteId);
+    expect(c.existingQueries[0]).toBe("existing query 304");
+    expect(c.existingQueries).toHaveLength(305);
+    // The model re-suggests the oldest one (not shown in the prompt) and one new topic.
+    const { generate, calls } = fakeGenerate([topic("Old again", "existing query 0"), topic("Fresh", "brand new query")]);
+    expect(await suggest(generate)).toEqual({ outcome: "ran", inserted: 1 });
+    expect(calls[0].prompt).toContain("- existing query 304\n");
+    expect(calls[0].prompt).toContain("- existing query 5\n");
+    expect(calls[0].prompt).not.toContain("- existing query 4\n");
+    expect(calls[0].prompt).not.toContain("- existing query 0\n");
+  });
+});
+
 describe("buildTopicContext", () => {
   it("keeps GSC queries with best position > 10, top 50 by impressions", async () => {
     const rows: GscRow[] = [

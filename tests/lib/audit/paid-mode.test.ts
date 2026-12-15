@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   crawl: vi.fn(),
   getFreeTierConfig: vi.fn(),
   getModel: vi.fn(),
+  topicsAfterRun: vi.fn(async () => false),
   Abort: class AbortTaskRunError extends Error {},
 }));
 vi.mock("@trigger.dev/sdk", () => ({
@@ -28,6 +29,10 @@ vi.mock("@/lib/db/client", () => ({
   },
 }));
 vi.mock("@/lib/crawl/crawler", () => ({ crawlSite: h.crawl }));
+vi.mock("@/lib/topics/enqueue", async (orig) => ({
+  ...(await orig<typeof import("@/lib/topics/enqueue")>()),
+  topicsAfterRun: h.topicsAfterRun,
+}));
 vi.mock("@/lib/ai/providers", async (orig) => ({
   ...(await orig<typeof import("@/lib/ai/providers")>()),
   getFreeTierConfig: h.getFreeTierConfig,
@@ -93,6 +98,7 @@ beforeEach(async () => {
   h.getFreeTierConfig.mockReturnValue({ provider: "anthropic", apiKey: "sk-hui-free-key", model: "hui-model" });
   h.getModel.mockReset();
   h.getModel.mockReturnValue("model" as never);
+  h.topicsAfterRun.mockClear();
   await h.db.insert(user).values({ id: "acct", name: "Owner", email: "owner@shop.example", emailVerified: true });
   const [s] = await h.db.insert(sites).values({ accountId: "acct", url: `${O}/`, domain: "shop.example" }).returning();
   siteId = s.id;
@@ -175,6 +181,31 @@ describe("audit-run worker, paid mode", () => {
     expect(h.getFreeTierConfig).toHaveBeenCalled();
     expect(h.getModel).toHaveBeenCalledWith({ provider: "anthropic", apiKey: "sk-hui-free-key", model: "hui-model" });
     expect(await getRun(runId)).toMatchObject({ status: "succeeded" });
+  });
+});
+
+describe("audit-run worker hands the run to topic suggestions", () => {
+  it("calls topicsAfterRun with the run id after a succeeded audit", async () => {
+    await addKey();
+    const runId = await addRun("paid");
+    await task.run({ runId }, ctx());
+    expect(await getRun(runId)).toMatchObject({ status: "succeeded" });
+    expect(h.topicsAfterRun).toHaveBeenCalledTimes(1);
+    expect(h.topicsAfterRun).toHaveBeenCalledWith(h.db, runId);
+  });
+
+  it("does not call it when the run is skipped because the site is paused", async () => {
+    await addKey();
+    const runId = await addRun("paid");
+    await h.db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    expect(await task.run({ runId }, ctx())).toEqual({ skipped: "paused" });
+    expect(h.topicsAfterRun).not.toHaveBeenCalled();
+  });
+
+  it("does not call it when the audit fails (no key)", async () => {
+    const runId = await addRun("paid");
+    await expect(task.run({ runId }, ctx())).rejects.toBeInstanceOf(h.Abort);
+    expect(h.topicsAfterRun).not.toHaveBeenCalled();
   });
 });
 

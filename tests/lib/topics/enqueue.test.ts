@@ -12,14 +12,14 @@ vi.mock("@trigger.dev/sdk", () => ({
   tasks: { trigger: h.trigger },
 }));
 
-import { enqueueTopics, topicsAfterRun } from "@/lib/topics/enqueue";
+import { enqueueTopics, topicsAfterRun, TOPICS_AUTO_MAX_SPENT_FAILURES } from "@/lib/topics/enqueue";
 
 let db: Db;
 let siteId: string;
 let runId: string;
 
-async function addRun(type: "audit" | "daily" | "topics", mode: "free" | "beta" | "paid", status: "succeeded" | "failed" | "queued" | "running") {
-  const [r] = await db.insert(runs).values({ siteId, type, mode, status, tokenBudget: 1 }).returning();
+async function addRun(type: "audit" | "daily" | "topics", mode: "free" | "beta" | "paid", status: "succeeded" | "failed" | "queued" | "running", tokensUsed = 0) {
+  const [r] = await db.insert(runs).values({ siteId, type, mode, status, tokenBudget: 1, tokensUsed }).returning();
   return r.id;
 }
 
@@ -100,6 +100,34 @@ describe("topicsAfterRun", () => {
 
   it("no_key run does not block the next automatic run", async () => {
     await addRun("topics", "paid", "failed");
+    const trigger = vi.fn(async () => {});
+    expect(await topicsAfterRun(db, runId, trigger)).toBe(true);
+  });
+
+  it("stops after 3 failed topics runs that spent tokens (the owner's model keeps failing)", async () => {
+    expect(TOPICS_AUTO_MAX_SPENT_FAILURES).toBe(3);
+    for (let i = 0; i < 3; i++) await addRun("topics", "paid", "failed", 900);
+    const trigger = vi.fn(async () => {});
+    expect(await topicsAfterRun(db, runId, trigger)).toBe(false);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("zero-token failures (no_key, over_cap) never count toward the stop", async () => {
+    for (let i = 0; i < 3; i++) await addRun("topics", "paid", "failed", 0);
+    const trigger = vi.fn(async () => {});
+    expect(await topicsAfterRun(db, runId, trigger)).toBe(true);
+  });
+
+  it("2 spent failures still retry automatically", async () => {
+    for (let i = 0; i < 2; i++) await addRun("topics", "paid", "failed", 900);
+    await addRun("topics", "paid", "failed", 0);
+    const trigger = vi.fn(async () => {});
+    expect(await topicsAfterRun(db, runId, trigger)).toBe(true);
+  });
+
+  it("spent failures on another site do not count", async () => {
+    const [other] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" }).returning();
+    for (let i = 0; i < 3; i++) await db.insert(runs).values({ siteId: other.id, type: "topics", mode: "paid", status: "failed", tokenBudget: 1, tokensUsed: 900 });
     const trigger = vi.fn(async () => {});
     expect(await topicsAfterRun(db, runId, trigger)).toBe(true);
   });
