@@ -25,8 +25,10 @@ export type VoiceOutcome = "built" | "too_little_text" | "no_key" | "over_cap" |
 
 export const voiceSchema = z.object({ voice: z.string(), storyFacts: z.string() });
 
-/** A URL path with one of these segments counts as a blog post or article. */
-const BLOG_LIKE = "/(blog|blogs|post|posts|article|articles|news|journal|stories|story|guides?|learn|resources)(/|$)";
+/** A URL path with one of these segments (or a /yyyy/ dated archive) counts as a blog post or article. */
+const BLOG_LIKE = "/(blog|news|articles|posts)/|/(19|20)[0-9][0-9]/";
+/** The URL's path only: no origin, query or fragment. */
+const PATH_RE = "^https?://[^/?#]+([^?#]*)";
 
 /**
  * Up to 12 live pages from the latest succeeded audit or daily run that stored snapshots: blog-like
@@ -60,7 +62,7 @@ export async function voiceSamples(db: Db, siteId: string): Promise<{ url: strin
       ),
     )
     .orderBy(
-      sql`(${url} ~* ${BLOG_LIKE}) desc`,
+      sql`(coalesce(substring(${url} from ${PATH_RE}), '') ~* ${BLOG_LIKE}) desc`,
       sql`coalesce((${pageSnapshots.data}->>'wordCount')::int, 0) desc`,
       url,
     )

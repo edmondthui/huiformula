@@ -82,6 +82,19 @@ describe("voiceSamples", () => {
     expect(capped[2].text).toHaveLength(4_000);
   });
 
+  it("blog priority follows the spec's set, on the path only", async () => {
+    await crawlRun([
+      snap("/resources", 1_500),
+      snap("/learn", 1_400),
+      snap("/blog", 1_300),
+      snap("/shop?ref=/blog/x", 1_200),
+      snap("/2024/05/post", 100),
+      snap("/news/update", 90),
+    ]);
+    const out = await voiceSamples(db, siteId);
+    expect(out.map((s) => s.url.replace(ORIGIN, ""))).toEqual(["/2024/05/post", "/news/update", "/resources", "/learn", "/blog", "/shop?ref=/blog/x"]);
+  });
+
   it("takes at most 12 pages, from the latest succeeded run that has snapshots", async () => {
     await crawlRun([snap("/old", 500)], "audit", "succeeded", new Date("2026-12-01T00:00:00Z"));
     await crawlRun([snap("/failed", 500)], "daily", "failed", new Date("2026-12-14T00:00:00Z"));
