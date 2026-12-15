@@ -50,8 +50,8 @@ export interface CrawlResult {
   reused: Set<string>;
 }
 
-const DEFAULT_UA = "HUIbot/1.0 (+https://huiformula.com/bot)";
-const SITEMAP_MAX_BYTES = 2_000_000;
+export const DEFAULT_UA = "HUIbot/1.0 (+https://huiformula.com/bot)";
+export const SITEMAP_MAX_BYTES = 2_000_000;
 const CHALLENGE_MARKERS = ["cf-chl", "challenge-platform"];
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
