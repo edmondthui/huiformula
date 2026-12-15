@@ -8,6 +8,7 @@ import { notifyDailyOutcome } from "@/lib/daily/notify";
 import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { fetchGscData, refreshAccessToken } from "@/lib/gsc/client";
+import { articleAfterRun } from "@/lib/articles/autopilot";
 import { proposeAfterRun } from "@/lib/queue/enqueue";
 import { topicsAfterRun } from "@/lib/topics/enqueue";
 
@@ -56,6 +57,8 @@ export const dailyRun = task({
         await proposeAfterRun(db, payload.runId);
         // Topic suggestions until the first success; never throws, never fails this run.
         await topicsAfterRun(db, payload.runId);
+        // One autopilot article a day when interviews are off; never throws, never fails this run.
+        await articleAfterRun(db, payload.runId);
       }
     } catch (err) {
       // executeDailyRun recorded the sanitized error (status failed unless a retry is coming).

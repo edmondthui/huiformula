@@ -42,6 +42,30 @@ describe("DailyReadoutView", () => {
     expect(screen.getByText(/could not reach your site/i)).toBeInTheDocument();
   });
 
+  it("lists articles ready as links to the article page, and nothing when absent", () => {
+    const { unmount } = render(<DailyReadoutView readout={readout()} siteId="s1" />);
+    expect(screen.queryByText(/New article ready/)).toBeNull();
+    unmount();
+    render(<DailyReadoutView readout={readout({ articlesReady: [{ id: "a1", title: "How to dye wool" }] })} siteId="s1" />);
+    expect(screen.getByText(/New article ready:/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "How to dye wool" }).getAttribute("href")).toBe("/sites/s1/articles/a1");
+  });
+
+  it("says what the autopilot drafted, or why nothing was", () => {
+    const { unmount } = render(<DailyReadoutView readout={readout()} siteId="s1" />);
+    expect(screen.queryByText(/drafted today|Drafting/)).toBeNull();
+    unmount();
+    const { unmount: u2 } = render(<DailyReadoutView readout={readout({ articleAutopilot: { outcome: "enqueued", articleId: "a1", title: "How to dye wool" } })} siteId="s1" />);
+    expect(screen.getByText(/Drafting:/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "How to dye wool" }).getAttribute("href")).toBe("/sites/s1/articles/a1");
+    u2();
+    const { unmount: u3 } = render(<DailyReadoutView readout={readout({ articleAutopilot: { outcome: "skipped", reason: "no_topics" } })} siteId="s1" />);
+    expect(screen.getByText("No article drafted today: no accepted topics left.")).toBeInTheDocument();
+    u3();
+    render(<DailyReadoutView readout={readout({ articleAutopilot: { outcome: "skipped", reason: "article_cap" } })} siteId="s1" />);
+    expect(screen.getByText("No article drafted today: this month's article limit is reached.")).toBeInTheDocument();
+  });
+
   it("splits resolved keys on the first pipe only", () => {
     render(<DailyReadoutView readout={readout()} />);
     expect(screen.getByText("missing-title")).toBeInTheDocument();

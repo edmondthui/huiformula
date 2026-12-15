@@ -9,7 +9,7 @@ function card(over: Partial<Data> = {}): Data {
     score: { value: 72, partial: false, source: "daily", at: "2026-12-12" },
     scoreReason: null,
     daily: { enabled: true, lastRunStatus: "succeeded", lastRunAt: "2026-12-12T08:00:00.000Z", missed: false },
-    gscConnected: true, paused: false, toReview: 0,
+    gscConnected: true, paused: false, toReview: 0, articlesWaiting: 0,
     ...over,
   };
 }
@@ -70,6 +70,13 @@ describe("SiteCard", () => {
   it("links N to review to the queue when items wait", () => {
     renderCard(card({ toReview: 3 }));
     expect(screen.getByRole("link", { name: "3 to review" }).getAttribute("href")).toBe("/sites/s1/queue");
+  });
+
+  it("links the ready article count to the articles tab", () => {
+    renderCard(card({ articlesWaiting: 2 }));
+    expect(screen.getByRole("link", { name: "2 articles to review" }).getAttribute("href")).toBe("/sites/s1/articles");
+    renderCard(card({ articlesWaiting: 1 }));
+    expect(screen.getByRole("link", { name: "1 article to review" })).toBeTruthy();
   });
 
   it("nothing waiting: no review line", () => {

@@ -107,6 +107,16 @@ export function SiteCard({ card }: { card: SiteCardData }) {
           </Link>
         </div>
       ) : null}
+      {card.articlesWaiting > 0 ? (
+        <div className="border-t border-ink-700/80 px-5 py-3">
+          <Link
+            href={`/sites/${card.siteId}/articles`}
+            className="relative z-10 inline-flex items-center gap-1.5 rounded-md text-[13px] font-medium text-accent-400 transition-colors duration-150 hover:text-accent-300"
+          >
+            {card.articlesWaiting} {card.articlesWaiting === 1 ? "article" : "articles"} to review
+          </Link>
+        </div>
+      ) : null}
     </li>
   );
 }

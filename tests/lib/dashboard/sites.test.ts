@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { DailyReadout } from "@/lib/daily/readout-types";
 import type { Db } from "@/lib/db/client";
-import { auditReports, changeItems, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
+import { articleTopics, articles, auditReports, changeItems, dailyReadouts, gscConnections, runs, sites } from "@/lib/db/schema";
 import { DAILY_RUN_PAUSED_MESSAGE } from "@/lib/daily/run-display";
 import { latestAuditFor, listSiteCards } from "@/lib/dashboard/sites";
 import { createTestDb } from "../../helpers/db";
@@ -166,5 +166,18 @@ describe("listSiteCards", () => {
     ]);
     expect((await listSiteCards(db, "acct", NOW, true)).map((c) => c.toReview)).toEqual([2, 0]);
     expect((await listSiteCards(db, "acct", NOW, false)).map((c) => c.toReview)).toEqual([0, 0]);
+  });
+
+  it("counts ready articles per site", async () => {
+    const a = await addSite({ domain: "a.com" });
+    await addSite({ domain: "b.com" });
+    const mk = async (status: "ready" | "failed", n: number) => {
+      const [t] = await db.insert(articleTopics).values({ siteId: a.id, title: `T${n}`, targetQuery: `q${n}`, queryKey: `q${n}`, intent: "informational", source: "manual", status: "accepted" }).returning();
+      await db.insert(articles).values({ siteId: a.id, topicId: t.id, status });
+    };
+    await mk("ready", 1);
+    await mk("ready", 2);
+    await mk("failed", 3);
+    expect((await listSiteCards(db, "acct", NOW, true)).map((c) => c.articlesWaiting)).toEqual([2, 0]);
   });
 });
