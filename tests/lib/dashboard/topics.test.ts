@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, articleTopics, gscConnections, runs, sites } from "@/lib/db/schema";
-import { loadTopicsView, parseSuggestingSince, parseTopicFilters, topicsRunFinishedSince } from "@/lib/dashboard/topics";
+import { loadTopicsView, parseSuggestingSince, parseTopicFilters, parseTopicLimit, topicsRunFinishedSince } from "@/lib/dashboard/topics";
 import { createTestDb } from "../../helpers/db";
 
 let db: Db;
@@ -37,7 +37,44 @@ describe("parseTopicFilters", () => {
   });
 });
 
+describe("parseTopicLimit", () => {
+  it("defaults to 100 and takes whole hundreds up to 1000", () => {
+    expect(parseTopicLimit({})).toBe(100);
+    expect(parseTopicLimit({ limit: "200" })).toBe(200);
+    expect(parseTopicLimit({ limit: "1000" })).toBe(1000);
+  });
+  it("clamps and rounds down to the step; anything else is 100", () => {
+    expect(parseTopicLimit({ limit: "5000" })).toBe(1000);
+    expect(parseTopicLimit({ limit: "99999999999999999999999" })).toBe(1000);
+    expect(parseTopicLimit({ limit: "50" })).toBe(100);
+    expect(parseTopicLimit({ limit: "0" })).toBe(100);
+    expect(parseTopicLimit({ limit: "250" })).toBe(200);
+    for (const bad of ["abc", "-200", "200.5", "1e3", "", " 200", "0x100"]) expect(parseTopicLimit({ limit: bad })).toBe(100);
+    expect(parseTopicLimit({ limit: ["300"] })).toBe(100);
+  });
+});
+
 describe("loadTopicsView", () => {
+  it("returns at most `limit` topics and whether there are more; counts stay whole", async () => {
+    for (let i = 0; i < 5; i++) await topic(`T${i}`, { createdAt: at(i) });
+    const two = await loadTopicsView(db, siteId, {}, 2);
+    expect(two.topics.map((t) => t.title)).toEqual(["T4", "T3"]);
+    expect(two.hasMore).toBe(true);
+    expect(two.counts.suggested).toBe(5);
+    const five = await loadTopicsView(db, siteId, {}, 5);
+    expect(five.topics).toHaveLength(5);
+    expect(five.hasMore).toBe(false);
+  });
+
+  it("defaults to 100 topics", async () => {
+    await db.insert(articleTopics).values(
+      Array.from({ length: 101 }, (_, i) => ({ siteId, title: `T${i}`, targetQuery: `t${i}`, queryKey: `t${i}`, intent: "informational" as const, source: "ai" as const })),
+    );
+    const view = await loadTopicsView(db, siteId, {});
+    expect(view.topics).toHaveLength(100);
+    expect(view.hasMore).toBe(true);
+  });
+
   it("default view: suggested first, then accepted, newest first within a status; rejected hidden; counts per status", async () => {
     await topic("Old suggested", { createdAt: at(1) });
     await topic("New suggested", { createdAt: at(3) });

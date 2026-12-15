@@ -20,7 +20,10 @@ export interface TopicRowData {
 }
 
 export interface TopicsView {
+  /** At most `limit` topics (see `loadTopicsView`). */
   topics: TopicRowData[];
+  /** Whether more topics match than `topics` holds. */
+  hasMore: boolean;
   /** The site's most recent topics run, or null when it never had one. */
   latestRun: { status: RunStatus; error: string | null } | null;
   hasKey: boolean;
@@ -39,11 +42,27 @@ export function parseTopicFilters(query: { [key: string]: string | string[] | un
   return out;
 }
 
+/** Topics shown per page, and the most a `limit` can ask for. */
+export const TOPIC_PAGE = 100;
+export const TOPIC_PAGE_MAX = 1000;
+
+/**
+ * How many topics to show from the (untrusted) `limit`: a plain integer, rounded down to whole pages
+ * and clamped to 100..1000; anything else is 100.
+ */
+export function parseTopicLimit(query: { [key: string]: string | string[] | undefined }): number {
+  const raw = query.limit;
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) return TOPIC_PAGE;
+  const rounded = Math.floor(Number(raw) / TOPIC_PAGE) * TOPIC_PAGE;
+  return Math.min(TOPIC_PAGE_MAX, Math.max(TOPIC_PAGE, rounded));
+}
+
 /** Without a status filter the list shows `suggested` then `accepted`; rejected topics only under their own filter. */
 const DEFAULT_STATUSES: TopicStatus[] = ["suggested", "accepted"];
 const STATUS_ORDER = sql`case ${articleTopics.status} when 'suggested' then 0 when 'accepted' then 1 else 2 end`;
 
-export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilters): Promise<TopicsView> {
+/** The tab's data. Fetches one topic past `limit` to learn whether there are more; counts are whole. */
+export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilters, limit = TOPIC_PAGE): Promise<TopicsView> {
   const intentWhere = filters.intent ? eq(articleTopics.intent, filters.intent) : undefined;
   const statusWhere = filters.status ? eq(articleTopics.status, filters.status) : inArray(articleTopics.status, DEFAULT_STATUSES);
 
@@ -60,7 +79,8 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
       })
       .from(articleTopics)
       .where(and(eq(articleTopics.siteId, siteId), statusWhere, intentWhere))
-      .orderBy(STATUS_ORDER, desc(articleTopics.createdAt), desc(articleTopics.id)),
+      .orderBy(STATUS_ORDER, desc(articleTopics.createdAt), desc(articleTopics.id))
+      .limit(limit + 1),
     db
       .select({ status: articleTopics.status, n: count() })
       .from(articleTopics)
@@ -85,7 +105,8 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
   for (const r of countRows) if (isStatus(r.status)) counts[r.status] = Number(r.n);
 
   return {
-    topics,
+    topics: topics.slice(0, limit),
+    hasMore: topics.length > limit,
     latestRun: latest ? { status: latest.status, error: latest.error } : null,
     hasKey: site ? (await getCredentialSummary(db, site.accountId)) !== null : false,
     gscConnected: Boolean(gsc),

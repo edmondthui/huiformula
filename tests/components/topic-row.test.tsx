@@ -23,7 +23,9 @@ function topic(over: Partial<TopicRowData> = {}): TopicRowData {
   };
 }
 const show = (over: Partial<TopicRowData> = {}) => render(<ul><TopicRow siteId="s1" topic={topic(over)} filters={{ intent: "commercial" }} /></ul>);
-const button = (name: string) => screen.queryByRole("button", { name });
+const T = "How long does cold brew last?";
+const button = (verb: string) => screen.queryByRole("button", { name: `${verb} "${T}"` });
+const intentSelect = () => screen.getByRole("combobox", { name: `Intent for "${T}"` }) as HTMLSelectElement;
 
 beforeEach(() => {
   for (const f of Object.values(actions)) f.mockClear();
@@ -39,7 +41,7 @@ describe("TopicRow", () => {
 
   it("shows the intent label and a select with all four intents", () => {
     show({ intent: "commercial" });
-    const select = screen.getByRole("combobox", { name: /Intent/ }) as HTMLSelectElement;
+    const select = intentSelect();
     expect(select.value).toBe("commercial");
     const options = within(select).getAllByRole("option") as HTMLOptionElement[];
     expect(options.map((o) => o.textContent)).toEqual(["Informational", "Navigational", "Commercial", "Transactional"]);
@@ -50,10 +52,38 @@ describe("TopicRow", () => {
     expect(screen.getByText(INTENT_HINTS.commercial)).toBeTruthy();
   });
 
-  it("changing the select calls changeIntent with the filters", async () => {
+  it("colors the select by intent, overriding the default select look", () => {
+    show({ intent: "commercial" });
+    const cls = intentSelect().className.split(/\s+/);
+    expect(cls).toEqual(expect.arrayContaining(["border-amber-400/25", "bg-amber-400/10", "text-amber-300", "h-7", "rounded-full", "text-xs"]));
+    for (const lost of ["h-9", "bg-ink-950", "border-ink-600", "text-fog-100", "rounded-lg", "text-sm"]) expect(cls).not.toContain(lost);
+  });
+
+  it("changing the select does not save; Save appears and saves the new intent with the filters", async () => {
     show();
-    fireEvent.change(screen.getByRole("combobox", { name: /Intent/ }), { target: { value: "transactional" } });
+    expect(button("Save intent for")).toBeNull();
+    fireEvent.change(intentSelect(), { target: { value: "transactional" } });
+    expect(actions.changeIntent).not.toHaveBeenCalled();
+    expect(intentSelect().value).toBe("transactional");
+    expect(intentSelect().title).toBe(INTENT_HINTS.transactional);
+    const save = button("Save intent for")!;
+    expect(save.textContent).toBe("Save");
+    fireEvent.click(save);
     await waitFor(() => expect(actions.changeIntent).toHaveBeenCalledWith("s1", "t1", "transactional", { intent: "commercial" }));
+  });
+
+  it("Save hides again when the select goes back to the stored intent", () => {
+    show();
+    fireEvent.change(intentSelect(), { target: { value: "commercial" } });
+    expect(button("Save intent for")).toBeTruthy();
+    fireEvent.change(intentSelect(), { target: { value: "informational" } });
+    expect(button("Save intent for")).toBeNull();
+  });
+
+  it("buttons keep their short visible text", () => {
+    show();
+    expect(button("Accept")!.textContent).toBe("Accept");
+    expect(button("Reject")!.textContent).toBe("Reject");
   });
 
   it("shows Accept and Reject for a suggested topic, Restore for a rejected one", async () => {

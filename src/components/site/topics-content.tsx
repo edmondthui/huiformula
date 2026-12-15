@@ -6,7 +6,7 @@ import { AutoRefresh } from "@/components/site/auto-refresh";
 import { Spinner } from "@/components/site/run-now-button";
 import { TopicRow } from "@/components/site/topic-row";
 import { addTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
-import { loadTopicsView, parseSuggestingSince, parseTopicFilters, topicsRunFinishedSince, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
+import { loadTopicsView, parseSuggestingSince, parseTopicFilters, parseTopicLimit, TOPIC_PAGE, TOPIC_PAGE_MAX, topicsRunFinishedSince, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
 import { db } from "@/lib/db/client";
 import { INTENT_HINTS, INTENT_LABELS, INTENTS, TOPIC_LIMITS, TOPIC_STATUSES, type TopicStatus } from "@/lib/topics/types";
 
@@ -31,6 +31,7 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
   rejected: { text: "Topic rejected." },
   restored: { text: "Topic moved back to suggestions." },
   intent: { text: "Intent updated." },
+  no_key: { text: NO_KEY_COPY, error: true },
 };
 
 const STATUS_LABEL: Record<TopicStatus, string> = { suggested: "Suggested", accepted: "Accepted", rejected: "Rejected" };
@@ -38,10 +39,11 @@ const STATUS_LABEL: Record<TopicStatus, string> = { suggested: "Suggested", acce
 const CHIP =
   "inline-flex h-7 items-center rounded-full border px-3 text-xs font-medium tabular-nums transition-colors duration-150 border-ink-600 text-fog-400 hover:border-ink-500 hover:text-fog-100 aria-[current=page]:border-accent-500/30 aria-[current=page]:bg-accent-500/10 aria-[current=page]:text-accent-300";
 
-function href(siteId: string, f: TopicFilters): string {
+function href(siteId: string, f: TopicFilters, limit?: number): string {
   const p = new URLSearchParams();
   if (f.intent) p.set("intent", f.intent);
   if (f.status) p.set("status", f.status);
+  if (limit !== undefined) p.set("limit", String(limit));
   const s = p.toString();
   return `/sites/${siteId}/articles${s ? `?${s}` : ""}`;
 }
@@ -50,11 +52,12 @@ function href(siteId: string, f: TopicFilters): string {
 export async function TopicsContent({ params, searchParams }: { params: Promise<{ siteId: string }>; searchParams: Promise<Query> }) {
   const [{ siteId }, query] = await Promise.all([params, searchParams]);
   const filters = parseTopicFilters(query);
+  const limit = parseTopicLimit(query);
   // Just after "Suggest", before the task has written its run row: keep showing the run as under way
   // (and refreshing) until a topics run that started after the click has finished.
   const since = parseSuggestingSince(query);
-  const [view, finished] = await Promise.all([loadTopicsView(db, siteId, filters), since ? topicsRunFinishedSince(db, siteId, since) : true]);
-  return <TopicsBody siteId={siteId} filters={filters} view={view} handedOff={!finished} q={typeof query.q === "string" ? query.q : undefined} />;
+  const [view, finished] = await Promise.all([loadTopicsView(db, siteId, filters, limit), since ? topicsRunFinishedSince(db, siteId, since) : true]);
+  return <TopicsBody siteId={siteId} filters={filters} limit={limit} view={view} handedOff={!finished} q={typeof query.q === "string" ? query.q : undefined} />;
 }
 
 function Filters({ siteId, filters, view }: { siteId: string; filters: TopicFilters; view: TopicsView }) {
@@ -96,39 +99,56 @@ function SuggestButton({ siteId, filters, label, disabled, variant = "outline" }
   );
 }
 
-/** "+ Add topic": a disclosure holding the form, so it works without client state. */
-function AddTopic({ siteId, filters }: { siteId: string; filters: TopicFilters }) {
+const ADD_FORM_ID = "add-topic-form";
+
+/**
+ * "+ Add topic" toggle for the header row: a disclosure, so it works without client state. Its form is
+ * `AddTopicForm`, placed below the header and shown by CSS while this disclosure is open.
+ */
+function AddTopicToggle() {
   return (
-    <details className="w-full [&_summary::-webkit-details-marker]:hidden">
-      <summary className="inline-flex h-9 cursor-pointer list-none items-center rounded-lg border border-ink-600 px-3 text-sm font-medium text-fog-200 transition-colors duration-150 hover:border-ink-500 hover:text-fog-100">
+    <details className="[&_summary::-webkit-details-marker]:hidden">
+      <summary
+        aria-controls={ADD_FORM_ID}
+        className="inline-flex h-9 cursor-pointer list-none items-center rounded-lg border border-ink-600 px-3 text-sm font-medium text-fog-200 transition-colors duration-150 hover:border-ink-500 hover:text-fog-100"
+      >
         + Add topic
       </summary>
-      <form action={addTopic.bind(null, siteId)} className={`${PANEL} mt-3 grid gap-3 px-5 py-4 sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end`}>
-        {filters.intent ? <input type="hidden" name="filterIntent" value={filters.intent} /> : null}
-        {filters.status ? <input type="hidden" name="filterStatus" value={filters.status} /> : null}
-        <label className="grid gap-1 text-xs font-medium text-fog-400">
-          Title
-          <input name="title" required maxLength={TOPIC_LIMITS.title} className={INPUT} />
-        </label>
-        <label className="grid gap-1 text-xs font-medium text-fog-400">
-          Target search query
-          <input name="targetQuery" required maxLength={TOPIC_LIMITS.query} className={INPUT} />
-        </label>
-        <label className="grid gap-1 text-xs font-medium text-fog-400">
-          Intent
-          <select name="intent" required defaultValue="informational" className={SELECT}>
-            {INTENTS.map((i) => (
-              <option key={i} value={i} title={INTENT_HINTS[i]}>
-                {INTENT_LABELS[i]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Button type="submit" size="nav">
-          Add topic
-        </Button>
-      </form>
     </details>
+  );
+}
+
+function AddTopicForm({ siteId, filters }: { siteId: string; filters: TopicFilters }) {
+  return (
+    <form
+      id={ADD_FORM_ID}
+      action={addTopic.bind(null, siteId)}
+      className={`${PANEL} hidden gap-3 px-5 py-4 group-has-[details[open]]/topics:grid sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end`}
+    >
+      {filters.intent ? <input type="hidden" name="filterIntent" value={filters.intent} /> : null}
+      {filters.status ? <input type="hidden" name="filterStatus" value={filters.status} /> : null}
+      <label className="grid gap-1 text-xs font-medium text-fog-400">
+        Title
+        <input name="title" required maxLength={TOPIC_LIMITS.title} className={INPUT} />
+      </label>
+      <label className="grid gap-1 text-xs font-medium text-fog-400">
+        Target search query
+        <input name="targetQuery" required maxLength={TOPIC_LIMITS.query} className={INPUT} />
+      </label>
+      <label className="grid gap-1 text-xs font-medium text-fog-400">
+        Intent
+        <select name="intent" required defaultValue="informational" className={SELECT}>
+          {INTENTS.map((i) => (
+            <option key={i} value={i} title={INTENT_HINTS[i]}>
+              {INTENT_LABELS[i]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Button type="submit" size="nav">
+        Add topic
+      </Button>
+    </form>
   );
 }
 
@@ -147,7 +167,21 @@ function SuggestingTopics() {
   );
 }
 
-function TopicsBody({ siteId, filters, view, handedOff, q }: { siteId: string; filters: TopicFilters; view: TopicsView; handedOff: boolean; q: string | undefined }) {
+function TopicsBody({
+  siteId,
+  filters,
+  limit,
+  view,
+  handedOff,
+  q,
+}: {
+  siteId: string;
+  filters: TopicFilters;
+  limit: number;
+  view: TopicsView;
+  handedOff: boolean;
+  q: string | undefined;
+}) {
   const message = q !== undefined && Object.hasOwn(FLASH, q) ? FLASH[q] : null;
   const run = view.latestRun;
   const inFlight = run?.status === "queued" || run?.status === "running" || handedOff;
@@ -188,22 +222,32 @@ function TopicsBody({ siteId, filters, view, handedOff, q }: { siteId: string; f
         </Notice>
       ) : null}
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <h3 className="text-[15px] font-semibold tracking-[-0.01em]">Topics</h3>
-        <div className="flex shrink-0 flex-wrap items-start gap-2">
-          <SuggestButton siteId={siteId} filters={filters} label="Suggest more topics" disabled={inFlight || !view.hasKey} />
+      <div className="group/topics space-y-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <h3 className="text-[15px] font-semibold tracking-[-0.01em]">Topics</h3>
+          <div className="flex shrink-0 flex-wrap items-start gap-2">
+            <SuggestButton siteId={siteId} filters={filters} label="Suggest more topics" disabled={inFlight || !view.hasKey} />
+            <AddTopicToggle />
+          </div>
         </div>
+        <AddTopicForm siteId={siteId} filters={filters} />
       </div>
-      <AddTopic siteId={siteId} filters={filters} />
 
       {total > 0 || filtered ? <Filters siteId={siteId} filters={filters} view={view} /> : null}
 
       {view.topics.length > 0 ? (
-        <ul className={`${PANEL} divide-y divide-ink-700/80`}>
-          {view.topics.map((t) => (
-            <TopicRow key={t.id} siteId={siteId} topic={t} filters={filters} />
-          ))}
-        </ul>
+        <div className="space-y-3">
+          <ul className={`${PANEL} divide-y divide-ink-700/80`}>
+            {view.topics.map((t) => (
+              <TopicRow key={t.id} siteId={siteId} topic={t} filters={filters} />
+            ))}
+          </ul>
+          {view.hasMore && limit < TOPIC_PAGE_MAX ? (
+            <Link href={href(siteId, filters, limit + TOPIC_PAGE)} scroll={false} className={TEXT_LINK}>
+              Show more topics
+            </Link>
+          ) : null}
+        </div>
       ) : total === 0 && !filters.intent ? (
         view.hasKey && !inFlight ? (
           <EmptyState icon={Lightbulb} title={EMPTY_COPY} action={<SuggestButton siteId={siteId} filters={filters} label="Suggest topics" disabled={false} variant="default" />} />

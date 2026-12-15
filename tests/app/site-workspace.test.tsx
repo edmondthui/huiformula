@@ -34,7 +34,7 @@ vi.mock("@/lib/dashboard/sites", async (importOriginal) => ({
 }));
 vi.mock("@/app/(app)/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
 
-import { GatedTab, ComingNext } from "@/components/site/gated-tab";
+import { GatedTab } from "@/components/site/gated-tab";
 import { OverviewContent } from "@/components/site/overview-content";
 import { SettingsContent } from "@/components/site/settings-content";
 import { SiteTabs } from "@/components/site/site-tabs";
@@ -136,7 +136,7 @@ describe("Overview and Settings", () => {
 
 describe("gated tabs", () => {
   it.each([["Rankings"], ["Daily loop"], ["Review queue"], ["Articles"]])("%s shows the locked copy and a See plans link to an owner with nothing", async (title) => {
-    render(await GatedTab({ params, slug: "x", title, children: <ComingNext>hidden body</ComingNext> }));
+    render(await GatedTab({ params, slug: "x", title, children: <p>hidden body</p> }));
     expect(screen.getByRole("heading", { name: title })).toBeTruthy();
     expect(screen.getByText(LOCKED_COPY)).toBeTruthy();
     expect(screen.getByRole("link", { name: "See plans" }).getAttribute("href")).toBe("/pricing");
@@ -151,21 +151,21 @@ describe("gated tabs", () => {
 
   it("a beta user sees the tab body instead", async () => {
     state.user = { id: "u2", email: "Beta@Example.com", emailVerified: true };
-    render(await GatedTab({ params, slug: "queue", title: "Review queue", children: <ComingNext>Coming next: HUI will propose fixes here for you to approve.</ComingNext> }));
+    render(await GatedTab({ params, slug: "queue", title: "Review queue", children: <p>Coming next: HUI will propose fixes here for you to approve.</p> }));
     expect(screen.getByText("Coming next: HUI will propose fixes here for you to approve.")).toBeTruthy();
     expect(screen.queryByText(LOCKED_COPY)).toBeNull();
   });
 
   it("an owner with an active Starter subscription (not beta) sees the tab body", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "u1", status: "active", plan: "starter", interval: "month" });
-    render(await GatedTab({ params, slug: "loop", title: "Daily loop", children: <ComingNext>loop body</ComingNext> }));
+    render(await GatedTab({ params, slug: "loop", title: "Daily loop", children: <p>loop body</p> }));
     expect(screen.getByText("loop body")).toBeTruthy();
     expect(screen.queryByText(LOCKED_COPY)).toBeNull();
   });
 
   it.each(["canceled", "unpaid"])("an owner with a %s subscription sees the inactive copy and Reactivate", async (status) => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "u1", status, plan: "starter", interval: "month" });
-    render(await GatedTab({ params, slug: "loop", title: "Daily loop", children: <ComingNext>loop body</ComingNext> }));
+    render(await GatedTab({ params, slug: "loop", title: "Daily loop", children: <p>loop body</p> }));
     expect(screen.getByText(/Your plan is inactive\. Your data is kept\./)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Reactivate" }).getAttribute("href")).toBe("/dashboard/billing");
     expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();

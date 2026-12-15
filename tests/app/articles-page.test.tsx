@@ -136,10 +136,47 @@ describe("Articles page", () => {
     expect(screen.getByText("No topics yet.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Suggest topics" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Suggest more topics" })).toBeTruthy();
-    expect(screen.getByText("+ Add topic")).toBeTruthy();
+    // "+ Add topic" sits in the header row with "Suggest more topics".
+    const add = screen.getByText("+ Add topic");
+    expect(add.tagName).toBe("SUMMARY");
+    expect(add.closest("details")!.parentElement).toBe(screen.getByRole("button", { name: "Suggest more topics" }).closest("form")!.parentElement);
     expect(screen.getByLabelText("Title")).toBeTruthy();
     expect(screen.getByLabelText("Target search query")).toBeTruthy();
     expect(screen.getByLabelText("Intent")).toBeTruthy();
+  });
+
+  it("the add form keeps the filters as hidden inputs", async () => {
+    await page({ intent: "commercial", status: "accepted" });
+    const form = screen.getByLabelText("Title").closest("form")!;
+    expect((form.querySelector('input[name="filterIntent"]') as HTMLInputElement).value).toBe("commercial");
+    expect((form.querySelector('input[name="filterStatus"]') as HTMLInputElement).value).toBe("accepted");
+  });
+
+  describe("paging", () => {
+    const many = (n: number, over: Partial<typeof articleTopics.$inferInsert> = {}) =>
+      db.insert(articleTopics).values(
+        Array.from({ length: n }, (_, i) => ({ siteId, title: `T${i}`, targetQuery: `t${i}`, queryKey: `t${i}`, intent: "commercial" as const, source: "ai" as const, ...over })),
+      );
+    const more = () => screen.queryByRole("link", { name: "Show more topics" });
+
+    it("no Show more link when everything fits", async () => {
+      await many(100);
+      await page();
+      expect(titles()).toHaveLength(100);
+      expect(more()).toBeNull();
+    });
+
+    it("shows 100 and a Show more link to the next 100, keeping filters", async () => {
+      await many(101, { status: "accepted" });
+      await page({ intent: "commercial", status: "accepted" });
+      expect(titles()).toHaveLength(100);
+      expect(more()!.getAttribute("href")).toBe(`/sites/${siteId}/articles?intent=commercial&status=accepted&limit=200`);
+      expect(screen.getByRole("link", { name: "Accepted (101)" })).toBeTruthy();
+      cleanup();
+      await page({ intent: "commercial", status: "accepted", limit: "200" });
+      expect(titles()).toHaveLength(101);
+      expect(more()).toBeNull();
+    });
   });
 
   it("shows the in-progress block while a topics run is running", async () => {
@@ -215,6 +252,7 @@ describe("Articles page", () => {
     ["rejected", "Topic rejected.", false],
     ["restored", "Topic moved back to suggestions.", false],
     ["intent", "Intent updated.", false],
+    ["no_key", "Add your AI key in Settings to get topic suggestions.", true],
   ])("shows the message for q=%s", async (q, text, isError) => {
     await topic("Something");
     await page({ q });
