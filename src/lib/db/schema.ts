@@ -17,7 +17,7 @@ import { relations, sql } from "drizzle-orm";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import type { ProviderId } from "@/lib/ai/providers";
-import type { Intent, TopicStatus } from "@/lib/topics/types";
+import type { Intent, TopicKind, TopicStatus } from "@/lib/topics/types";
 import type { ArticleStatus } from "@/lib/articles/types";
 import type { ChangeStatus, ChangeTarget, ChangeType } from "@/lib/queue/types";
 
@@ -550,12 +550,23 @@ export const articleTopics = pgTable(
     status: text("status").$type<TopicStatus>().notNull().default("suggested"),
     sourceRunId: uuid("source_run_id").references(() => runs.id),
     intentEdited: boolean("intent_edited").notNull().default(false),
+    /** `new` writes a fresh article; `improve` reworks the existing page at `target_url`. */
+    kind: text("kind").$type<TopicKind>().notNull().default("new"),
+    /** The existing page an `improve` topic reworks. */
+    targetUrl: text("target_url"),
+    /** The existing page a `new` topic supports (links to). */
+    supportsUrl: text("supports_url"),
+    /** `samePageKey(target_url)`: one live improve topic per page. */
+    targetKey: text("target_key"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex("article_topics_site_query_uq").on(t.siteId, t.queryKey),
+    uniqueIndex("article_topics_one_improve_per_page_uq")
+      .on(t.siteId, t.targetKey)
+      .where(sql`${t.kind} = 'improve' and ${t.status} <> 'rejected'`),
     index("article_topics_site_status_idx").on(t.siteId, t.status),
   ],
 );

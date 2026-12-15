@@ -15,6 +15,18 @@ export const INTENT_HINTS: Record<Intent, string> = {
   transactional: "Ready to act — buy, sign up, book, download.",
 };
 
+export const TOPIC_KINDS = ["new", "improve"] as const;
+export type TopicKind = (typeof TOPIC_KINDS)[number];
+
+export const TOPIC_KIND_LABELS: Record<TopicKind, string> = {
+  new: "New article",
+  improve: "Improve page",
+};
+
+export function isTopicKind(v: unknown): v is TopicKind {
+  return typeof v === "string" && (TOPIC_KINDS as readonly string[]).includes(v);
+}
+
 export const TOPIC_STATUSES = ["suggested", "accepted", "rejected"] as const;
 export type TopicStatus = (typeof TOPIC_STATUSES)[number];
 
