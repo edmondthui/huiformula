@@ -42,15 +42,3 @@ describe("topic kinds", () => {
     expect(TOPIC_KIND_LABELS).toEqual({ new: "New article", improve: "Improve page" });
   });
 });
-
-describe("topic kinds", () => {
-  it("validates kinds", () => {
-    expect(TOPIC_KINDS).toEqual(["new", "improve"]);
-    expect(isTopicKind("improve")).toBe(true);
-    expect(isTopicKind("rewrite")).toBe(false);
-    expect(isTopicKind(undefined)).toBe(false);
-  });
-  it("has labels", () => {
-    expect(TOPIC_KIND_LABELS).toEqual({ new: "New article", improve: "Improve page" });
-  });
-});
