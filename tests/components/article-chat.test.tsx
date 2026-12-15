@@ -184,11 +184,17 @@ describe("ArticleChat", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
-  it("ready to write after the owner's last answer: no failure, composer closed, Write it now offered", () => {
-    show({ messages: [opening, { id: "m2", role: "owner", content: "That's everything." }], readyToWrite: true, needsReply: false });
+  it("the ready banner keeps the chat open: the owner can still add a detail", async () => {
+    const s = controlledStream();
+    fetchMock.mockResolvedValueOnce(s.response);
+    show({ messages: [opening, { id: "m2", role: "owner", content: "We hand-wash." }, { id: "m3", role: "assistant", content: "I have what I need. Write the article?" }], readyToWrite: true });
+    expect(screen.getByText("I have what I need. Write the article?", { selector: "p.font-medium" })).toBeTruthy();
     expect(screen.queryByText(INTERVIEW_FAILED_COPY)).toBeNull();
-    expect(composer().disabled).toBe(true);
-    expect(screen.getByText("I have what I need. Write the article?")).toBeTruthy();
+    expect(composer().disabled).toBe(false);
+    fireEvent.change(composer(), { target: { value: "One more thing: we use cold water." } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(body(fetchMock.mock.calls[0])).toEqual({ message: "One more thing: we use cold water." });
   });
 
   it("a request that never reached HUI gives the text back", async () => {

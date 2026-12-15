@@ -193,8 +193,8 @@ export function ArticleChat({ siteId, articleId, topic, messages, readyToWrite, 
         setTurn(null);
         setFailed(true);
       } else if (text.trim() === "") {
-        // Ended normally with no text (a reply that was only the ready-to-write call): the refreshed
-        // page says what happened (the ready banner, or Try again when the server owes a reply).
+        // Ended normally with no text (a reply that was only the ready-to-write call, stored as the
+        // interviewer's offer): the refreshed page shows it, or Try again if the server owes a reply.
         setTurn(null);
       } else {
         setTurn((t) => (t ? { ...t, text, streaming: false } : t));
@@ -235,9 +235,7 @@ export function ArticleChat({ siteId, articleId, topic, messages, readyToWrite, 
     endRef.current?.scrollIntoView?.({ block: "end" });
   }, [messages.length, streamedText]);
 
-  // The interviewer has enough and owes no reply to the last answer: the next step is Write it now.
-  const awaitingWrite = readyToWrite && messages.at(-1)?.role === "owner";
-  const canType = !streaming && !showRetry && !waitingForVoice && !awaitingWrite && messages.length > 0;
+  const canType = !streaming && !showRetry && !waitingForVoice && messages.length > 0;
   const submit = () => {
     const text = draft.trim();
     if (!canType || text === "") return;

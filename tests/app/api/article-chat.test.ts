@@ -132,6 +132,21 @@ describe("POST /api/articles/[articleId]/chat", () => {
     expect(a.readyToWriteAt).toBeInstanceOf(Date);
   });
 
+  it("a tool-only ready_to_write reply stores the offer; the owner's next answer is accepted", async () => {
+    await (await post({ message: null })).text();
+    h.reply = "";
+    h.readyToWrite = true;
+    await (await post({ message: "We hand-wash everything." })).text();
+    const inOrder = async () => (await transcript()).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    expect((await inOrder()).map((r) => [r.role, r.content]).at(-1)).toEqual(["assistant", "I have what I need. Write the article?"]);
+    h.reply = "Thanks, noted.";
+    h.readyToWrite = false;
+    const res = await post({ message: "One more detail: cold water only." });
+    expect(res.status).toBe(200);
+    await res.text();
+    expect((await inOrder()).map((r) => r.role)).toEqual(["assistant", "owner", "assistant", "owner", "assistant"]);
+  });
+
   it("409 busy", async () => {
     await db.insert(runs).values({ siteId, articleId, type: "interview", mode: "paid", status: "running", tokenBudget: 1_000, startedAt: new Date() });
     const res = await post({ message: null });

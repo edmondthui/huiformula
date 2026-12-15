@@ -57,20 +57,6 @@ describe("buildArticleView", () => {
     expect((await buildArticleView(db, siteId, id))!.voiceBuilt).toBe(true);
   });
 
-  it("no reply is owed when the interviewer said it had enough after the owner's last answer", async () => {
-    const id = await makeArticle();
-    await db.insert(interviewMessages).values([
-      { articleId: id, role: "assistant", content: "What do you do?", createdAt: at(3000) },
-      { articleId: id, role: "owner", content: "That's everything.", createdAt: at(2000) },
-    ]);
-    // Ready before that answer: the answer still needs a reply.
-    await db.update(articles).set({ readyToWriteAt: at(2500) });
-    expect((await buildArticleView(db, siteId, id))!.needsReply).toBe(true);
-    // The reply to it was only the ready-to-write call.
-    await db.update(articles).set({ readyToWriteAt: at(1000) });
-    expect((await buildArticleView(db, siteId, id))!).toMatchObject({ needsReply: false, readyToWrite: true });
-  });
-
   it("writing: progress from the current run's steps; voice and profile rows only when they ran", async () => {
     const id = await makeArticle({ status: "queued" });
     const queued = await buildArticleView(db, siteId, id);

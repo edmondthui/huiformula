@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, articleTopics, articles, interviewMessages, rateLimitEvents, runSteps, runs, sites, user } from "@/lib/db/schema";
+import { READY_REPLY_COPY } from "@/lib/articles/copy";
 import { finishTurn, INTERVIEW_RATE_LIMIT, INTERVIEW_SYSTEM, needsReply, nextMessageAt, prepareTurn } from "@/lib/articles/interview";
 import { ASSISTANT_MESSAGE_MAX, INTERVIEW_TOKEN_BUDGET, MAX_OWNER_MESSAGES, OWNER_MESSAGE_MAX } from "@/lib/articles/types";
 import { createTestDb } from "../../helpers/db";
@@ -194,6 +195,21 @@ describe("finishTurn", () => {
     await finishTurn(db, { runId: r.runId, articleId, text: "late", usage: { inputTokens: 1, outputTokens: 1 }, readyToWrite: true, failed: false, estimate: r.estimate });
     expect(await messages()).toHaveLength(0);
     expect((await interviewRuns())[0]).toMatchObject({ status: "failed", tokensUsed: r.estimate });
+  });
+
+  it("a reply that was only the ready_to_write call stores the fixed offer, so no reply is owed and the owner can go on", async () => {
+    const r = await started();
+    await finishTurn(db, { runId: r.runId, articleId, text: "  ", usage: { inputTokens: 1, outputTokens: 1 }, readyToWrite: true, failed: false, estimate: r.estimate });
+    expect((await messages()).map((m) => [m.role, m.content])).toEqual([["assistant", READY_REPLY_COPY]]);
+    expect(await needsReply(db, articleId)).toBe(false);
+    const next = await turn("One more detail: we use cold water.");
+    expect(next.ok).toBe(true);
+  });
+
+  it("an empty failed turn stores nothing even when ready_to_write was called", async () => {
+    const r = await started();
+    await finishTurn(db, { runId: r.runId, articleId, text: "", usage: null, readyToWrite: true, failed: true, estimate: r.estimate });
+    expect(await messages()).toHaveLength(0);
   });
 
   it("ready_to_write sets readyToWriteAt", async () => {

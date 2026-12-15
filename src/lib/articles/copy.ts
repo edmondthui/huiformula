@@ -45,3 +45,6 @@ export const VOICE_WAIT_COPY = "Reading your site to learn your voice…";
 
 /** Asked before an interview is discarded (article page and topic row). */
 export const DISCARD_CONFIRM = "Discard this interview? Your answers here are deleted.";
+
+/** Stored as the interviewer's reply when it only called `ready_to_write`, without text. */
+export const READY_REPLY_COPY = "I have what I need. Write the article?";

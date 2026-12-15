@@ -14,7 +14,7 @@ import type { Db } from "@/lib/db/client";
 import { aiCredentials, articleTopics, articles, interviewMessages, runSteps, runs, sites } from "@/lib/db/schema";
 import { consumeRateLimit } from "@/lib/http/rate-limit";
 import { INTENTS, type Intent } from "@/lib/topics/types";
-import { INTERVIEW_FAILED_COPY } from "./copy";
+import { INTERVIEW_FAILED_COPY, READY_REPLY_COPY } from "./copy";
 import { getProfile } from "./profile";
 import { ASSISTANT_MESSAGE_MAX, INTERVIEW_REPLY_TOKENS, INTERVIEW_TOKEN_BUDGET, MAX_OWNER_MESSAGES, OWNER_MESSAGE_MAX } from "./types";
 import { siteArticleLanguage } from "./write";
@@ -194,7 +194,7 @@ const hasUsage = (u: { inputTokens?: number; outputTokens?: number } | null): u 
  * Closes a turn once (later calls for the same run change nothing): the run `succeeded` or
  * `failed` with its tokens (the reported usage, else the estimate: the provider may have billed
  * it), a `run_steps` row `interview_turn`, the reply as an assistant message (cut to 2,000 chars;
- * skipped when empty), and `readyToWriteAt` when the model called `ready_to_write`. A discarded
+ * skipped when empty, except a ready-to-write call with no text stores READY_REPLY_COPY), and `readyToWriteAt` when the model called `ready_to_write`. A discarded
  * article (deleted mid-stream) gets no message.
  */
 export async function finishTurn(
@@ -202,7 +202,10 @@ export async function finishTurn(
   opts: { runId: string; articleId: string; text: string; usage: { inputTokens?: number; outputTokens?: number } | null; readyToWrite: boolean; failed: boolean; estimate: number },
 ): Promise<void> {
   const usage = hasUsage(opts.usage) ? { input: opts.usage.inputTokens ?? 0, output: opts.usage.outputTokens ?? 0 } : { input: opts.estimate, output: 0 };
-  const text = cleanReply(opts.text, ASSISTANT_MESSAGE_MAX);
+  const cleaned = cleanReply(opts.text, ASSISTANT_MESSAGE_MAX);
+  // A reply that was only the ready_to_write call still answers the owner: the transcript ends
+  // with the interviewer's offer, so no reply is owed and the owner can keep talking.
+  const text = cleaned === "" && opts.readyToWrite && !opts.failed ? READY_REPLY_COPY : cleaned;
   const now = new Date();
   await db.transaction(async (tx) => {
     const closed = await tx
