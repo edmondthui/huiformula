@@ -40,7 +40,7 @@ describe("reserveTopicsRun", () => {
     const id = await reserveTopicsRun(db, siteId);
     expect(id).toEqual(expect.any(String));
     const [row] = await db.select().from(runs).where(eq(runs.id, id!));
-    expect(row).toMatchObject({ siteId, type: "topics", mode: "paid", status: "queued", tokenBudget: 40_000, startedAt: null, triggerRunId: null });
+    expect(row).toMatchObject({ siteId, type: "topics", mode: "paid", status: "queued", tokenBudget: 60_000, startedAt: null, triggerRunId: null });
     expect(row.enqueuedAt).toBeInstanceOf(Date);
   });
 
