@@ -84,3 +84,14 @@ export async function topicsRunsSince(db: Db, siteId: string, since: Date): Prom
     .where(and(eq(runs.siteId, siteId), eq(runs.type, "topics")));
   return { inFlight: row?.inFlight === true, count: row?.count ?? 0 };
 }
+
+/** The id of the site's most recent topics run (any status; newest `started_at`, nulls last), or null. */
+export async function latestTopicsRunId(db: Db, siteId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ id: runs.id })
+    .from(runs)
+    .where(and(eq(runs.siteId, siteId), eq(runs.type, "topics")))
+    .orderBy(sql`${runs.startedAt} desc nulls last`)
+    .limit(1);
+  return row?.id ?? null;
+}

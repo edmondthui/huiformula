@@ -61,6 +61,10 @@ describe("AiKeyPanel", () => {
     expect(screen.getByText("Proposed fixes")).toBeTruthy();
     expect(screen.queryByText("proposal")).toBeNull();
   });
+  it("labels topics runs", () => {
+    render(<AiKeyPanel {...base} summary={summary} runs={[run({ type: "topics" })]} />);
+    expect(screen.getByText("Topic suggestions")).toBeTruthy();
+  });
   it("shows flash messages", () => {
     render(<AiKeyPanel {...base} flash="saved" />);
     expect(screen.getByRole("status").textContent).toMatch(/saved/i);

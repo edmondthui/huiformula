@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { articleTopics, runs, sites } from "@/lib/db/schema";
+import { aiCredentials, articleTopics, runs, sites } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({
@@ -70,6 +70,9 @@ beforeEach(async () => {
     .returning();
   siteId = s.id;
   otherSiteId = o.id;
+  await db.insert(aiCredentials).values({
+    accountId: "acct", provider: "anthropic", model: "claude-sonnet-4-5", keyEnc: "enc", keyLast4: "1234", validatedAt: new Date(),
+  });
 });
 
 describe("owner checks", () => {
@@ -173,7 +176,7 @@ describe("suggestMore", () => {
     expect(trigger).toHaveBeenCalledWith(
       "suggest-topics",
       { siteId, reason: "manual" },
-      { idempotencyKey: `key(topics:manual:${siteId}:0)`, idempotencyKeyTTL: "1h" },
+      { idempotencyKey: `key(topics:manual:${siteId}:none)`, idempotencyKeyTTL: "1h" },
     );
   });
 
@@ -211,8 +214,25 @@ describe("suggestMore", () => {
     await db.update(runs).set({ status: "succeeded" }).where(eq(runs.id, run.id));
     await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
     expect(trigger).toHaveBeenCalledTimes(3);
-    expect(keyOf(2)).toBe(`key(topics:manual:${siteId}:1)`);
+    expect(keyOf(2)).toBe(`key(topics:manual:${siteId}:${run.id})`);
     expect(keyOf(2)).not.toBe(keyOf(0));
+  });
+
+  it("the key follows the newest run, so a falling 24h count never reuses a finished run's key", async () => {
+    const keyOf = (call: number) => (trigger.mock.calls[call][2] as { idempotencyKey: string }).idempotencyKey;
+    const [old] = await topicsRun({ startedAt: new Date(Date.now() - 30 * 3600_000) }).returning({ id: runs.id });
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
+    expect(keyOf(0)).toBe(`key(topics:manual:${siteId}:${old.id})`);
+    const [recent] = await topicsRun({ startedAt: new Date() }).returning({ id: runs.id });
+    await expect(suggestMore(siteId)).rejects.toThrow(articles("suggesting"));
+    expect(keyOf(1)).toBe(`key(topics:manual:${siteId}:${recent.id})`);
+    expect(keyOf(1)).not.toBe(keyOf(0));
+  });
+
+  it("without an AI key redirects q=no_key and enqueues nothing", async () => {
+    await db.delete(aiCredentials);
+    await expect(suggestMore(siteId, { intent: "commercial" })).rejects.toThrow(articles("no_key", "intent=commercial&"));
+    expect(trigger).not.toHaveBeenCalled();
   });
 
   it("refuses while a topics run is in flight", async () => {

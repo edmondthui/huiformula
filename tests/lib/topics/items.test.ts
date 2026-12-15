@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { articleTopics, runs, sites } from "@/lib/db/schema";
-import { addManualTopic, setTopicIntent, setTopicStatus, topicsRunsSince } from "@/lib/topics/items";
+import { addManualTopic, setTopicIntent, setTopicStatus, topicsRunsSince, latestTopicsRunId } from "@/lib/topics/items";
 import { createTestDb } from "../../helpers/db";
 
 let db: Db;
@@ -158,5 +158,20 @@ describe("topicsRunsSince", () => {
   it("a queued run counts as in flight", async () => {
     await run({ status: "queued" });
     expect((await topicsRunsSince(db, siteId, since)).inFlight).toBe(true);
+  });
+});
+
+describe("latestTopicsRunId", () => {
+  const run = (over: Partial<typeof runs.$inferInsert>) =>
+    db.insert(runs).values({ siteId, type: "topics", mode: "paid", status: "succeeded", tokenBudget: 1, ...over }).returning({ id: runs.id });
+
+  it("is null without topics runs, else the newest by started_at (nulls last), ignoring other types", async () => {
+    expect(await latestTopicsRunId(db, siteId)).toBeNull();
+    const [older] = await run({ startedAt: new Date("2026-12-10T00:00:00Z") });
+    const [newer] = await run({ startedAt: new Date("2026-12-12T00:00:00Z") });
+    await run({ type: "audit", startedAt: new Date("2026-12-14T00:00:00Z") });
+    await run({ startedAt: null, status: "queued" });
+    expect(older.id).not.toBe(newer.id);
+    expect(await latestTopicsRunId(db, siteId)).toBe(newer.id);
   });
 });

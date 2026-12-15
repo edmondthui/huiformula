@@ -9,7 +9,8 @@ import { db } from "@/lib/db/client";
 import { articleTopics } from "@/lib/db/schema";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
 import { enqueueTopics } from "@/lib/topics/enqueue";
-import { addManualTopic, setTopicIntent, setTopicStatus, topicsRunsSince } from "@/lib/topics/items";
+import { getCredentialSummary } from "@/lib/ai/credentials";
+import { addManualTopic, latestTopicsRunId, setTopicIntent, setTopicStatus, topicsRunsSince } from "@/lib/topics/items";
 import { INTENTS, isIntent, TOPIC_STATUSES, type Intent, type TopicStatus } from "@/lib/topics/types";
 
 /** The articles tab's filters, kept across the redirect. Untrusted: unknown values are dropped. */
@@ -39,13 +40,14 @@ function back(siteId: string, filters: ArticleFilters | undefined, q: string, si
  * access: back to the (locked) tab. Paused site: `suggestMore` (which makes HUI spend on the site)
  * goes back with `q=paused`; decisions on existing topics stay open (`allowPaused`).
  */
-async function requirePaidOwner(siteId: string, allowPaused = false): Promise<void> {
+async function requirePaidOwner(siteId: string, allowPaused = false): Promise<string> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/sites/${siteId}/articles`)}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
   if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(`/sites/${siteId}/articles`);
   if (site.pausedAt && !allowPaused) redirect(`/sites/${siteId}/articles?q=paused`);
+  return user.id;
 }
 
 /** The topic's id, when it belongs to this (already owner-checked) site; else 404. */
@@ -112,10 +114,12 @@ export async function addTopic(siteId: string, formData: FormData): Promise<void
 
 /**
  * "Suggest more topics": one on-demand topics run, refused while one is queued or running and
- * after 3 topics runs in the last 24 hours. The idempotency key is the 24-hour run count.
+ * after 3 topics runs in the last 24 hours. The idempotency key is the id of the newest topics run. No AI key: `q=no_key`.
  */
 export async function suggestMore(siteId: string, filters?: ArticleFilters): Promise<void> {
-  await requirePaidOwner(siteId);
+  const userId = await requirePaidOwner(siteId);
+  // A direct request without a key would enqueue a run that ends `no_key` and still use a daily slot.
+  if (!(await getCredentialSummary(db, userId))) back(siteId, filters, "no_key");
   const runs = await topicsRunsSince(db, siteId, new Date(Date.now() - DAY_MS));
   if (runs.inFlight) back(siteId, filters, "running");
   if (runs.count >= SUGGEST_LIMIT) back(siteId, filters, "limit");
@@ -123,9 +127,11 @@ export async function suggestMore(siteId: string, filters?: ArticleFilters): Pro
   // The tab shows "suggesting" from this time until a topics run that started after it has finished.
   const since = Date.now();
   try {
-    // The run's row only exists once the task starts, so clicks before then see the same count:
-    // keyed on it, they share one idempotency key and Trigger keeps a single run.
-    await enqueueTopics(siteId, "manual", `topics:manual:${siteId}:${runs.count}`);
+    // Keyed on the newest topics run's id (the 24h count can fall as old runs leave the window).
+    // The new run's row only exists once the task starts, so clicks before then share the key and
+    // Trigger keeps a single run; once it finishes, the next click sees a new latest id.
+    const latest = await latestTopicsRunId(db, siteId);
+    await enqueueTopics(siteId, "manual", `topics:manual:${siteId}:${latest ?? "none"}`);
   } catch (err) {
     started = false;
     console.error("suggest topics hand-off failed:", err instanceof Error ? err.name : "unknown error");
