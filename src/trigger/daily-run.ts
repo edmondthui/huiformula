@@ -9,6 +9,7 @@ import { db } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { fetchGscData, refreshAccessToken } from "@/lib/gsc/client";
 import { proposeAfterRun } from "@/lib/queue/enqueue";
+import { topicsAfterRun } from "@/lib/topics/enqueue";
 
 const MAX_ATTEMPTS = 3;
 
@@ -53,6 +54,8 @@ export const dailyRun = task({
         await notifyBestEffort(payload.runId);
         // Change proposals for paid owners; never throws, never fails this run.
         await proposeAfterRun(db, payload.runId);
+        // Topic suggestions until the first success; never throws, never fails this run.
+        await topicsAfterRun(db, payload.runId);
       }
     } catch (err) {
       // executeDailyRun recorded the sanitized error (status failed unless a retry is coming).
