@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleTopics, gscConnections, runs, sites } from "@/lib/db/schema";
+import { aiCredentials, articleTopics, articles, gscConnections, runs, sites } from "@/lib/db/schema";
 import { loadTopicsView, parseSuggestingSince, parseTopicFilters, parseTopicLimit, topicsRunFinishedSince } from "@/lib/dashboard/topics";
 import { createTestDb } from "../../helpers/db";
 
@@ -64,6 +64,17 @@ describe("loadTopicsView", () => {
     const five = await loadTopicsView(db, siteId, {}, 5);
     expect(five.topics).toHaveLength(5);
     expect(five.hasMore).toBe(false);
+  });
+
+  it("each topic carries its article, if one was started", async () => {
+    const withArticle = await topic("Has article", { status: "accepted", createdAt: at(1) });
+    await topic("No article", { status: "accepted", createdAt: at(2) });
+    const [a] = await db.insert(articles).values({ siteId, topicId: withArticle, status: "ready" }).returning({ id: articles.id });
+    const view = await loadTopicsView(db, siteId, {});
+    expect(view.topics.map((t) => [t.title, t.article])).toEqual([
+      ["No article", null],
+      ["Has article", { id: a.id, status: "ready" }],
+    ]);
   });
 
   it("defaults to 100 topics", async () => {

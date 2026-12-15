@@ -23,7 +23,8 @@ export function SiteTabs({ siteId }: { siteId: string }) {
       <ul className="flex gap-1 border-b border-ink-700">
         {TABS.map((tab) => {
           const href = `${base}${tab.path}`;
-          const active = pathname === href;
+          // A tab stays current on its sub-pages (an article under Articles); Overview only on its own path.
+          const active = pathname === href || (tab.path !== "" && pathname.startsWith(`${href}/`));
           const Icon = tab.icon;
           return (
             <li key={tab.label}>

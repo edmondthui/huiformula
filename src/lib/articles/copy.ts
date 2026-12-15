@@ -21,3 +21,24 @@ export const ARTICLE_RUN_COPY = {
 
 /** An interview reply that failed, or never finished (the stream died without reporting back). */
 export const INTERVIEW_FAILED_COPY = "HUI couldn't reply. Your message was saved. Try again.";
+
+/** The chat route's refusal codes, as the chat shows them. Unknown codes show INTERVIEW_FAILED_COPY. */
+export const INTERVIEW_REFUSAL_COPY: Record<string, string> = {
+  paused: "This site is paused, so HUI can't continue the interview.",
+  too_long: "Keep each answer under 4,000 characters.",
+  invalid: "Type an answer first.",
+  turn_limit: "That's as many answers as one interview takes. Write the article now.",
+  busy: "HUI is still replying. Give it a moment.",
+  rate_limited: "You're sending answers very quickly. Wait a few minutes, then try again.",
+  interview_budget: "This interview has used its AI budget. Write the article now.",
+  over_cap: "Your monthly AI token cap is reached. Raise it in Settings or try again next month.",
+  no_key: "Add your AI key in Settings so HUI can interview you.",
+  unpaid: "Interviews need a paid plan.",
+  unauthenticated: "Your session ended. Sign in again to continue.",
+};
+
+/** A request that never reached HUI (offline, connection dropped before an answer). */
+export const INTERVIEW_NOT_SENT_COPY = "That didn't send. Check your connection and try again.";
+
+/** Shown while the site's voice is learned, before the opening question. */
+export const VOICE_WAIT_COPY = "Reading your site to learn your voice…";

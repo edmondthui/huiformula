@@ -223,3 +223,38 @@ export async function requeueForRewrite(db: Db, siteId: string, articleId: strin
     .returning({ id: articles.id });
   return rows.length > 0;
 }
+
+export type QueueInterviewResult = "queued" | "reply_running" | "not_interviewing";
+
+/**
+ * Write it now: `interviewing` becomes `queued`. Refused (`reply_running`, nothing changes) while
+ * an interview reply is streaming, so the writer never misses the owner's last answer: the chat
+ * route locks the article row before opening a turn, so the two serialize on it. An interview with
+ * no owner answer is written as `interview_skipped`.
+ */
+export async function queueInterview(db: Db, siteId: string, articleId: string, now: Date): Promise<QueueInterviewResult> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ status: articles.status })
+      .from(articles)
+      .where(and(eq(articles.id, articleId), eq(articles.siteId, siteId)))
+      .for("update");
+    if (!row || row.status !== "interviewing") return "not_interviewing";
+    const [running] = await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(and(eq(runs.articleId, articleId), eq(runs.type, "interview"), eq(runs.status, "running")))
+      .limit(1);
+    if (running) return "reply_running";
+    const [answer] = await tx
+      .select({ id: interviewMessages.id })
+      .from(interviewMessages)
+      .where(and(eq(interviewMessages.articleId, articleId), eq(interviewMessages.role, "owner")))
+      .limit(1);
+    await tx
+      .update(articles)
+      .set({ status: "queued", interviewSkipped: !answer, error: null, updatedAt: now })
+      .where(eq(articles.id, articleId));
+    return "queued";
+  });
+}

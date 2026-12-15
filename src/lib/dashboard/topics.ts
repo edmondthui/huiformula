@@ -1,7 +1,8 @@
 import { and, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import type { Db } from "@/lib/db/client";
-import { articleTopics, gscConnections, runs, sites, type RunStatus } from "@/lib/db/schema";
+import type { ArticleStatus } from "@/lib/articles/types";
+import { articleTopics, articles, gscConnections, runs, sites, type RunStatus } from "@/lib/db/schema";
 import { isIntent, TOPIC_STATUSES, type Intent, type TopicStatus } from "@/lib/topics/types";
 
 export interface TopicFilters {
@@ -17,6 +18,8 @@ export interface TopicRowData {
   reason: string;
   source: "ai" | "manual";
   status: TopicStatus;
+  /** The topic's article, once one was started. */
+  article: { id: string; status: ArticleStatus } | null;
 }
 
 export interface TopicsView {
@@ -76,8 +79,11 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
         reason: articleTopics.reason,
         source: articleTopics.source,
         status: articleTopics.status,
+        articleId: articles.id,
+        articleStatus: articles.status,
       })
       .from(articleTopics)
+      .leftJoin(articles, eq(articles.topicId, articleTopics.id))
       .where(and(eq(articleTopics.siteId, siteId), statusWhere, intentWhere))
       .orderBy(STATUS_ORDER, desc(articleTopics.createdAt), desc(articleTopics.id))
       .limit(limit + 1),
@@ -105,7 +111,10 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
   for (const r of countRows) if (isStatus(r.status)) counts[r.status] = Number(r.n);
 
   return {
-    topics: topics.slice(0, limit),
+    topics: topics.slice(0, limit).map(({ articleId, articleStatus, ...t }) => ({
+      ...t,
+      article: articleId !== null && articleStatus !== null ? { id: articleId, status: articleStatus } : null,
+    })),
     hasMore: topics.length > limit,
     latestRun: latest ? { status: latest.status, error: latest.error } : null,
     hasKey: site ? (await getCredentialSummary(db, site.accountId)) !== null : false,

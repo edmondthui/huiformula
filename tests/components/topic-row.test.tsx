@@ -10,6 +10,7 @@ const actions = vi.hoisted(() => ({
   changeIntent: vi.fn(async () => {}),
   addTopic: vi.fn(async () => {}),
   suggestMore: vi.fn(async () => {}),
+  writeArticleAction: vi.fn(async () => {}),
 }));
 vi.mock("@/app/(app)/sites/[siteId]/articles/actions", () => actions);
 
@@ -18,7 +19,7 @@ import { TopicRow } from "@/components/site/topic-row";
 function topic(over: Partial<TopicRowData> = {}): TopicRowData {
   return {
     id: "t1", title: "How long does cold brew last?", targetQuery: "cold brew shelf life", intent: "informational",
-    reason: "Your site has no page on storage.", source: "ai", status: "suggested",
+    reason: "Your site has no page on storage.", source: "ai", status: "suggested", article: null,
     ...over,
   };
 }
@@ -109,6 +110,20 @@ describe("TopicRow", () => {
     expect(button("Accept")).toBeNull();
     expect(button("Restore")).toBeNull();
     expect(screen.getByText("Accepted")).toBeTruthy();
+  });
+
+  it("an accepted topic without an article offers Write article", async () => {
+    show({ status: "accepted" });
+    fireEvent.click(button("Write article for")!);
+    await waitFor(() => expect(actions.writeArticleAction).toHaveBeenCalledWith("s1", "t1", { intent: "commercial" }, expect.anything()));
+  });
+
+  it("a topic with an article shows its status and Open instead of Write article and Reject", () => {
+    show({ status: "accepted", article: { id: "a1", status: "ready" } });
+    expect(screen.getByText("Ready for review")).toBeTruthy();
+    expect(screen.getByRole("link", { name: `Open the article for "${T}"` })).toHaveAttribute("href", "/sites/s1/articles/a1");
+    expect(button("Write article for")).toBeNull();
+    expect(button("Reject")).toBeNull();
   });
 
   it("a manual topic without a reason says you added it", () => {
