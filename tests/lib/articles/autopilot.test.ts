@@ -58,7 +58,7 @@ describe("articleAfterRun", () => {
     expect(res).toMatchObject({ outcome: "enqueued", title: "Oldest" });
     const [a] = await db.select().from(articles).where(eq(articles.siteId, siteId));
     expect(a).toMatchObject({ topicId: oldest, status: "queued", interviewSkipped: true });
-    expect(enqueue).toHaveBeenCalledWith(a.id, `autopilot:${siteId}:2027-01-15`);
+    expect(enqueue).toHaveBeenCalledWith(a.id, `autopilot:${siteId}:2027-01-15:${a.id}`);
     expect((await readoutOf(runId)).articleAutopilot).toEqual(res);
   });
 
@@ -163,5 +163,28 @@ describe("articleAfterRun", () => {
     expect(warn.mock.calls.flat().join(" ")).not.toContain("secret text");
     warn.mockRestore();
     expect(await articleAfterRun(db, "00000000-0000-0000-0000-000000000000", NOW, enqueue)).toEqual({ outcome: "skipped", reason: "inactive" });
+  });
+
+  it("a failed same-day article, then a second call, enqueues under a different key", async () => {
+    await addTopic(new Date("2027-01-02T00:00:00Z"));
+    await addTopic(new Date("2027-01-03T00:00:00Z"));
+    await articleAfterRun(db, runId, NOW, enqueue);
+    await db.update(articles).set({ status: "failed", countsTowardCapAt: null });
+    expect(await articleAfterRun(db, await addRun(), NOW, enqueue)).toMatchObject({ outcome: "enqueued" });
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(enqueue.mock.calls[1][1]).not.toBe(enqueue.mock.calls[0][1]);
+  });
+
+  it("a readout-save failure still returns the real result", async () => {
+    await addTopic(new Date("2027-01-02T00:00:00Z"), "accepted", "Only");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const update = vi.spyOn(db, "update").mockImplementation(() => {
+      throw new RangeError("boom");
+    });
+    const res = await articleAfterRun(db, runId, NOW, enqueue);
+    update.mockRestore();
+    warn.mockRestore();
+    expect(res).toMatchObject({ outcome: "enqueued", title: "Only" });
+    expect(enqueue).toHaveBeenCalledTimes(1);
   });
 });

@@ -41,7 +41,12 @@ export async function articleAfterRun(
     interviewsOff = true;
 
     const result = await decide(db, runId, row, now, enqueue);
-    await saveToReadout(db, runId, result);
+    // A readout that cannot be saved must not mask what was decided (a draft may already be enqueued).
+    try {
+      await saveToReadout(db, runId, result);
+    } catch (e) {
+      console.warn("article autopilot readout failed", e instanceof Error ? e.name : "unknown");
+    }
     return result;
   } catch (err) {
     console.warn("article autopilot failed", err instanceof Error ? err.name : "unknown");
@@ -104,7 +109,7 @@ async function decide(
   const started = await startArticle(db, { siteId, topicId: topic.id, articlesPerSite: entitlement.articlesPerSite, interviews: false, now });
   if (!started.ok) return skipped(started.reason === "cap" ? "article_cap" : "already_today");
   try {
-    await enqueue(started.articleId, `autopilot:${siteId}:${localDate}`);
+    await enqueue(started.articleId, `autopilot:${siteId}:${localDate}:${started.articleId}`);
   } catch (err) {
     console.warn("article autopilot enqueue failed", err instanceof Error ? err.name : "unknown");
     await markFailed(db, started.articleId, now);
