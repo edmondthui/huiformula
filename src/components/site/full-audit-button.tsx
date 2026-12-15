@@ -26,7 +26,7 @@ export function FullAuditButton({ siteId, state }: { siteId: string; state: Full
     return (
       <p className="text-sm text-fog-400">
         An audit of this site is running.{" "}
-        <Link href={`/audits/${state.inProgress.runId}`} className="font-medium text-accent-400 underline-offset-4 hover:underline">
+        <Link href={`/sites/${siteId}/audits/${state.inProgress.runId}`} className="font-medium text-accent-400 underline-offset-4 hover:underline">
           See progress
         </Link>
       </p>

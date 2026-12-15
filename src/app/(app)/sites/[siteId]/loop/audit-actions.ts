@@ -43,5 +43,5 @@ export async function runFullAudit(siteId: string): Promise<void> {
     await failUnstartedAudit(db, decision.runId, new Date());
     redirect(`/sites/${siteId}/loop?audit=not_started`);
   }
-  redirect(`/audits/${decision.runId}`);
+  redirect(`/sites/${siteId}/audits/${decision.runId}`);
 }

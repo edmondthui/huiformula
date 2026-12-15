@@ -1,11 +1,11 @@
-import { ArrowUpRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { PANEL, ScoreRing } from "@/components/app/ui";
 import { formatDate } from "@/components/site/readout";
 import type { LatestAudit } from "@/lib/dashboard/sites";
 
 /** Overview tab: the site's newest audit score and the link to its full report. */
-export function LatestAuditCard({ audit }: { audit: LatestAudit | null }) {
+export function LatestAuditCard({ siteId, audit }: { siteId: string; audit: LatestAudit | null }) {
   if (!audit) return null;
   return (
     <section aria-labelledby="latest-audit" className={`${PANEL} px-5 py-4`}>
@@ -25,11 +25,11 @@ export function LatestAuditCard({ audit }: { audit: LatestAudit | null }) {
         </div>
       </div>
       <Link
-        href={`/audits/${audit.runId}`}
+        href={`/sites/${siteId}/audits/${audit.runId}`}
         className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-accent-400 transition-colors duration-150 hover:text-accent-300"
       >
         View report
-        <ArrowUpRight aria-hidden className="size-4" />
+        <ChevronRight aria-hidden className="size-4" />
       </Link>
     </section>
   );

@@ -1,0 +1,43 @@
+import { headers } from "next/headers";
+import { notFound, redirect } from "next/navigation";
+import { AuditProgress } from "@/components/audit-progress";
+import { ReportView } from "@/components/report/report-view";
+import { getSessionUser } from "@/lib/auth/auth";
+import { isSkippedRun } from "@/lib/daily/run-display";
+import { db } from "@/lib/db/client";
+import { realtimeForRun } from "@/lib/realtime/token";
+import { buildReportView, getOwnedRun } from "@/lib/report/view";
+
+/**
+ * One audit run: its report once it succeeded, otherwise its live progress. Shared by the
+ * standalone /audits/[runId] page and the in-dashboard /sites/[siteId]/audits/[runId] page.
+ * With `siteId`, a run of another site answers 404 so the URL can't mix two sites.
+ * Session, DB and params are request-time data: render only under <Suspense>.
+ */
+export async function AuditContent({ runId, siteId, path }: { runId: string; siteId?: string; path: string }) {
+  const user = await getSessionUser(await headers());
+  if (!user) redirect(`/sign-in?next=${encodeURIComponent(path)}`);
+
+  const run = await getOwnedRun(db, runId, user.id);
+  if (!run || (siteId !== undefined && run.siteId !== siteId)) notFound();
+
+  // A paid audit skipped because its site was paused has no report: say so, never "loading".
+  const skipped = isSkippedRun(run);
+  if (run.status === "succeeded" && !skipped) {
+    const report = await buildReportView(db, runId);
+    if (report) return <ReportView report={report} />;
+  }
+  const live = run.status === "queued" || run.status === "running";
+  const realtime = live ? await realtimeForRun(run.triggerRunId) : null;
+  return (
+    <AuditProgress
+      runId={runId}
+      domain={run.domain}
+      siteUrl={run.siteUrl}
+      mode={run.mode}
+      initialStatus={skipped ? "skipped" : run.status}
+      initialError={run.error}
+      realtime={realtime}
+    />
+  );
+}

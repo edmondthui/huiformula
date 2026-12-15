@@ -53,7 +53,7 @@ beforeEach(async () => {
 describe("runFullAudit", () => {
   it("creates one paid audit at the Ruling P7 budget, hands it off and opens its progress page", async () => {
     await addKey();
-    await expect(runFullAudit(siteId)).rejects.toThrow(/^REDIRECT:\/audits\/[0-9a-f-]{36}$/);
+    await expect(runFullAudit(siteId)).rejects.toThrow(new RegExp(`^REDIRECT:/sites/${siteId}/audits/[0-9a-f-]{36}$`));
     const rows = await allRuns();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ siteId, type: "audit", mode: "paid", status: "queued", tokenBudget: estimateAuditTokens(BETA_SAMPLE_SIZE), spendReserved: false });
@@ -83,7 +83,7 @@ describe("runFullAudit", () => {
     expect(await reap(12)).toEqual({ requeued: [], failed: [row.id] });
     expect((await allRuns())[0]).toMatchObject({ status: "failed", error: REAPED_NON_FREE_MESSAGE });
     // Neither the site nor the monthly cap is held any more.
-    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
+    await expect(runFullAudit(siteId)).rejects.toThrow(new RegExp(`REDIRECT:/sites/${siteId}/audits/`));
   });
 
   it("no key: refused before any run exists", async () => {
@@ -94,7 +94,7 @@ describe("runFullAudit", () => {
 
   it("a second click while the first is queued or running is refused", async () => {
     await addKey();
-    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
+    await expect(runFullAudit(siteId)).rejects.toThrow(new RegExp(`REDIRECT:/sites/${siteId}/audits/`));
     await expect(runFullAudit(siteId)).rejects.toThrow(loop("in_progress"));
     await db.update(runs).set({ status: "running" });
     await expect(runFullAudit(siteId)).rejects.toThrow(loop("in_progress"));
@@ -102,7 +102,7 @@ describe("runFullAudit", () => {
     expect(enqueue).toHaveBeenCalledTimes(1);
     // Once it has finished, another may start.
     await db.update(runs).set({ status: "succeeded" });
-    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
+    await expect(runFullAudit(siteId)).rejects.toThrow(new RegExp(`REDIRECT:/sites/${siteId}/audits/`));
     expect(await allRuns()).toHaveLength(2);
   });
 
@@ -117,7 +117,7 @@ describe("runFullAudit", () => {
     await addKey();
     const results = await Promise.allSettled([runFullAudit(siteId), runFullAudit(siteId)]);
     const messages = results.map((r) => (r.status === "rejected" ? String((r.reason as Error).message) : "resolved"));
-    expect(messages.filter((m) => m.startsWith("REDIRECT:/audits/"))).toHaveLength(1);
+    expect(messages.filter((m) => m.includes("/audits/"))).toHaveLength(1);
     expect(messages).toContain(loop("in_progress"));
     expect(await allRuns()).toHaveLength(1);
   });
@@ -141,7 +141,7 @@ describe("runFullAudit", () => {
     }
     const outcomes: string[] = [];
     for (const id of ids) outcomes.push(await runFullAudit(id).then(() => "resolved", (e: Error) => e.message));
-    expect(outcomes.filter((m) => m.startsWith("REDIRECT:/audits/"))).toHaveLength(2);
+    expect(outcomes.filter((m) => m.includes("/audits/"))).toHaveLength(2);
     expect(outcomes[2]).toBe(`REDIRECT:/sites/${ids[2]}/loop?audit=over_cap`);
     expect(await allRuns()).toHaveLength(2);
   });
@@ -157,7 +157,7 @@ describe("runFullAudit", () => {
     const estimate = estimateAuditTokens(BETA_SAMPLE_SIZE);
     await addKey(estimate + 1_000);
     await db.insert(runs).values({ siteId, type: "proposal", mode: "paid", status: "succeeded", tokenBudget: 5_000, tokensUsed: 1_000, startedAt: new Date() });
-    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
+    await expect(runFullAudit(siteId)).rejects.toThrow(new RegExp(`REDIRECT:/sites/${siteId}/audits/`));
   });
 
   it("a failed hand-off fails the run with fixed copy (so it never blocks the site) and logs the error name only", async () => {
@@ -170,7 +170,7 @@ describe("runFullAudit", () => {
     expect(spy.mock.calls.flat().join(" ")).not.toContain("tr_secret_token");
     spy.mockRestore();
     enqueue.mockResolvedValue(undefined);
-    await expect(runFullAudit(siteId)).rejects.toThrow(/REDIRECT:\/audits\//);
+    await expect(runFullAudit(siteId)).rejects.toThrow(new RegExp(`REDIRECT:/sites/${siteId}/audits/`));
   });
 
   it("non-owner gets 404, non-beta owner goes back to the locked tab, signed-out to sign-in; nothing created", async () => {

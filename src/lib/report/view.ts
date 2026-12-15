@@ -104,6 +104,7 @@ export async function buildReportView(db: Db, runId: string): Promise<AuditRepor
 }
 
 export interface RunOwnerView {
+  siteId: string;
   mode: RunMode;
   status: "queued" | "running" | "succeeded" | "failed";
   tokensUsed: number;
@@ -125,6 +126,7 @@ export async function getOwnedRun(db: Db, runId: string, accountId: string): Pro
     .where(eq(runs.id, runId));
   if (!row || row.accountId !== accountId) return null;
   return {
+    siteId: row.run.siteId,
     mode: row.run.mode,
     status: row.run.status,
     tokensUsed: row.run.tokensUsed,

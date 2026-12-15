@@ -37,7 +37,7 @@ describe("FullAuditButton", () => {
 
   it("an audit in progress: link to it, no button", () => {
     show({ inProgress: { runId: "r1" } });
-    expect(screen.getByRole("link", { name: "See progress" })).toHaveAttribute("href", "/audits/r1");
+    expect(screen.getByRole("link", { name: "See progress" })).toHaveAttribute("href", "/sites/s1/audits/r1");
     expect(screen.queryByRole("button")).toBeNull();
   });
 
