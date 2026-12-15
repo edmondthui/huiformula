@@ -2,7 +2,7 @@ import { ArrowRight } from "lucide-react";
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
-import { AuditCta } from "@/components/home/audit-cta";
+import { PageEndCta } from "@/components/session-cta";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { PAGE_PAD } from "@/components/ui/page-spacing";
 import { caseStudies } from "@/content/proof";
@@ -66,10 +66,7 @@ export default function CaseStudiesIndex() {
         ))}
       </ul>
 
-      <div className="mt-14 flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:gap-6">
-        <AuditCta href="/#audit" />
-        <p className="text-sm text-muted-foreground">See what HUI finds on your site. The audit is free.</p>
-      </div>
+      <PageEndCta />
     </main>
   );
 }

@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Brand } from "@/components/brand";
 import { AuditCta } from "@/components/home/audit-cta";
+import { buttonVariants } from "@/components/ui/button";
 
 type NavLink = { href: string; label: string; featured?: boolean };
 
@@ -94,7 +95,16 @@ function Shell({ scrolled, children }: { scrolled: boolean; children: React.Reac
   );
 }
 
-export function HeaderNav({ authPill, authMenuItem }: { authPill: React.ReactNode; authMenuItem: React.ReactNode }) {
+export function HeaderNav({
+  authPill,
+  authMenuItem,
+  signedIn = false,
+}: {
+  authPill: React.ReactNode;
+  authMenuItem: React.ReactNode;
+  /** Signed-in users have had their free audit: the CTA opens the dashboard instead. */
+  signedIn?: boolean;
+}) {
   const pathname = usePathname();
   const isHome = pathname === "/";
   const [scrolled, setScrolled] = useState(false);
@@ -125,8 +135,17 @@ export function HeaderNav({ authPill, authMenuItem }: { authPill: React.ReactNod
           </ul>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {authPill}
-          <AuditCta href={isHome ? "#audit" : "/#audit"} size="nav" className="hidden lg:inline-flex" label="Free SEO audit" />
+          {signedIn ? (
+            <Link href="/dashboard" className={cn(buttonVariants({ variant: "cta", size: "nav" }), "hidden sm:inline-flex")}>
+              Dashboard
+              <ArrowRight aria-hidden />
+            </Link>
+          ) : (
+            <>
+              {authPill}
+              <AuditCta href={isHome ? "#audit" : "/#audit"} size="nav" className="hidden lg:inline-flex" label="Free SEO audit" />
+            </>
+          )}
           <button
             type="button"
             aria-label={open ? "Close menu" : "Open menu"}
@@ -151,9 +170,20 @@ export function HeaderNav({ authPill, authMenuItem }: { authPill: React.ReactNod
               {LINKS.map((l) => (
                 <li key={l.href}><NavItem link={l} active={isActive(pathname, l.href)} onClick={() => setOpen(false)} /></li>
               ))}
-              <li onClick={() => setOpen(false)}>{authMenuItem}</li>
+              {signedIn ? null : <li onClick={() => setOpen(false)}>{authMenuItem}</li>}
             </ul>
-            <AuditCta href={isHome ? "#audit" : "/#audit"} className="mt-3 w-full" onNavigate={() => setOpen(false)} />
+            {signedIn ? (
+              <Link
+                href="/dashboard"
+                onClick={() => setOpen(false)}
+                className={cn(buttonVariants({ variant: "cta", size: "cta" }), "mt-3 w-full")}
+              >
+                Go to my dashboard
+                <ArrowRight aria-hidden />
+              </Link>
+            ) : (
+              <AuditCta href={isHome ? "#audit" : "/#audit"} className="mt-3 w-full" onNavigate={() => setOpen(false)} />
+            )}
           </div>
         </div>
       ) : null}

@@ -9,6 +9,7 @@ import { Faq } from "@/components/home/faq";
 import { FinalCta } from "@/components/home/final-cta";
 import { HowItWorks } from "@/components/home/how-it-works";
 import { Reveal } from "@/components/reveal";
+import { DashboardCta, SessionSwitch } from "@/components/session-cta";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { UrlForm } from "@/components/url-form";
 import { UrlFormFromQuery } from "@/components/url-form-from-query";
@@ -62,12 +63,26 @@ export default function Home() {
                 ))}
               </Reveal>
               <Reveal y={16} delay={200} className="w-full">
-                <Suspense fallback={<UrlForm />}>
-                  <UrlFormFromQuery />
-                </Suspense>
-                <p className="mt-3 px-1 text-sm text-fog-500 short:mt-2">
-                  Free. No card. No AI key needed for the audit. You&apos;ll confirm your email first.
-                </p>
+                <SessionSwitch
+                  visitor={
+                    <>
+                      <Suspense fallback={<UrlForm />}>
+                        <UrlFormFromQuery />
+                      </Suspense>
+                      <p className="mt-3 px-1 text-sm text-fog-500 short:mt-2">
+                        Free. No card. No AI key needed for the audit. You&apos;ll confirm your email first.
+                      </p>
+                    </>
+                  }
+                  signedIn={
+                    <>
+                      <DashboardCta />
+                      <p className="mt-3 px-1 text-sm text-fog-500 short:mt-2">
+                        You&apos;re signed in. Your audits, rankings and approvals are on your dashboard.
+                      </p>
+                    </>
+                  }
+                />
               </Reveal>
               <Reveal delay={260} className="w-full max-w-xl">
                 <dl className="grid w-full max-w-sm grid-cols-2 gap-x-8 gap-y-6 border-t border-ink-700/60 pt-8 short:pt-4 tiny:hidden">
@@ -97,8 +112,15 @@ export default function Home() {
       <HowItWorks />
 
       <div className="mx-auto flex w-full max-w-7xl flex-col items-center gap-3 px-5 pb-8 text-center md:px-8">
-        <AuditCta />
-        <p className="text-sm text-fog-500">Start with the audit. It&apos;s free and takes a few minutes.</p>
+        <SessionSwitch
+          visitor={
+            <>
+              <AuditCta />
+              <p className="text-sm text-fog-500">Start with the audit. It&apos;s free and takes a few minutes.</p>
+            </>
+          }
+          signedIn={<DashboardCta />}
+        />
       </div>
 
       <Faq />

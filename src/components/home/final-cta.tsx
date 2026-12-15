@@ -1,6 +1,7 @@
 import { Timer } from "lucide-react";
 import { Reveal } from "@/components/reveal";
 import { AccentPill } from "@/components/ui/eyebrow";
+import { SessionSwitch, DashboardCta } from "@/components/session-cta";
 import { UrlForm } from "@/components/url-form";
 
 /** Closing call to action (design.md §4.7): the same form and button as the hero, in a glass panel. */
@@ -31,7 +32,7 @@ export function FinalCta() {
                 Your free report takes a few minutes. No card, no AI key.
               </p>
               <div className="mt-2 flex w-full justify-center">
-                <UrlForm inputId="url-final" />
+                <SessionSwitch visitor={<UrlForm inputId="url-final" />} signedIn={<DashboardCta />} />
               </div>
               <p className="text-xs text-fog-500">
                 Questions first? Email{" "}
