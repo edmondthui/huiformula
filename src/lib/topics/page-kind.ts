@@ -17,7 +17,6 @@ export function isBlogLikePath(path: string): boolean {
 }
 
 const BLOG_SEGMENTS = new Set(["blog", "news", "articles", "posts"]);
-const LISTING_SEGMENTS = new Set(["category", "collections", "product-category"]);
 const OTHER_SEGMENTS = new Set(["cart", "checkout", "account", "login", "search", "wp-admin", "feed", "tag", "author"]);
 
 function pathOf(url: string): string {
