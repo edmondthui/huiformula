@@ -271,6 +271,46 @@ describe("writeArticle", () => {
     expect(calls.find((c) => c.step === "brief")!.prompt).not.toContain(`${ORIGIN}/gone`);
   });
 
+  describe("supported page", () => {
+    const SUPPORT = `${ORIGIN}/products/cold-brew-kit`;
+    const support = () => db.update(articleTopics).set({ supportsUrl: SUPPORT });
+
+    it("the brief always links the supported page, first, with the target query as anchor", async () => {
+      await support();
+      await builtVoice();
+      const { generate, calls } = fakeGenerate();
+      const out = await write(generate);
+      if (out.status !== "ready") throw new Error(out.status);
+      expect(out.brief.internalLinks[0]).toEqual({ url: SUPPORT, anchor: "how long does cold brew last" });
+      expect(out.brief.internalLinks).toHaveLength(2);
+      const brief = calls.find((c) => c.step === "brief")!.prompt;
+      expect(brief).toContain(SUPPORT);
+      expect(brief).toContain("must link");
+    });
+
+    it("counts within the link limit and is not duplicated when the model returns it", async () => {
+      await support();
+      await db.delete(pageSnapshots);
+      await crawlRun([snap("/"), snap("/products/cold-brew-kit"), ...Array.from({ length: 8 }, (_, i) => snap(`/p${i}`))]);
+      await builtVoice();
+      const links = [{ url: SUPPORT, anchor: "the kit" }, ...Array.from({ length: 8 }, (_, i) => ({ url: `${ORIGIN}/p${i}`, anchor: `page ${i}` }))];
+      const out = await write(fakeGenerate({ brief: { ...(defaults().brief as object), internalLinks: links } }).generate);
+      if (out.status !== "ready") throw new Error(out.status);
+      expect(out.brief.internalLinks).toHaveLength(6);
+      expect(out.brief.internalLinks.filter((l) => l.url === SUPPORT)).toHaveLength(1);
+      expect(out.brief.internalLinks[0].url).toBe(SUPPORT);
+    });
+
+    it("a supported page that is not crawled survives the link unwrapping", async () => {
+      await support();
+      await builtVoice();
+      const body = `<p>Short answer: 14 days. Try <a href="${SUPPORT}">our kit</a> or <a href="${ORIGIN}/made-up-page">this</a>.</p>`;
+      const out = await write(fakeGenerate({ draft: { html: body }, humanize: { html: body }, review: { html: body, checklist: CHECKLIST } }).generate);
+      if (out.status !== "ready") throw new Error(out.status);
+      expect(out.html).toBe(`<p>Short answer: 14 days. Try <a href="${SUPPORT}">our kit</a> or this.</p>`);
+    });
+  });
+
   it("keeps the first 6 crawled brief links when the model returns more", async () => {
     await db.delete(pageSnapshots);
     await crawlRun([snap("/"), ...Array.from({ length: 8 }, (_, i) => snap(`/p${i}`))]);

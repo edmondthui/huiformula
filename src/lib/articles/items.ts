@@ -65,7 +65,7 @@ export async function articlesCountedThisMonth(db: Db, siteId: string, timezone:
   return row?.n ?? 0;
 }
 
-export type StartResult = { ok: true; articleId: string } | { ok: false; reason: "cap" | "not_accepted" | "exists"; articleId?: string };
+export type StartResult = { ok: true; articleId: string } | { ok: false; reason: "cap" | "not_accepted" | "exists" | "improve"; articleId?: string };
 
 /** Starts an article for an accepted topic: `interviewing`, or `queued` (interview skipped) when interviews are off. */
 export async function startArticle(
@@ -75,9 +75,11 @@ export async function startArticle(
   const { siteId, topicId, articlesPerSite, interviews, now } = opts;
   return db.transaction(async (tx) => {
     const [topic] = await tx
-      .select({ status: articleTopics.status })
+      .select({ status: articleTopics.status, kind: articleTopics.kind })
       .from(articleTopics)
       .where(and(eq(articleTopics.id, topicId), eq(articleTopics.siteId, siteId)));
+    // Improve topics are rewritten by a later feature, never drafted.
+    if (topic?.kind === "improve") return { ok: false, reason: "improve" } as const;
     if (!topic || topic.status !== "accepted") return { ok: false, reason: "not_accepted" } as const;
 
     const [existing] = await tx.select({ id: articles.id }).from(articles).where(eq(articles.topicId, topicId));

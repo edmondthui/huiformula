@@ -145,6 +145,12 @@ describe("articleAfterRun", () => {
     expect((await readoutOf(runId)).articleAutopilot).toEqual({ outcome: "skipped", reason: "article_cap" });
   });
 
+  it("skips accepted improve topics", async () => {
+    await db.insert(articleTopics).values({ siteId, title: "Improve", targetQuery: "imp", queryKey: "imp", intent: "informational", source: "ai", status: "accepted", decidedAt: new Date(), kind: "improve", targetUrl: "https://shop.example/p" });
+    expect(await articleAfterRun(db, runId, NOW, enqueue)).toEqual({ outcome: "skipped", reason: "no_topics" });
+    expect(await db.select().from(articles).where(eq(articles.siteId, siteId))).toHaveLength(0);
+  });
+
   it("skips when no accepted topic is left", async () => {
     const t = await addTopic(new Date());
     await db.insert(articles).values({ siteId, topicId: t, status: "failed" });

@@ -101,7 +101,7 @@ async function decide(
     .select({ id: articleTopics.id, title: articleTopics.title })
     .from(articleTopics)
     .leftJoin(articles, eq(articles.topicId, articleTopics.id))
-    .where(and(eq(articleTopics.siteId, siteId), eq(articleTopics.status, "accepted"), isNull(articles.id)))
+    .where(and(eq(articleTopics.siteId, siteId), eq(articleTopics.status, "accepted"), eq(articleTopics.kind, "new"), isNull(articles.id)))
     .orderBy(sql`${articleTopics.decidedAt} asc nulls last`, asc(articleTopics.createdAt), asc(articleTopics.id))
     .limit(1);
   if (!topic) return skipped("no_topics");

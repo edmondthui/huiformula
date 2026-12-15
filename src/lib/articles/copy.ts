@@ -67,3 +67,6 @@ export function changedPostNote(status: string): string {
   const shown = /^[a-z][a-z_-]{0,19}$/.test(status) ? status : "changed";
   return `This post had been changed in WordPress (it was ${shown}). HUI moved it to the trash.`;
 }
+
+/** Writing an article for an improve topic: HUI cannot rewrite existing pages yet. */
+export const IMPROVE_NOT_YET_COPY = "HUI can't rewrite existing pages yet. This topic is saved for when it can.";

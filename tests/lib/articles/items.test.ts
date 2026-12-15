@@ -128,6 +128,15 @@ describe("startArticle", () => {
     expect(await startArticle(db, opts(await addTopic(otherSiteId)))).toEqual({ ok: false, reason: "not_accepted" });
   });
 
+  it("refuses an improve topic before any other check", async () => {
+    const [t] = await db
+      .insert(articleTopics)
+      .values({ siteId, title: "Fix page", targetQuery: "fix page", queryKey: "fix page", intent: "informational", source: "ai", status: "accepted", kind: "improve", targetUrl: "https://shop.example/p" })
+      .returning();
+    expect(await startArticle(db, opts(t.id, { articlesPerSite: 0 }))).toEqual({ ok: false, reason: "improve" });
+    expect(await db.select().from(articles).where(eq(articles.topicId, t.id))).toHaveLength(0);
+  });
+
   it("returns the existing article for a topic that has one", async () => {
     const topicId = await addTopic();
     const first = (await startArticle(db, opts(topicId))) as { articleId: string };

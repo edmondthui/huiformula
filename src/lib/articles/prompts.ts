@@ -155,7 +155,10 @@ export function briefPrompt(ctx: WriteContext): string {
     .slice(0, PROMPT_URLS_MAX)
     .map((u) => `- ${strip(u).replace(/[\r\n]/g, "")}`);
   const pages = urls.length ? `The site's live pages (the only internal-link targets):\n<pages>\n${urls.join("\n")}\n</pages>` : "The site's live pages: none crawled yet. Return no internalLinks.";
-  return [topicBlock(ctx), filesBlock(ctx), interviewBlock(ctx), pages, "Plan the article."].join("\n\n");
+  const support = ctx.topic.supportsUrl
+    ? `This article supports the page ${strip(ctx.topic.supportsUrl).replace(/[\r\n]/g, "")}. The brief must link to it, in a sentence where a reader would want it.`
+    : null;
+  return [topicBlock(ctx), filesBlock(ctx), interviewBlock(ctx), pages, ...(support ? [support] : []), "Plan the article."].join("\n\n");
 }
 
 export function draftPrompt(ctx: WriteContext, brief: unknown): string {

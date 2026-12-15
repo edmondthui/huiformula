@@ -169,7 +169,7 @@ export async function writeArticleAction(siteId: string, topicId: string, filter
   const res = await startArticle(db, { siteId, topicId: id, articlesPerSite: entitlement.articlesPerSite, interviews: site.interviews, now });
   if (!res.ok) {
     if (res.reason === "exists" && res.articleId) redirect(`/sites/${siteId}/articles/${res.articleId}`);
-    back(siteId, filters, res.reason === "cap" ? "article_cap" : "not_accepted");
+    back(siteId, filters, res.reason === "cap" ? "article_cap" : res.reason === "improve" ? "improve" : "not_accepted");
   }
   try {
     if (site.interviews) {

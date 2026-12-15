@@ -78,7 +78,7 @@ export type ChecklistItem = z.infer<typeof reviewSchema>["checklist"][number];
 export interface WriteContext {
   siteUrl: string;
   language: string;
-  topic: { title: string; targetQuery: string; intent: Intent };
+  topic: { title: string; targetQuery: string; intent: Intent; supportsUrl: string | null };
   transcript: { role: "assistant" | "owner"; content: string }[];
   voice: string;
   story: string;
@@ -122,9 +122,14 @@ function clipWords(s: string, max: number): string {
   return (space > max / 2 ? cut.slice(0, space) : t.slice(0, max)).replace(/[\s,;:.–—-]+$/, "");
 }
 
-function cleanBrief(raw: Brief, crawled: Set<string>): Brief {
+function cleanBrief(raw: Brief, crawled: Set<string>, supports: { url: string; anchor: string } | null): Brief {
   const seen = new Set<string>();
   const internalLinks: Brief["internalLinks"] = [];
+  // The page a topic supports is always linked, first, and counts within LINKS_MAX.
+  if (supports) {
+    seen.add(supports.url);
+    internalLinks.push(supports);
+  }
   for (const l of raw.internalLinks) {
     const url = l.url.trim();
     const anchor = plain(l.anchor, 120);
@@ -287,7 +292,7 @@ export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<W
   }
 
   const [row] = await db
-    .select({ siteUrl: sites.url, articleLanguage: sites.articleLanguage, title: articleTopics.title, targetQuery: articleTopics.targetQuery, intent: articleTopics.intent })
+    .select({ siteUrl: sites.url, articleLanguage: sites.articleLanguage, title: articleTopics.title, targetQuery: articleTopics.targetQuery, intent: articleTopics.intent, supportsUrl: articleTopics.supportsUrl })
     .from(articles)
     .innerJoin(articleTopics, eq(articleTopics.id, articles.topicId))
     .innerJoin(sites, eq(sites.id, articles.siteId))
@@ -321,7 +326,7 @@ export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<W
   const ctx: WriteContext = {
     siteUrl: row.siteUrl,
     language,
-    topic: { title: row.title, targetQuery: row.targetQuery, intent: row.intent },
+    topic: { title: row.title, targetQuery: row.targetQuery, intent: row.intent, supportsUrl: row.supportsUrl },
     transcript: messages,
     voice: profile.voice,
     story: profile.story,
@@ -361,7 +366,11 @@ export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<W
 
   const briefRes = await step("brief", briefSchema, BRIEF_SYSTEM, briefPrompt(ctx), WRITE_OUTPUT_TOKENS.brief);
   if (briefRes.status !== "ok") return stop(stopFor(briefRes));
-  const brief = cleanBrief(briefRes.value, new Set(crawl.urls));
+  const brief = cleanBrief(
+    briefRes.value,
+    new Set(crawl.urls),
+    row.supportsUrl ? { url: row.supportsUrl, anchor: plain(row.targetQuery, 120) } : null,
+  );
 
   const draftRes = await step("draft", draftSchema, DRAFT_SYSTEM, draftPrompt(ctx, brief), WRITE_OUTPUT_TOKENS.draft);
   if (draftRes.status !== "ok") return stop(stopFor(draftRes));
@@ -389,7 +398,7 @@ export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<W
   const reviewed = sanitizeSectionHtml(reviewRes.value.html);
   // The humanize guards apply to the review's rewrite too; on a problem the checklist is still kept.
   const kept = rewriteProblem(humanized.html, reviewed, quotes) === null ? reviewed : humanized.html;
-  const html = unwrapUncrawledLinks(kept, row.siteUrl, crawl.urls);
+  const html = unwrapUncrawledLinks(kept, row.siteUrl, row.supportsUrl ? [...crawl.urls, row.supportsUrl] : crawl.urls);
   const checklist = cleanChecklist(reviewRes.value.checklist, language);
 
   const seoRes = await step("seo_pass", seoSchema, SEO_SYSTEM, seoPrompt(ctx, html), WRITE_OUTPUT_TOKENS.seo_pass);

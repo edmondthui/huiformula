@@ -4,6 +4,7 @@ import { EmptyState, INPUT, Notice, PANEL, SELECT, TEXT_LINK } from "@/component
 import { Button } from "@/components/ui/button";
 import { AutoRefresh } from "@/components/site/auto-refresh";
 import { Spinner } from "@/components/site/run-now-button";
+import { IMPROVE_NOT_YET_COPY } from "@/lib/articles/copy";
 import { TopicRow } from "@/components/site/topic-row";
 import { addTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
 import { loadTopicsView, parseSuggestingSince, parseTopicFilters, parseTopicLimit, TOPIC_PAGE, TOPIC_PAGE_MAX, topicsRunFinishedSince, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
@@ -33,6 +34,7 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
   intent: { text: "Intent updated." },
   no_key: { text: NO_KEY_COPY, error: true },
   article_cap: { text: "You've reached this month's article limit for this site. It resets at the start of next month, or upgrade your plan in Billing.", error: true },
+  improve: { text: IMPROVE_NOT_YET_COPY, error: true },
   not_accepted: { text: "Accept the topic before writing an article for it.", error: true },
   article_discarded: { text: "Interview discarded. The topic is free for a new article." },
   article_rejected: { text: "Article rejected." },
