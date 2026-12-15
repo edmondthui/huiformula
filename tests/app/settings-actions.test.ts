@@ -442,15 +442,18 @@ describe("rebuildVoice", () => {
   const voiceRun = (status: "queued" | "running" | "succeeded" | "failed") =>
     db.insert(runs).values({ siteId, type: "voice", mode: "paid", status, tokenBudget: 30_000 });
 
-  it("enqueues a rebuild with a key of its own each time", async () => {
+  it("repeats before a run exists share one key; a new key appears after a run has ended", async () => {
     await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=rebuilding"));
-    await new Promise((r) => setTimeout(r, 5));
     await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=rebuilding"));
-    const [first, second] = enqueue.buildVoice.mock.calls as unknown as [string, string, { rebuild: boolean }][];
-    expect(first[0]).toBe(siteId);
-    expect(first[1]).toMatch(new RegExp(`^build-voice:${siteId}:rebuild:\\d+$`));
-    expect(first[2]).toEqual({ rebuild: true });
-    expect(second[1]).not.toBe(first[1]);
+    const calls = enqueue.buildVoice.mock.calls as unknown as [string, string, { rebuild: boolean }][];
+    expect(calls[0][0]).toBe(siteId);
+    expect(calls[0][1]).toBe(`build-voice:${siteId}:rebuild:none`);
+    expect(calls[0][2]).toEqual({ rebuild: true });
+    expect(calls[1][1]).toBe(calls[0][1]);
+    const [run] = await voiceRun("succeeded").returning({ id: runs.id });
+    await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=rebuilding"));
+    expect(calls[2][1]).toBe(`build-voice:${siteId}:rebuild:${run.id}`);
+    expect(calls[2][1]).not.toBe(calls[0][1]);
   });
 
   it("is refused after an owner edit", async () => {

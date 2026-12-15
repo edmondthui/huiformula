@@ -98,6 +98,25 @@ describe("VoiceStoryForm", () => {
     expect(screen.getByText(/is full/)).toBeTruthy();
   });
 
+  it("disables Rebuild while its action is pending, so a second click can't start another", async () => {
+    let finish!: () => void;
+    actions.rebuildVoice.mockImplementationOnce(() => new Promise<void>((r) => { finish = r; }));
+    show();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Rebuild from my site" }));
+    });
+    const busy = screen.getByRole("button", { name: "Reading your site…" }) as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(busy);
+    });
+    expect(actions.rebuildVoice).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish();
+    });
+    await waitFor(() => expect((screen.getByRole("button", { name: "Rebuild from my site" }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
   it("offers Rebuild from my site only while never edited, and disables it while a run is going or blocked", () => {
     const { unmount } = show();
     expect((screen.getByRole("button", { name: "Rebuild from my site" }) as HTMLButtonElement).disabled).toBe(false);

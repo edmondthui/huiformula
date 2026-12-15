@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
+import { useFormStatus } from "react-dom";
 import { rebuildVoice, saveVoiceStory, type VoiceStoryState } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { INPUT, Notice } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,16 @@ function Counter({ id, length, cap }: { id: string; length: number; cap: number 
     <p id={id} className={`text-xs tabular-nums ${length > cap ? "text-red-300" : "text-fog-400"}`}>
       {fmt(length)} / {fmt(cap)}
     </p>
+  );
+}
+
+/** Submit button of the rebuild form: disabled while the action is pending (one click, one rebuild). */
+function RebuildButton({ blocked, building }: { blocked: boolean; building: boolean }) {
+  const { pending } = useFormStatus();
+  return (
+    <Button type="submit" size="nav" variant="outline" disabled={pending || blocked || building}>
+      {pending || building ? "Reading your site…" : "Rebuild from my site"}
+    </Button>
   );
 }
 
@@ -121,9 +132,7 @@ export function VoiceStoryForm({
       </form>
       {canRebuild ? (
         <form action={rebuildVoice.bind(null, siteId)} className="space-y-1.5 border-t border-ink-700/80 pt-4">
-          <Button type="submit" size="nav" variant="outline" disabled={rebuildBlocked !== null || voiceBuilding}>
-            {voiceBuilding ? "Reading your site…" : "Rebuild from my site"}
-          </Button>
+          <RebuildButton blocked={rebuildBlocked !== null} building={voiceBuilding} />
           <p className="text-[13px] text-fog-400">
             {rebuildBlocked ?? "Learns your voice from your site again and replaces the voice above. It uses your AI key. Offered only until you edit the voice yourself."}
           </p>

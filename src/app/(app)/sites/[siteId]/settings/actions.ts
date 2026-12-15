@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { sanitizeError } from "@/lib/ai/providers";
@@ -228,12 +228,13 @@ export async function saveVoiceStory(siteId: string, _prev: VoiceStoryState | nu
  * Learns the voice from the site again, on the owner's key. Only while the owner has never edited
  * the voice file (it would replace their text otherwise) and no voice run is queued or running.
  * A rebuild replaces the voice and never adds the site's story facts a second time. Spends AI
- * tokens, so a paused site is refused. Each request gets its own idempotency key: the one-hour
- * key of the first build would swallow it.
+ * tokens, so a paused site is refused. The idempotency key names the cycle (the latest voice run), so
+ * the first build's key doesn't swallow a rebuild, and repeats before a run exists run once.
  */
 export async function rebuildVoice(siteId: string): Promise<void> {
   const { id } = await requirePaidOwner(siteId, "voice");
-  if ((await getProfile(db, siteId)).ownerEditedAt !== null) redirect(`${settingsPath(siteId)}?voice=edited`);
+  const profile = await getProfile(db, siteId);
+  if (profile.ownerEditedAt !== null) redirect(`${settingsPath(siteId)}?voice=edited`);
   const busy = await db
     .select({ id: runs.id })
     .from(runs)
@@ -241,9 +242,18 @@ export async function rebuildVoice(siteId: string): Promise<void> {
     .limit(1);
   if (busy.length > 0) redirect(`${settingsPath(siteId)}?voice=busy`);
   if (!(await getCredentialSummary(db, id))) redirect(`${settingsPath(siteId)}?voice=no_key`);
+  // The key names the rebuild cycle: it changes only once a voice run has started and ended, so
+  // repeats before the task's run row exists collapse into one run (the task inserts the row late).
+  const [latest] = await db
+    .select({ id: runs.id })
+    .from(runs)
+    .where(and(eq(runs.siteId, siteId), eq(runs.type, "voice")))
+    .orderBy(sql`${runs.startedAt} desc nulls last`, desc(runs.id))
+    .limit(1);
+  const cycle = latest?.id ?? profile.voiceBuiltAt?.toISOString() ?? "none";
   let outcome: "rebuilding" | "failed" = "rebuilding";
   try {
-    await enqueueBuildVoice(siteId, `build-voice:${siteId}:rebuild:${Date.now()}`, { rebuild: true });
+    await enqueueBuildVoice(siteId, `build-voice:${siteId}:rebuild:${cycle}`, { rebuild: true });
   } catch (err) {
     console.error("voice rebuild hand-off failed:", err instanceof Error ? err.name : "unknown error");
     outcome = "failed";
