@@ -1,0 +1,212 @@
+import { Lightbulb, Sparkles } from "lucide-react";
+import Link from "next/link";
+import { EmptyState, INPUT, Notice, PANEL, SELECT, TEXT_LINK } from "@/components/app/ui";
+import { Button } from "@/components/ui/button";
+import { AutoRefresh } from "@/components/site/auto-refresh";
+import { Spinner } from "@/components/site/run-now-button";
+import { TopicRow } from "@/components/site/topic-row";
+import { addTopic, suggestMore } from "@/app/sites/[siteId]/articles/actions";
+import { loadTopicsView, parseTopicFilters, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
+import { db } from "@/lib/db/client";
+import { INTENT_HINTS, INTENT_LABELS, INTENTS, TOPIC_LIMITS, TOPIC_STATUSES, type TopicStatus } from "@/lib/topics/types";
+
+type Query = { [key: string]: string | string[] | undefined };
+
+export const GSC_NUDGE_COPY = "Connect Search Console for topics based on what people already search to find you.";
+export const NO_KEY_COPY = "Add your AI key in Settings to get topic suggestions.";
+export const EMPTY_COPY = "No topics yet.";
+
+/** One plain message per `?q=` result code from the articles actions. */
+const FLASH: Record<string, { text: string; error?: boolean }> = {
+  suggesting: { text: "Suggesting topics now." },
+  running: { text: "Topics are already being suggested." },
+  limit: { text: "You can ask for new topics 3 times a day. Try again tomorrow.", error: true },
+  paused: { text: "This site is paused, so HUI isn't suggesting topics for it.", error: true },
+  not_started: { text: "That didn't start. Try again.", error: true },
+  added: { text: "Topic added." },
+  promoted: { text: "That topic already existed. It's now accepted with your changes." },
+  invalid: { text: "Give the topic a title and a search query.", error: true },
+  too_long: { text: "Keep the title under 120 characters and the query under 100.", error: true },
+  accepted: { text: "Topic accepted." },
+  rejected: { text: "Topic rejected." },
+  restored: { text: "Topic moved back to suggestions." },
+  intent: { text: "Intent updated." },
+};
+
+const STATUS_LABEL: Record<TopicStatus, string> = { suggested: "Suggested", accepted: "Accepted", rejected: "Rejected" };
+
+const CHIP =
+  "inline-flex h-7 items-center rounded-full border px-3 text-xs font-medium tabular-nums transition-colors duration-150 border-ink-600 text-fog-400 hover:border-ink-500 hover:text-fog-100 aria-[current=page]:border-accent-500/30 aria-[current=page]:bg-accent-500/10 aria-[current=page]:text-accent-300";
+
+function href(siteId: string, f: TopicFilters): string {
+  const p = new URLSearchParams();
+  if (f.intent) p.set("intent", f.intent);
+  if (f.status) p.set("status", f.status);
+  const s = p.toString();
+  return `/sites/${siteId}/articles${s ? `?${s}` : ""}`;
+}
+
+/** Rendered inside the Articles `GatedTab`, so only for a paid owner. */
+export async function TopicsContent({ params, searchParams }: { params: Promise<{ siteId: string }>; searchParams: Promise<Query> }) {
+  const [{ siteId }, query] = await Promise.all([params, searchParams]);
+  const filters = parseTopicFilters(query);
+  const view = await loadTopicsView(db, siteId, filters);
+  return <TopicsBody siteId={siteId} filters={filters} view={view} q={typeof query.q === "string" ? query.q : undefined} />;
+}
+
+function Filters({ siteId, filters, view }: { siteId: string; filters: TopicFilters; view: TopicsView }) {
+  const { intent, status } = filters;
+  return (
+    <div className="space-y-2.5">
+      <nav aria-label="Filter by status" className="flex flex-wrap gap-2">
+        <Link href={href(siteId, { intent })} aria-current={!status ? "page" : undefined} className={CHIP}>
+          Suggested and accepted ({view.counts.suggested + view.counts.accepted})
+        </Link>
+        {TOPIC_STATUSES.map((s) => (
+          <Link key={s} href={href(siteId, { intent, status: s })} aria-current={status === s ? "page" : undefined} className={CHIP}>
+            {STATUS_LABEL[s]} ({view.counts[s]})
+          </Link>
+        ))}
+      </nav>
+      <nav aria-label="Filter by intent" className="flex flex-wrap gap-2">
+        <Link href={href(siteId, { status })} aria-current={!intent ? "page" : undefined} className={CHIP}>
+          All intents
+        </Link>
+        {INTENTS.map((i) => (
+          <Link key={i} href={href(siteId, { intent: i, status })} aria-current={intent === i ? "page" : undefined} title={INTENT_HINTS[i]} className={CHIP}>
+            {INTENT_LABELS[i]}
+          </Link>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+function SuggestButton({ siteId, filters, label, disabled, variant = "outline" }: { siteId: string; filters: TopicFilters; label: string; disabled: boolean; variant?: "default" | "outline" }) {
+  return (
+    <form action={suggestMore.bind(null, siteId, filters)}>
+      <Button type="submit" size="nav" variant={variant} disabled={disabled}>
+        <Sparkles aria-hidden />
+        {label}
+      </Button>
+    </form>
+  );
+}
+
+/** "+ Add topic": a disclosure holding the form, so it works without client state. */
+function AddTopic({ siteId, filters }: { siteId: string; filters: TopicFilters }) {
+  return (
+    <details className="w-full [&_summary::-webkit-details-marker]:hidden">
+      <summary className="inline-flex h-9 cursor-pointer list-none items-center rounded-lg border border-ink-600 px-3 text-sm font-medium text-fog-200 transition-colors duration-150 hover:border-ink-500 hover:text-fog-100">
+        + Add topic
+      </summary>
+      <form action={addTopic.bind(null, siteId)} className={`${PANEL} mt-3 grid gap-3 px-5 py-4 sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end`}>
+        {filters.intent ? <input type="hidden" name="filterIntent" value={filters.intent} /> : null}
+        {filters.status ? <input type="hidden" name="filterStatus" value={filters.status} /> : null}
+        <label className="grid gap-1 text-xs font-medium text-fog-400">
+          Title
+          <input name="title" required maxLength={TOPIC_LIMITS.title} className={INPUT} />
+        </label>
+        <label className="grid gap-1 text-xs font-medium text-fog-400">
+          Target search query
+          <input name="targetQuery" required maxLength={TOPIC_LIMITS.query} className={INPUT} />
+        </label>
+        <label className="grid gap-1 text-xs font-medium text-fog-400">
+          Intent
+          <select name="intent" required defaultValue="informational" className={SELECT}>
+            {INTENTS.map((i) => (
+              <option key={i} value={i} title={INTENT_HINTS[i]}>
+                {INTENT_LABELS[i]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Button type="submit" size="nav">
+          Add topic
+        </Button>
+      </form>
+    </details>
+  );
+}
+
+function SuggestingTopics() {
+  return (
+    <div role="status" className="flex items-start gap-3 rounded-xl border border-sky-400/20 bg-sky-400/[0.06] px-4 py-3 text-sm">
+      <span className="mt-0.5 text-sky-300">
+        <Spinner />
+      </span>
+      <div>
+        <p className="font-medium text-fog-100">Suggesting topics…</p>
+        <p className="text-fog-300">This usually takes under a minute. New topics appear here when it finishes.</p>
+      </div>
+      <AutoRefresh />
+    </div>
+  );
+}
+
+function TopicsBody({ siteId, filters, view, q }: { siteId: string; filters: TopicFilters; view: TopicsView; q: string | undefined }) {
+  const message = q !== undefined && Object.hasOwn(FLASH, q) ? FLASH[q] : null;
+  const run = view.latestRun;
+  const inFlight = run?.status === "queued" || run?.status === "running";
+  // A run that failed for want of a key says the same thing as the no-key line: show it once.
+  const runError = run?.status === "failed" && run.error && !(run.error === NO_KEY_COPY && !view.hasKey) ? run.error : null;
+  const total = view.counts.suggested + view.counts.accepted + view.counts.rejected;
+  const filtered = Boolean(filters.intent || filters.status);
+
+  return (
+    <div className="space-y-5">
+      {message ? (
+        <Notice role={message.error ? "alert" : "status"} tone={message.error ? "danger" : "success"}>
+          {message.text}
+        </Notice>
+      ) : null}
+
+      {!view.hasKey ? (
+        <p className="rounded-xl border border-ink-700 bg-ink-900 px-4 py-3 text-sm text-fog-400">
+          <Link href="/account/ai" className={TEXT_LINK}>
+            {NO_KEY_COPY}
+          </Link>
+        </p>
+      ) : null}
+
+      {!view.gscConnected ? (
+        <p className="rounded-xl border border-ink-700 bg-ink-900 px-4 py-3 text-sm text-fog-400">
+          <Link href={`/sites/${siteId}/settings`} className={TEXT_LINK}>
+            {GSC_NUDGE_COPY}
+          </Link>
+        </p>
+      ) : null}
+
+      {inFlight ? <SuggestingTopics /> : null}
+      {runError ? (
+        <Notice role="alert" tone="danger">
+          {runError}
+        </Notice>
+      ) : null}
+
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <h3 className="text-[15px] font-semibold tracking-[-0.01em]">Topics</h3>
+        <div className="flex shrink-0 flex-wrap items-start gap-2">
+          <SuggestButton siteId={siteId} filters={filters} label="Suggest more topics" disabled={inFlight || !view.hasKey} />
+        </div>
+      </div>
+      <AddTopic siteId={siteId} filters={filters} />
+
+      {total > 0 || filtered ? <Filters siteId={siteId} filters={filters} view={view} /> : null}
+
+      {view.topics.length > 0 ? (
+        <ul className={`${PANEL} divide-y divide-ink-700/80`}>
+          {view.topics.map((t) => (
+            <TopicRow key={t.id} siteId={siteId} topic={t} filters={filters} />
+          ))}
+        </ul>
+      ) : total === 0 && !filters.intent ? (
+        view.hasKey && !inFlight ? (
+          <EmptyState icon={Lightbulb} title={EMPTY_COPY} action={<SuggestButton siteId={siteId} filters={filters} label="Suggest topics" disabled={false} variant="default" />} />
+        ) : null
+      ) : (
+        <EmptyState title={filtered ? "Nothing matches these filters." : "No suggested or accepted topics."} />
+      )}
+    </div>
+  );
+}
