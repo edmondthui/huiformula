@@ -4,6 +4,7 @@ import { useActionState, useState } from "react";
 import { removeAiKey, saveAiKey, type SaveAiKeyState } from "@/app/(app)/account/ai/actions";
 import { Button } from "@/components/ui/button";
 import type { CredentialSummary, KeyRun } from "@/lib/ai/credentials";
+import { isListedModel, MODEL_OPTIONS } from "@/lib/ai/model-options";
 import type { ProviderId } from "@/lib/ai/providers";
 
 const PROVIDERS: ReadonlyArray<{ id: ProviderId; label: string }> = [
@@ -30,11 +31,69 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
 };
 
 /** The quickest key to get: free, no card, a Google sign-in. */
-const QUICK_START = { provider: "google" as ProviderId, model: "gemini-2.5-flash-lite", url: "https://aistudio.google.com/apikey" };
+const QUICK_START = { provider: "google" as ProviderId, model: "gemini-3.5-flash-lite", url: "https://aistudio.google.com/apikey" };
 
 const UNTESTED = "This model hasn't been tested with HUI. Results may be less reliable.";
 const input = "h-10 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 text-sm text-fog-100 outline-none transition-[border-color] duration-150 hover:border-ink-500 focus-visible:border-accent-500/60";
 const initial: SaveAiKeyState = {};
+
+const OTHER = "__other__";
+
+/** A model dropdown for the provider, with "Other model…" to type any name. Posts the choice as `name`. */
+function ModelPicker({ id, label, name, provider, value, onChange, optional, children }: {
+  id: string;
+  label: string;
+  name: string;
+  provider: ProviderId;
+  value: string;
+  onChange: (model: string) => void;
+  optional?: boolean;
+  children?: React.ReactNode;
+}) {
+  const [custom, setCustom] = useState(false);
+  const list = MODEL_OPTIONS[provider];
+  const labelEl = <label htmlFor={id} className="block text-sm font-medium text-fog-200">{label}</label>;
+  if (list.length === 0) {
+    return (
+      <div className="space-y-1.5">
+        {labelEl}
+        <input id={id} name={name} type="text" required={!optional} value={value} onChange={(e) => onChange(e.target.value)} autoComplete="off" className={input} />
+        {children}
+      </div>
+    );
+  }
+  const other = !isListedModel(provider, value) && (custom || value !== "");
+  return (
+    <div className="space-y-1.5">
+      {labelEl}
+      <select
+        id={id}
+        value={other ? OTHER : value}
+        onChange={(e) => {
+          const v = e.target.value;
+          setCustom(v === OTHER);
+          onChange(v === OTHER ? "" : v);
+        }}
+        className={input}
+      >
+        {optional ? <option value="">Same as main model</option> : null}
+        {list.map((m) => (
+          <option key={m.id} value={m.id}>{m.label}</option>
+        ))}
+        <option value={OTHER}>Other model…</option>
+      </select>
+      {other ? (
+        <input aria-label={`${label} name`} type="text" required value={value} onChange={(e) => onChange(e.target.value)} autoComplete="off" placeholder="Exact model name from your provider" className={input} />
+      ) : null}
+      <input type="hidden" name={name} value={value} />
+      {children}
+    </div>
+  );
+}
+
+function firstModel(provider: ProviderId): string {
+  return MODEL_OPTIONS[provider][0]?.id ?? "";
+}
 
 function cost(usd: number | null): string {
   return usd === null ? "Cost estimate unavailable" : `$${usd.toFixed(4)} (estimated)`;
@@ -53,7 +112,13 @@ export function AiKeyPanel({
 }) {
   const [state, action, pending] = useActionState(saveAiKey, initial);
   const [provider, setProvider] = useState<ProviderId>(summary?.provider ?? "anthropic");
-  const [model, setModel] = useState(summary?.model ?? "");
+  const [model, setModel] = useState(summary?.model ?? firstModel(summary?.provider ?? "anthropic"));
+  const [writer, setWriter] = useState(summary?.writerModel ?? "");
+  const pickProvider = (p: ProviderId, m = firstModel(p)) => {
+    setProvider(p);
+    setModel(m);
+    setWriter("");
+  };
   const note = flash ? FLASH[flash] : undefined;
 
   return (
@@ -73,29 +138,25 @@ export function AiKeyPanel({
             <li>Copy the key.</li>
             <li>Fill in the Google settings below, then paste the key into API key.</li>
           </ol>
-          <Button type="button" variant="outline" onClick={() => { setProvider(QUICK_START.provider); setModel(QUICK_START.model); }}>Use Google settings</Button>
+          <Button type="button" variant="outline" onClick={() => pickProvider(QUICK_START.provider, QUICK_START.model)}>Use Google settings</Button>
         </section>
       )}
 
       <form action={action} className="space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5">
         <div className="space-y-1.5">
           <label htmlFor="ai-provider" className="block text-sm font-medium text-fog-200">Provider</label>
-          <select id="ai-provider" name="provider" value={provider} onChange={(e) => setProvider(e.target.value as ProviderId)} className={input}>
+          <select id="ai-provider" name="provider" value={provider} onChange={(e) => pickProvider(e.target.value as ProviderId)} className={input}>
             {PROVIDERS.map((p) => (
               <option key={p.id} value={p.id}>{p.label}</option>
             ))}
           </select>
         </div>
-        <div className="space-y-1.5">
-          <label htmlFor="ai-model" className="block text-sm font-medium text-fog-200">Model</label>
-          <input id="ai-model" name="model" type="text" required value={model} onChange={(e) => setModel(e.target.value)} autoComplete="off" className={input} />
-          {summary && !summary.tested ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
-        </div>
-        <div className="space-y-1.5">
-          <label htmlFor="ai-writer" className="block text-sm font-medium text-fog-200">Writer model (optional)</label>
-          <input id="ai-writer" name="writerModel" type="text" defaultValue={summary?.writerModel ?? ""} autoComplete="off" className={input} />
-          {summary?.writerModel && !summary.writerTested ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
-        </div>
+        <ModelPicker id="ai-model" label="Model" name="model" provider={provider} value={model} onChange={setModel}>
+          {summary && !summary.tested && model === summary.model ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
+        </ModelPicker>
+        <ModelPicker id="ai-writer" label="Writer model (optional)" name="writerModel" provider={provider} value={writer} onChange={setWriter} optional>
+          {summary?.writerModel && !summary.writerTested && writer === summary.writerModel ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
+        </ModelPicker>
         {provider === "openai_compatible" ? (
           <div className="space-y-1.5">
             <label htmlFor="ai-base" className="block text-sm font-medium text-fog-200">Base URL</label>
