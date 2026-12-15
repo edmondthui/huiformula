@@ -37,7 +37,7 @@ vi.mock("@/lib/dashboard/owned-site", () => ({ getOwnedSite: async () => state.s
 vi.mock("@/lib/ai/credentials", () => ({ getCredentialSummary: async () => state.credential }));
 const actions = vi.hoisted(() => ({
   acceptTopic: vi.fn(async () => {}), rejectTopic: vi.fn(async () => {}), restoreTopic: vi.fn(async () => {}),
-  changeIntent: vi.fn(async () => {}), addTopic: vi.fn(async () => {}), suggestMore: vi.fn(async () => {}),
+  changeIntent: vi.fn(async () => {}), changeIntentForm: vi.fn(async () => {}), addTopic: vi.fn(async () => {}), suggestMore: vi.fn(async () => {}),
   writeArticleAction: vi.fn(async () => {}),
 }));
 vi.mock("@/app/(app)/sites/[siteId]/articles/actions", () => actions);

@@ -1,3 +1,4 @@
+import { renderToString } from "react-dom/server";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TopicRowData } from "@/lib/dashboard/topics";
@@ -8,6 +9,7 @@ const actions = vi.hoisted(() => ({
   rejectTopic: vi.fn(async () => {}),
   restoreTopic: vi.fn(async () => {}),
   changeIntent: vi.fn(async () => {}),
+  changeIntentForm: vi.fn(async () => {}),
   addTopic: vi.fn(async () => {}),
   suggestMore: vi.fn(async () => {}),
   writeArticleAction: vi.fn(async () => {}),
@@ -62,17 +64,33 @@ describe("TopicRow", () => {
     for (const lost of ["h-9", "bg-ink-950", "border-ink-600", "text-fog-100", "rounded-lg", "text-sm"]) expect(cls).not.toContain(lost);
   });
 
-  it("changing the select does not save; Save appears and saves the new intent with the filters", async () => {
+  it("changing the select does not save; Save appears and submits the new intent as form data bound to the filters", async () => {
     show();
     expect(button("Save intent for")).toBeNull();
     fireEvent.change(intentSelect(), { target: { value: "transactional" } });
-    expect(actions.changeIntent).not.toHaveBeenCalled();
+    expect(actions.changeIntentForm).not.toHaveBeenCalled();
     expect(intentSelect().value).toBe("transactional");
     expect(intentSelect().title).toBe(INTENT_HINTS.transactional);
     const save = button("Save intent for")!;
     expect(save.textContent).toBe("Save");
     fireEvent.click(save);
-    await waitFor(() => expect(actions.changeIntent).toHaveBeenCalledWith("s1", "t1", "transactional", { intent: "commercial" }));
+    await waitFor(() => expect(actions.changeIntentForm).toHaveBeenCalledTimes(1));
+    const [siteId, topicId, filters, fd] = actions.changeIntentForm.mock.calls[0] as unknown as [string, string, unknown, FormData];
+    expect([siteId, topicId, filters]).toEqual(["s1", "t1", { intent: "commercial" }]);
+    expect(fd.get("intent")).toBe("transactional");
+  });
+
+  it("server-renders a real form with a named select and a Save submit button (works without JavaScript)", () => {
+    const html = renderToString(<ul><TopicRow siteId="s1" topic={topic()} filters={{}} /></ul>);
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const select = doc.querySelector('select[name="intent"]')!;
+    expect(select).toBeTruthy();
+    const form = select.closest("form")!;
+    expect(form).toBeTruthy();
+    const save = form.querySelector('button[type="submit"]')!;
+    expect(save.textContent).toBe("Save");
+    expect(save.getAttribute("aria-label")).toBe(`Save intent for "${T}"`);
+    expect(doc.querySelector(`label[for="${select.id}"]`)?.textContent).toBe(`Intent for "${T}"`);
   });
 
   it("Save hides again when the select goes back to the stored intent", () => {

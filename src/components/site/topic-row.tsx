@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useFormStatus } from "react-dom";
 import { Badge, SELECT, type Tone } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { ARTICLE_STATUS_BADGE } from "@/components/site/article-status";
 import { INTENT_CLASS } from "@/components/site/intent-badge";
 import { DISCARD_CONFIRM } from "@/lib/articles/copy";
 import { cn } from "@/lib/utils";
-import { acceptTopic, changeIntent, rejectTopic, restoreTopic, writeArticleAction, type ArticleFilters } from "@/app/(app)/sites/[siteId]/articles/actions";
+import { acceptTopic, changeIntentForm, rejectTopic, restoreTopic, writeArticleAction, type ArticleFilters } from "@/app/(app)/sites/[siteId]/articles/actions";
 import { discard } from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
 import type { TopicRowData } from "@/lib/dashboard/topics";
 import { INTENT_HINTS, INTENT_LABELS, INTENTS, isIntent, type Intent, type TopicStatus } from "@/lib/topics/types";
@@ -43,14 +43,19 @@ function ActionButton({ action, children, label, variant = "outline" }: { action
 /**
  * The intent tag as a colored select. Choosing a value only previews it; a Save button (shown while the
  * choice differs from the stored intent) saves it, so moving through options never submits by itself.
- * The hint is the hover title and screen-reader text. Needs JavaScript: `changeIntent` takes the intent as an argument.
+ * The hint is the hover title and screen-reader text. Works without JavaScript: the form posts the select's `intent`
+ * to `changeIntentForm`, and Save is always in the server HTML; once hydrated it is hidden while the value is unchanged.
  */
+const noop = () => () => {};
+const useHydrated = () => useSyncExternalStore(noop, () => true, () => false);
+
 function IntentSelect({ siteId, topic, filters }: { siteId: string; topic: TopicRowData; filters: ArticleFilters }) {
   const [value, setValue] = useState<Intent>(topic.intent);
+  const mounted = useHydrated();
   const id = `intent-${topic.id}`;
   const hintId = `${id}-hint`;
   return (
-    <form action={() => changeIntent(siteId, topic.id, value, filters)} className="inline-flex items-center gap-2">
+    <form action={changeIntentForm.bind(null, siteId, topic.id, filters)} className="inline-flex items-center gap-2">
       <label htmlFor={id} className="sr-only">
         {`Intent for "${topic.title}"`}
       </label>
@@ -74,7 +79,7 @@ function IntentSelect({ siteId, topic, filters }: { siteId: string; topic: Topic
       <span id={hintId} className="sr-only">
         {INTENT_HINTS[value]}
       </span>
-      {value !== topic.intent ? (
+      {!mounted || value !== topic.intent ? (
         <SubmitButton variant="default" label={`Save intent for "${topic.title}"`}>
           Save
         </SubmitButton>

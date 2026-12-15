@@ -21,7 +21,7 @@ vi.mock("@trigger.dev/sdk", () => ({
   tasks: { trigger },
 }));
 
-import { acceptTopic, addTopic, changeIntent, rejectTopic, restoreTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
+import { acceptTopic, addTopic, changeIntent, changeIntentForm, rejectTopic, restoreTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
 
 let db: Db;
 let siteId: string;
@@ -134,6 +134,21 @@ describe("decisions", () => {
     const id = await make();
     await expect(changeIntent(siteId, id, "shopping" as never)).rejects.toThrow("NOT_FOUND");
     await expect(changeIntent(siteId, id, 7 as never)).rejects.toThrow("NOT_FOUND");
+    expect(await topic(id)).toMatchObject({ intent: "informational", intentEdited: false });
+  });
+
+  it("changeIntentForm reads the intent from form data and keeps the filters, including limit", async () => {
+    const id = await make();
+    await expect(changeIntentForm(siteId, id, { status: "suggested", limit: 300 }, form({ intent: "transactional" }))).rejects.toThrow(
+      articles("intent", "status=suggested&limit=300&"),
+    );
+    expect(await topic(id)).toMatchObject({ intent: "transactional", intentEdited: true });
+  });
+
+  it("changeIntentForm rejects a missing or unknown intent", async () => {
+    const id = await make();
+    await expect(changeIntentForm(siteId, id, {}, form({ intent: "shopping" }))).rejects.toThrow("NOT_FOUND");
+    await expect(changeIntentForm(siteId, id, {}, form({}))).rejects.toThrow("NOT_FOUND");
     expect(await topic(id)).toMatchObject({ intent: "informational", intentEdited: false });
   });
 
