@@ -10,8 +10,7 @@ const CONTACT = "hello@huiformula.com";
 const PAGES = [
   { href: "/", label: "Home" },
   { href: "/pricing", label: "Pricing" },
-  { href: "/case-studies/snack-plushies", label: "Case study: Snack Plushies" },
-  { href: "/case-studies/mystatellc", label: "Case study: MyStateLLC" },
+  { href: "/case-studies", label: "Case studies" },
   { href: "/sign-in", label: "Sign in" },
 ];
 

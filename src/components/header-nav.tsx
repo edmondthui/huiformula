@@ -11,7 +11,7 @@ import { AuditCta } from "@/components/home/audit-cta";
 type NavLink = { href: string; label: string; featured?: boolean };
 
 const LINKS: NavLink[] = [
-  { href: "/case-studies/snack-plushies", label: "Case study", featured: true },
+  { href: "/case-studies", label: "Case studies", featured: true },
   { href: "/pricing", label: "Pricing" },
 ];
 

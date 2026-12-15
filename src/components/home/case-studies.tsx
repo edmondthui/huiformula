@@ -23,20 +23,23 @@ export function CaseStudies({ items = allCaseStudies }: { items?: CaseStudy[] })
         {items.map((c) => (
           <Reveal key={c.customer}>
             <article className="card-hairline glass group relative grid overflow-hidden rounded-3xl md:grid-cols-[1fr_1.15fr]">
-              <div className="relative aspect-[16/10] overflow-hidden bg-ink-900 md:aspect-auto md:min-h-full">
-                <Image
-                  src={c.photoSrc}
-                  alt={c.customer}
-                  fill
-                  sizes="(min-width: 768px) 45vw, 100vw"
-                  className="object-cover transition-transform duration-700 group-hover:scale-[1.03]"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-ink-950 via-ink-950/20 to-transparent md:bg-gradient-to-r md:from-transparent md:via-ink-950/10 md:to-ink-950/70" />
-                <div className="absolute inset-x-0 top-0 flex items-start justify-between p-4">
+              {/* The whole image shows at its own aspect ratio: no crop, no overlay on top of it. */}
+              <div className="flex flex-col gap-4 bg-ink-900/60 p-4 sm:p-6 md:justify-center">
+                <div className="flex items-center justify-between">
                   <span className="glass-strong rounded-full px-3 py-1 text-[11px] font-medium text-fog-200">{c.category}</span>
                   <span className="rounded-full bg-fog-100 px-3 py-1.5">
                     <Image src={c.logoSrc} alt={`${c.customer} logo`} width={120} height={40} className="h-5 w-auto max-w-24 object-contain" />
                   </span>
+                </div>
+                <div className="overflow-hidden rounded-2xl border border-ink-700/60">
+                  <Image
+                    src={c.photoSrc}
+                    alt={c.customer}
+                    width={1200}
+                    height={900}
+                    sizes="(min-width: 768px) 45vw, 100vw"
+                    className="h-auto w-full transition-transform duration-700 group-hover:scale-[1.02]"
+                  />
                 </div>
               </div>
               <div className="flex flex-1 flex-col gap-5 p-6 sm:p-8">
