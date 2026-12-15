@@ -98,6 +98,14 @@ function pathOf(url: string): string {
 }
 
 function PageLink({ url }: { url: string }) {
+  let safe = false;
+  try {
+    const { protocol } = new URL(url);
+    safe = protocol === "http:" || protocol === "https:";
+  } catch {
+    /* not a URL: plain text */
+  }
+  if (!safe) return <span className="font-mono text-fog-200">{pathOf(url)}</span>;
   return (
     <a href={url} target="_blank" rel="noopener noreferrer" className="font-mono text-fog-200 underline decoration-ink-500 underline-offset-2 hover:text-accent-400">
       {pathOf(url)}

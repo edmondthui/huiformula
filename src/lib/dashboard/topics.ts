@@ -79,7 +79,7 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
   const intentWhere = and(filters.intent ? eq(articleTopics.intent, filters.intent) : undefined, filters.kind ? eq(articleTopics.kind, filters.kind) : undefined);
   const statusWhere = filters.status ? eq(articleTopics.status, filters.status) : inArray(articleTopics.status, DEFAULT_STATUSES);
 
-  const [topics, countRows, [latest], [gsc], [site], [gscRows]] = await Promise.all([
+  const [topics, countRows, [latest], [gsc], [site]] = await Promise.all([
     db
       .select({
         id: articleTopics.id,
@@ -119,8 +119,12 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
       .where(and(eq(gscConnections.siteId, siteId), eq(gscConnections.status, "active")))
       .limit(1),
     db.select({ accountId: sites.accountId }).from(sites).where(eq(sites.id, siteId)),
-    db.select({ rows: gscWindows.rows }).from(gscWindows).where(and(eq(gscWindows.siteId, siteId), eq(gscWindows.window, "current"))).limit(1),
   ]);
+
+  // Only improve topics carry a page to look up, so skip the (large) rows read when none is shown.
+  const [gscRows] = topics.some((t) => t.targetUrl)
+    ? await db.select({ rows: gscWindows.rows }).from(gscWindows).where(and(eq(gscWindows.siteId, siteId), eq(gscWindows.window, "current"))).limit(1)
+    : [];
 
   // Best (lowest) position per page+query across the current window's rows.
   const best = new Map<string, number>();

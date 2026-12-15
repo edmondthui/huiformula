@@ -50,10 +50,23 @@ describe("TopicRow kind and page", () => {
     expect(screen.getByText(/ranks #14/)).toBeTruthy();
   });
 
-  it("shows a new topic's kind and omits the position when unknown", () => {
+  it("an improve topic without a known position omits the ranks text", () => {
     show({ kind: "improve", targetUrl: "https://shop.example/a" });
     expect(screen.queryByText(/ranks #/)).toBeNull();
     expect(screen.queryByText("New article")).toBeNull();
+  });
+
+  it("a plain new topic shows the New article badge and no page line", () => {
+    show();
+    expect(screen.getByText("New article")).toBeTruthy();
+    expect(screen.queryByText(/Improves|Supports/)).toBeNull();
+  });
+
+  it("does not link a non-http target URL", () => {
+    show({ kind: "improve", targetUrl: "javascript:alert(1)" });
+    expect(screen.getByText(/Improves/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /alert/ })).toBeNull();
+    expect(document.querySelector("a[href^='javascript']")).toBeNull();
   });
 
   it("shows what a supporting topic supports", () => {
