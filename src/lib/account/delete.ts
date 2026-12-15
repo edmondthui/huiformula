@@ -22,6 +22,7 @@ import {
   account,
   aiCredentials,
   articleTopics,
+  articles,
   auditReports,
   billingCustomers,
   changeItems,
@@ -32,6 +33,7 @@ import {
   gscConnections,
   gscDailyTotals,
   gscWindows,
+  interviewMessages,
   pageChanges,
   pageSnapshots,
   pageState,
@@ -39,6 +41,7 @@ import {
   runs,
   session,
   siteSettings,
+  siteWritingProfiles,
   sites,
   subscriptions,
   user,
@@ -142,6 +145,13 @@ export async function deleteAccount(db: Db, userId: string, deps: DeleteAccountD
   await db.transaction(async (tx) => {
     // No foreign key here cascades except session/account -> user, so children go first.
     if (siteIds.length > 0) {
+      // runs.article_id points at articles: clear it before the articles go.
+      await tx.update(runs).set({ articleId: null }).where(inArray(runs.siteId, siteIds));
+      const articleIds = (await tx.select({ id: articles.id }).from(articles).where(inArray(articles.siteId, siteIds))).map((a) => a.id);
+      if (articleIds.length > 0) await tx.delete(interviewMessages).where(inArray(interviewMessages.articleId, articleIds));
+      // articles.run_id points at runs: articles go before runs.
+      await tx.delete(articles).where(inArray(articles.siteId, siteIds));
+      await tx.delete(siteWritingProfiles).where(inArray(siteWritingProfiles.siteId, siteIds));
       const runIds = (await tx.select({ id: runs.id }).from(runs).where(inArray(runs.siteId, siteIds))).map((r) => r.id);
       if (runIds.length > 0) {
         await tx.delete(freeAuditClaims).where(inArray(freeAuditClaims.runId, runIds));

@@ -99,6 +99,13 @@
       "when": 1797298125284,
       "tag": "0013_rate_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797343701647,
+      "tag": "0014_article_writer",
+      "breakpoints": true
     }
   ]
 }

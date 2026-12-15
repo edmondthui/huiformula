@@ -1,4 +1,5 @@
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   date,
@@ -17,12 +18,13 @@ import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import type { ProviderId } from "@/lib/ai/providers";
 import type { Intent, TopicStatus } from "@/lib/topics/types";
+import type { ArticleStatus } from "@/lib/articles/types";
 import type { ChangeStatus, ChangeTarget, ChangeType } from "@/lib/queue/types";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
-export type RunType = "audit" | "daily" | "proposal" | "topics";
+export type RunType = "audit" | "daily" | "proposal" | "topics" | "article" | "interview" | "voice";
 export type RunMode = "free" | "beta" | "paid";
 export type RunStatus = "queued" | "running" | "succeeded" | "failed";
 export type RunStepStatus = "ok" | "failed" | "skipped_budget";
@@ -77,6 +79,12 @@ export const sites = pgTable("sites", {
   dailyFailureNotifiedAt: timestamp("daily_failure_notified_at", { withTimezone: true }),
   /** Set when the site is over the plan's site limit; paused sites get no daily runs. Never deleted. */
   pausedAt: timestamp("paused_at", { withTimezone: true }),
+  /** Off = HUI drafts articles by itself, without interviewing the owner. */
+  interviewsEnabled: boolean("interviews_enabled").notNull().default(true),
+  /** Null = use the homepage's crawled lang, else "en". */
+  articleLanguage: text("article_language"),
+  /** What Approve creates in WordPress. */
+  articlePublishStatus: text("article_publish_status").$type<"draft" | "publish">().notNull().default("draft"),
 });
 
 export const billingCustomers = pgTable("billing_customers", {
@@ -149,6 +157,8 @@ export const runs = pgTable(
   /** True when a daily run re-crawled everything instead of using conditional requests. */
   full: boolean("full").notNull().default(false),
   usage: jsonb("usage").$type<RunUsage | null>(),
+  /** The article an article-writing or interview run belongs to. */
+  articleId: uuid("article_id").references((): AnyPgColumn => articles.id),
   },
   // One daily run per site per local day; the partial index makes the schedule idempotent.
   (t) => [
@@ -543,6 +553,70 @@ export const articleTopics = pgTable(
     uniqueIndex("article_topics_site_query_uq").on(t.siteId, t.queryKey),
     index("article_topics_site_status_idx").on(t.siteId, t.status),
   ],
+);
+
+export const siteWritingProfiles = pgTable("site_writing_profiles", {
+  siteId: uuid("site_id")
+    .primaryKey()
+    .references(() => sites.id),
+  voice: text("voice").notNull().default(""),
+  story: text("story").notNull().default(""),
+  voiceBuiltAt: timestamp("voice_built_at", { withTimezone: true }),
+  ownerEditedAt: timestamp("owner_edited_at", { withTimezone: true }),
+  fullSince: timestamp("full_since", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const articles = pgTable(
+  "articles",
+  {
+    id: id(),
+    siteId: uuid("site_id")
+      .notNull()
+      .references(() => sites.id),
+    topicId: uuid("topic_id")
+      .notNull()
+      .references(() => articleTopics.id),
+    status: text("status").$type<ArticleStatus>().notNull(),
+    interviewSkipped: boolean("interview_skipped").notNull().default(false),
+    title: text("title"),
+    slug: text("slug"),
+    metaDescription: text("meta_description"),
+    html: text("html"),
+    brief: jsonb("brief").$type<unknown>(),
+    checklist: jsonb("checklist").$type<unknown>(),
+    runId: uuid("run_id").references((): AnyPgColumn => runs.id),
+    wpPostId: integer("wp_post_id"),
+    wpPostUrl: text("wp_post_url"),
+    /** User-visible failure text: fixed copy only. */
+    error: text("error"),
+    /** Set when writing starts; the monthly article cap counts these. */
+    countsTowardCapAt: timestamp("counts_toward_cap_at", { withTimezone: true }),
+    readyToWriteAt: timestamp("ready_to_write_at", { withTimezone: true }),
+    categoryId: integer("category_id"),
+    publishNote: text("publish_note"),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("articles_topic_uq").on(t.topicId),
+    index("articles_site_status_idx").on(t.siteId, t.status),
+  ],
+);
+
+export const interviewMessages = pgTable(
+  "interview_messages",
+  {
+    id: id(),
+    articleId: uuid("article_id")
+      .notNull()
+      .references(() => articles.id),
+    role: text("role").$type<"assistant" | "owner">().notNull(),
+    content: text("content").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("interview_messages_article_idx").on(t.articleId, t.createdAt)],
 );
 
 // ---------------------------------------------------------------------------
