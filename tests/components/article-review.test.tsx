@@ -7,6 +7,11 @@ const actions = vi.hoisted(() => ({
   reject: vi.fn(async () => {}),
   retry: vi.fn(async () => {}),
   rewrite: vi.fn(async () => {}),
+  approve: vi.fn(async () => {}),
+  unpublish: vi.fn(async () => {}),
+  retryMeta: vi.fn(async () => {}),
+  markPublished: vi.fn(async () => {}),
+  markUnpublished: vi.fn(async () => {}),
 }));
 vi.mock("@/app/(app)/sites/[siteId]/articles/[articleId]/actions", () => actions);
 
@@ -34,6 +39,8 @@ function view(over: Partial<ArticleView> = {}): ArticleView {
     error: null,
     publishNote: null,
     wpPostUrl: null,
+    onWordPress: false,
+    categoryId: null,
     platform: "wordpress",
     categories: null,
     ...over,
@@ -106,5 +113,71 @@ describe("ArticleReview", () => {
     expect(screen.getByRole("link", { name: /View the post/ })).toHaveAttribute("href", "https://example.com/clean-a-plush/");
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Write again later" })).toBeNull();
+  });
+
+  it("ready on WordPress offers Approve", async () => {
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(actions.approve).toHaveBeenCalledWith("s1", "a1", expect.anything()));
+    expect(screen.queryByRole("button", { name: "Mark as published" })).toBeNull();
+  });
+
+  it("a publish that went back to ready shows why", () => {
+    show({ error: "WordPress didn't let that user do this." });
+    expect(screen.getByRole("alert").textContent).toContain("WordPress didn't let that user do this.");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+  });
+
+  it("publishing offers no actions", () => {
+    show({ status: "publishing" });
+    for (const name of ["Approve", "Unpublish", "Save changes", "Rewrite", "Write again later"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
+
+  it("shows Unpublish only when published on WordPress", async () => {
+    const { unmount } = show({ status: "published", onWordPress: true, wpPostUrl: "https://example.com/clean-a-plush/" });
+    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    await waitFor(() => expect(actions.unpublish).toHaveBeenCalledWith("s1", "a1", expect.anything()));
+    expect(screen.queryByRole("button", { name: "Retry meta" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark as unpublished" })).toBeNull();
+    unmount();
+    show({ status: "published", platform: "manual" });
+    expect(screen.queryByRole("button", { name: "Unpublish" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Mark as unpublished" })).toBeTruthy();
+  });
+
+  it("a partial publish shows the note and Retry meta", async () => {
+    show({ status: "published", onWordPress: true, wpPostUrl: "https://example.com/p/", publishNote: "Published, but HUI couldn't set the meta description." });
+    expect(screen.getByText("Published, but HUI couldn't set the meta description.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry meta" }));
+    await waitFor(() => expect(actions.retryMeta).toHaveBeenCalledWith("s1", "a1", expect.anything()));
+  });
+
+  it("manual sites get Copy HTML and Mark as published", async () => {
+    show({ platform: "manual" });
+    expect(screen.getByRole("button", { name: "Copy HTML" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Mark as published" }));
+    await waitFor(() => expect(actions.markPublished).toHaveBeenCalledWith("s1", "a1", expect.anything()));
+  });
+
+  it("never renders a post link that isn't http(s)", () => {
+    show({ status: "published", onWordPress: true, wpPostUrl: "javascript:alert(1)" });
+    expect(screen.queryByRole("link", { name: /View the post/ })).toBeNull();
+  });
+
+  it("Edit has a category picker when WordPress's categories are known", () => {
+    const { unmount } = show({ categories: [{ id: 1, name: "Uncategorized" }, { id: 4, name: "Care" }], categoryId: 4 });
+    const picker = screen.getByRole("combobox", { name: "Category" }) as HTMLSelectElement;
+    expect(picker.value).toBe("4");
+    expect([...picker.options].map((o) => [o.value, o.text])).toEqual([
+      ["", "WordPress's default category"],
+      ["1", "Uncategorized"],
+      ["4", "Care"],
+    ]);
+    unmount();
+    show();
+    expect(screen.queryByRole("combobox", { name: "Category" })).toBeNull();
   });
 });

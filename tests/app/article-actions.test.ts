@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleTopics, articles, interviewMessages, runSteps, runs, sites, siteWritingProfiles } from "@/lib/db/schema";
+import { aiCredentials, articleTopics, articles, connections, interviewMessages, runSteps, runs, sites, siteWritingProfiles } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({
@@ -22,7 +22,21 @@ vi.mock("@trigger.dev/sdk", () => ({
 }));
 
 import { writeArticleAction } from "@/app/(app)/sites/[siteId]/articles/actions";
-import { discard, reject, retry, rewrite, saveEdits, writeNow } from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
+import {
+  approve,
+  discard,
+  markPublished,
+  markUnpublished,
+  reject,
+  retry,
+  retryMeta,
+  rewrite,
+  saveEdits,
+  unpublish,
+  writeNow,
+} from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
+import { PUBLISH_COPY } from "@/lib/articles/copy";
+import { PARTIAL_PUBLISH_COPY } from "@/lib/articles/types";
 
 let db: Db;
 let siteId: string;
@@ -292,5 +306,121 @@ describe("discard, reject, retry, rewrite", () => {
     expect(trigger).toHaveBeenCalledWith("write-article", { articleId: id, rewrite: true }, expect.anything());
     // Only from ready.
     await expect(rewrite(siteId, id)).rejects.toThrow(page(id, "not_rewritable"));
+  });
+});
+
+describe("saveEdits category", () => {
+  it("stores the chosen category, or none for WordPress's default", async () => {
+    const id = await makeArticle({ status: "ready", title: "T", metaDescription: "M", slug: "s", html: "<p>B</p>" });
+    const fields = { title: "T", metaDescription: "M", slug: "wash-a-plush", html: "<p>B</p>" };
+    await expect(saveEdits(siteId, id, form({ ...fields, categoryId: "4" }))).rejects.toThrow(page(id, "saved"));
+    expect((await article(id)).categoryId).toBe(4);
+    await expect(saveEdits(siteId, id, form({ ...fields, categoryId: "" }))).rejects.toThrow(page(id, "saved"));
+    expect((await article(id)).categoryId).toBeNull();
+    for (const bad of ["0", "-3", "1.5", "abc", "99999999999"]) {
+      await expect(saveEdits(siteId, id, form({ ...fields, categoryId: bad }))).rejects.toThrow(page(id, "invalid_edit"));
+    }
+  });
+});
+
+describe("publishing actions", () => {
+  const WRITTEN = { title: "T", metaDescription: "M", slug: "s", html: "<p>B</p>" };
+  const connect = (status: "active" | "error" = "active") =>
+    db.insert(connections).values({ siteId, platform: "wordpress", status, wpUrl: "https://example.com", wpUser: "u", secretEnc: "x", capabilities: [] });
+
+  it("approve moves ready to publishing, then enqueues publish-article", async () => {
+    await connect();
+    const id = await makeArticle({ status: "ready", ...WRITTEN, error: "old error" });
+    trigger.mockImplementation(async () => {
+      // R5: the article is already publishing when the task is handed off.
+      expect((await article(id)).status).toBe("publishing");
+      return { id: "run_1" };
+    });
+    await expect(approve(siteId, id)).rejects.toThrow(page(id, "publishing"));
+    expect(await article(id)).toMatchObject({ status: "publishing", error: null });
+    expect(trigger).toHaveBeenCalledWith(
+      "publish-article",
+      { articleId: id, action: "publish" },
+      expect.objectContaining({ idempotencyKeyTTL: "1h", concurrencyKey: siteId }),
+    );
+  });
+
+  it("approve refuses outside ready, and without a working WordPress connection", async () => {
+    const id = await makeArticle({ status: "ready", ...WRITTEN });
+    await expect(approve(siteId, id)).rejects.toThrow(page(id, "not_connected"));
+    await connect("error");
+    await expect(approve(siteId, id)).rejects.toThrow(page(id, "not_connected"));
+    await db.update(connections).set({ status: "active" }).where(eq(connections.siteId, siteId));
+    const writing = await makeArticle({ status: "writing" });
+    await expect(approve(siteId, writing)).rejects.toThrow(page(writing, "not_approvable"));
+    expect(trigger).not.toHaveBeenCalled();
+    expect((await article(id)).status).toBe("ready");
+  });
+
+  it("approve works on a paused site (a decision on an existing article)", async () => {
+    await connect();
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    const id = await makeArticle({ status: "ready", ...WRITTEN });
+    await expect(approve(siteId, id)).rejects.toThrow(page(id, "publishing"));
+  });
+
+  it("a failed hand-off gives the article back as ready", async () => {
+    await connect();
+    trigger.mockRejectedValue(new Error("down"));
+    const id = await makeArticle({ status: "ready", ...WRITTEN });
+    await expect(approve(siteId, id)).rejects.toThrow(page(id, "not_started"));
+    expect(await article(id)).toMatchObject({ status: "ready", error: PUBLISH_COPY.failed });
+  });
+
+  it("unpublish keeps the article published and enqueues the task once per state", async () => {
+    await connect();
+    const id = await makeArticle({ status: "published", ...WRITTEN, wpPostId: 40, wpPostUrl: "https://example.com/s/" });
+    await expect(unpublish(siteId, id)).rejects.toThrow(page(id, "unpublishing"));
+    await expect(unpublish(siteId, id)).rejects.toThrow(page(id, "unpublishing"));
+    expect((await article(id)).status).toBe("published");
+    expect(trigger).toHaveBeenCalledTimes(2);
+    const [first, second] = trigger.mock.calls;
+    expect(first[1]).toEqual({ articleId: id, action: "unpublish" });
+    expect(first[2].idempotencyKey).toBe(second[2].idempotencyKey);
+  });
+
+  it("unpublish refuses an article without a WordPress post", async () => {
+    const id = await makeArticle({ status: "published", ...WRITTEN });
+    await expect(unpublish(siteId, id)).rejects.toThrow(page(id, "not_unpublishable"));
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("retryMeta only after a partial publish", async () => {
+    const partial = await makeArticle({ status: "published", ...WRITTEN, wpPostId: 40, publishNote: PARTIAL_PUBLISH_COPY });
+    await expect(retryMeta(siteId, partial)).rejects.toThrow(page(partial, "retrying_meta"));
+    expect(trigger).toHaveBeenCalledWith("publish-article", { articleId: partial, action: "retry_meta" }, expect.anything());
+    const full = await makeArticle({ status: "published", ...WRITTEN, wpPostId: 41 });
+    await expect(retryMeta(siteId, full)).rejects.toThrow(page(full, "not_partial"));
+  });
+
+  it("mark as published and unpublished for sites HUI can't publish to", async () => {
+    const id = await makeArticle({ status: "ready", ...WRITTEN });
+    await expect(markPublished(siteId, id)).rejects.toThrow(page(id, "marked_published"));
+    expect((await article(id)).status).toBe("published");
+    await expect(markPublished(siteId, id)).rejects.toThrow(page(id, "not_markable"));
+    await expect(markUnpublished(siteId, id)).rejects.toThrow(page(id, "marked_unpublished"));
+    expect((await article(id)).status).toBe("ready");
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("mark as published is refused while WordPress is connected (Approve publishes there)", async () => {
+    await connect();
+    const id = await makeArticle({ status: "ready", ...WRITTEN });
+    await expect(markPublished(siteId, id)).rejects.toThrow(page(id, "not_markable"));
+    expect((await article(id)).status).toBe("ready");
+  });
+
+  it("checks the owner on every publishing action", async () => {
+    const id = await makeArticle({ status: "ready", ...WRITTEN });
+    state.user = { id: "intruder", email: "beta@example.com", emailVerified: true };
+    for (const action of [approve, unpublish, retryMeta, markPublished, markUnpublished]) {
+      await expect(action(siteId, id)).rejects.toThrow("NOT_FOUND");
+    }
+    expect((await article(id)).status).toBe("ready");
   });
 });

@@ -5,13 +5,27 @@ import { useState } from "react";
 import { useFormStatus } from "react-dom";
 import { Badge, Detail, DetailList, INPUT, Notice, Panel, TEXT_LINK } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
-import { reject, retry, rewrite, saveEdits } from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
+import {
+  approve,
+  markPublished,
+  markUnpublished,
+  reject,
+  retry,
+  retryMeta,
+  rewrite,
+  saveEdits,
+  unpublish,
+} from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
 import { ARTICLE_STATUS_BADGE } from "@/components/site/article-status";
+import { PARTIAL_PUBLISH_COPY } from "@/lib/articles/types";
 import type { ArticleView } from "@/lib/dashboard/article";
 
 /** TITLE_MAX and META_MAX of the writer (src/lib/articles/write.ts, server-only); the server enforces them. */
 const TITLE_LIMIT = 60;
 const META_LIMIT = 155;
+
+/** Only an absolute http(s) URL is ever rendered as the post link (the loader checks too). */
+const postHref = (url: string | null): string | null => (url && /^https?:\/\/[^\s]+$/i.test(url) ? url : null);
 
 function Submit({ children, variant = "outline", disabled }: { children: string; variant?: "default" | "outline" | "destructive"; disabled?: boolean }) {
   const { pending } = useFormStatus();
@@ -99,6 +113,21 @@ function EditForm({ siteId, view }: { siteId: string; view: ArticleView }) {
           Slug
           <input name="slug" required maxLength={75} defaultValue={view.slug ?? ""} className={`${INPUT} font-mono`} />
         </label>
+        {view.categories ? (
+          <label className="grid gap-1 text-xs font-medium text-fog-400">
+            Category
+            <select name="categoryId" defaultValue={view.categoryId === null ? "" : String(view.categoryId)} className={INPUT}>
+              <option value="">WordPress&apos;s default category</option>
+              {view.categories.map((c) => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : view.categoryId !== null ? (
+          <input type="hidden" name="categoryId" value={String(view.categoryId)} />
+        ) : null}
         <label className="grid gap-1 text-xs font-medium text-fog-400">
           Body (HTML)
           <textarea name="html" required rows={16} defaultValue={view.html ?? ""} className={`${INPUT} h-auto py-2 font-mono text-xs leading-relaxed`} />
@@ -120,7 +149,10 @@ export function ArticleReview({ siteId, view }: { siteId: string; view: ArticleV
   const { status } = view;
   const ready = status === "ready";
   const failed = status === "failed";
+  const published = status === "published";
   const written = view.html !== null && view.html !== "";
+  const href = postHref(view.wpPostUrl);
+  const partial = published && view.onWordPress && view.publishNote === PARTIAL_PUBLISH_COPY;
   return (
     <div className="space-y-5">
       {failed && view.error ? (
@@ -128,10 +160,20 @@ export function ArticleReview({ siteId, view }: { siteId: string; view: ArticleV
           {view.error}
         </Notice>
       ) : null}
-      {view.publishNote ? <Notice tone="warning">{view.publishNote}</Notice> : null}
-      {status === "published" && view.wpPostUrl ? (
+      {/* A publish that went back to ready, or an unpublish that didn't go through: WordPress's reason. */}
+      {!failed && view.error ? (
+        <Notice role="alert" tone="danger">
+          {view.error}
+        </Notice>
+      ) : null}
+      {view.publishNote ? (
+        <Notice tone="warning" action={partial ? <ActionButton action={retryMeta.bind(null, siteId, view.id)}>Retry meta</ActionButton> : undefined}>
+          {view.publishNote}
+        </Notice>
+      ) : null}
+      {published && href ? (
         <Notice tone="success">
-          <a href={view.wpPostUrl} target="_blank" rel="noopener noreferrer" className={TEXT_LINK}>
+          <a href={href} target="_blank" rel="noopener noreferrer" className={TEXT_LINK}>
             View the post <ExternalLink aria-hidden className="inline size-3.5" />
           </a>
         </Notice>
@@ -139,12 +181,30 @@ export function ArticleReview({ siteId, view }: { siteId: string; view: ArticleV
 
       {ready || failed ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Approve (and, for manual sites, Mark as published) goes here with publishing (Task 8). */}
           <div className="flex flex-wrap items-center gap-2">
+            {ready && view.platform === "wordpress" ? <ActionButton action={approve.bind(null, siteId, view.id)} variant="default">Approve</ActionButton> : null}
+            {ready && view.platform === "manual" ? (
+              <ActionButton action={markPublished.bind(null, siteId, view.id)} variant="default">
+                Mark as published
+              </ActionButton>
+            ) : null}
             {failed && !view.error ? <ActionButton action={retry.bind(null, siteId, view.id)} variant="default">Try again</ActionButton> : null}
             {ready ? <ActionButton action={rewrite.bind(null, siteId, view.id)}>Rewrite</ActionButton> : null}
           </div>
           <RejectChoices siteId={siteId} articleId={view.id} />
+        </div>
+      ) : null}
+
+      {published ? (
+        <div className="flex flex-wrap items-center gap-3">
+          {view.onWordPress ? (
+            <>
+              <ActionButton action={unpublish.bind(null, siteId, view.id)}>Unpublish</ActionButton>
+              <span className="text-sm text-fog-400">Moves the post to WordPress&apos;s trash, where you can restore it.</span>
+            </>
+          ) : (
+            <ActionButton action={markUnpublished.bind(null, siteId, view.id)}>Mark as unpublished</ActionButton>
+          )}
         </div>
       ) : null}
 

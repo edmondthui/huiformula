@@ -43,6 +43,22 @@ export interface Connector {
    * renamed); `defaultName` is null when WordPress didn't say. AI term proposals use only these.
    */
   categories?(): Promise<{ names: string[]; defaultName: string | null }>;
+  /** The site's categories with their ids, for the article Edit form's category picker. */
+  categoryOptions?(): Promise<{ id: number; name: string }[]>;
+  /** Creates a post as the connected user; `categoryId: null` leaves it in the site's default category. */
+  createPost?(input: NewPost): Promise<{ id: number; link: string }>;
+  /** Moves a post to the site's trash (recoverable there); `"gone"` when it was already deleted or trashed. */
+  trashPost?(id: number): Promise<"trashed" | "gone">;
+}
+
+/** A new post from an approved article. `html` is already sanitized; `excerpt` is the meta description. */
+export interface NewPost {
+  title: string;
+  html: string;
+  slug: string;
+  excerpt: string;
+  status: "draft" | "publish";
+  categoryId: number | null;
 }
 
 export class ConnectorError extends Error {

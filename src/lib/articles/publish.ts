@@ -1,0 +1,271 @@
+/**
+ * Publishing an approved article (plan 7): Approve moves `ready` → `publishing`, the
+ * `publish-article` task creates the WordPress post and sets its meta description, and the article
+ * becomes `published`. Unpublish moves the post to WordPress's trash and the article back to
+ * `ready` (the article stays `published` until that has happened). Sites HUI can't publish to are
+ * marked published (and unpublished) by the owner.
+ *
+ * Every state change is a guarded UPDATE on the status it expects, so a late or duplicate task
+ * run changes nothing. Errors shown to the owner are WordPress's (already fixed or scrubbed by the
+ * client) scrubbed again of the site's password, or fixed copy. Nothing here logs article text.
+ */
+import { and, eq, isNull, lt } from "drizzle-orm";
+import { sanitizeError } from "@/lib/ai/providers";
+import { markConnectionError } from "@/lib/connectors/connections";
+import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
+import { ConnectorError, type Connector } from "@/lib/connectors/types";
+import { AUTH_MESSAGE } from "@/lib/connectors/wp-client";
+import type { Db } from "@/lib/db/client";
+import { articles, sites } from "@/lib/db/schema";
+import { secretsFor } from "@/lib/queue/apply";
+import type { ChangeTarget } from "@/lib/queue/types";
+import { PUBLISH_COPY } from "./copy";
+import { PARTIAL_PUBLISH_COPY } from "./types";
+
+/** A `publishing` article untouched this long is given back to the owner (the task retries for a few minutes at most). */
+export const PUBLISH_STUCK_AFTER_MS = 30 * 60_000;
+const MAX_ERROR = 300;
+
+export type PublishAction = "publish" | "unpublish" | "retry_meta";
+
+/** `link` when it is an http(s) URL; null otherwise (never stored, never rendered as a link). */
+export function httpUrl(link: string | null | undefined): string | null {
+  if (!link) return null;
+  try {
+    const url = new URL(link);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A refusal as the owner sees it: scrubbed of the site's password, one line, bounded. A rejected login marks the connection. */
+async function shownError(db: Db, siteId: string, err: ConnectorError, fallback: string): Promise<string> {
+  if (err.authFailed) await markConnectionError(db, siteId, AUTH_MESSAGE);
+  const clean = sanitizeError(err.message, await secretsFor(db, siteId)).replace(/\s+/g, " ").trim().slice(0, MAX_ERROR);
+  return clean || fallback;
+}
+
+/** Approve (WordPress): `ready` → `publishing`. False when the article isn't ready (a double submit, another tab). */
+export async function startPublishing(db: Db, siteId: string, articleId: string, now = new Date()): Promise<boolean> {
+  const rows = await db
+    .update(articles)
+    .set({ status: "publishing", error: null, updatedAt: now })
+    .where(and(eq(articles.id, articleId), eq(articles.siteId, siteId), eq(articles.status, "ready")))
+    .returning({ id: articles.id });
+  return rows.length > 0;
+}
+
+type MetaOutcome = "written" | "failed";
+
+/**
+ * Writes the meta description of a post HUI created, when the site has somewhere to write it
+ * (the HUI plugin with meta support); with nothing to write to it is skipped and the excerpt
+ * carries the summary. `retryTransient`: a transient failure is thrown for the task to retry.
+ */
+async function writeMeta(
+  db: Db,
+  siteId: string,
+  connector: Connector,
+  post: { id: number; url: string },
+  meta: string,
+  retryTransient: boolean,
+): Promise<MetaOutcome> {
+  const target: ChangeTarget = { url: post.url, objectType: "post", objectId: post.id };
+  if (!connector.write || !connector.supports("meta_description", target)) return "written";
+  try {
+    await connector.write("meta_description", target, meta);
+    return "written";
+  } catch (err) {
+    if (retryTransient && err instanceof ConnectorError && err.transient) throw err;
+    if (err instanceof ConnectorError && err.authFailed) await markConnectionError(db, siteId, AUTH_MESSAGE);
+    console.warn("publish: meta description not written", err instanceof Error ? err.name : "unknown");
+    return "failed";
+  }
+}
+
+async function markPartial(db: Db, articleId: string): Promise<void> {
+  await db
+    .update(articles)
+    .set({ publishNote: PARTIAL_PUBLISH_COPY, updatedAt: new Date() })
+    .where(and(eq(articles.id, articleId), eq(articles.status, "published")));
+}
+
+/**
+ * Creates the post for a `publishing` article (status from the site's "When you approve" setting,
+ * the article's category or WordPress's default), stores its id and link, marks it `published`,
+ * then writes the meta description. A meta failure keeps it `published` with the partial note.
+ * A refused create sends it back to `ready` with the error; a transient one is thrown (the task
+ * retries, and gives the article back if it never succeeds). Anything but `publishing`: no-op.
+ */
+export async function publishArticle(db: Db, articleId: string, connector: Connector): Promise<"published" | "partial" | "failed"> {
+  const [row] = await db
+    .select({
+      siteId: articles.siteId,
+      status: articles.status,
+      title: articles.title,
+      metaDescription: articles.metaDescription,
+      slug: articles.slug,
+      html: articles.html,
+      categoryId: articles.categoryId,
+      publishStatus: sites.articlePublishStatus,
+    })
+    .from(articles)
+    .innerJoin(sites, eq(sites.id, articles.siteId))
+    .where(eq(articles.id, articleId));
+  if (!row || row.status !== "publishing") return "failed";
+
+  const backToReady = async (error: string) => {
+    await db
+      .update(articles)
+      .set({ status: "ready", error, updatedAt: new Date() })
+      .where(and(eq(articles.id, articleId), eq(articles.status, "publishing")));
+    return "failed" as const;
+  };
+
+  if (connector.platform !== "wordpress" || !connector.createPost) return backToReady(PUBLISH_COPY.notConnected);
+  const html = row.html ? sanitizeSectionHtml(row.html) : "";
+  if (!row.title || !row.metaDescription || !row.slug || html.trim() === "") return backToReady(PUBLISH_COPY.incomplete);
+
+  let made: { id: number; link: string };
+  try {
+    made = await connector.createPost({
+      title: row.title,
+      html,
+      slug: row.slug,
+      excerpt: row.metaDescription,
+      status: row.publishStatus === "publish" ? "publish" : "draft",
+      categoryId: row.categoryId,
+    });
+  } catch (err) {
+    if (err instanceof ConnectorError && !err.transient) return backToReady(await shownError(db, row.siteId, err, PUBLISH_COPY.failed));
+    throw err;
+  }
+
+  const now = new Date();
+  const stored = await db
+    .update(articles)
+    .set({ status: "published", wpPostId: made.id, wpPostUrl: httpUrl(made.link), error: null, publishNote: null, updatedAt: now })
+    .where(and(eq(articles.id, articleId), eq(articles.status, "publishing")))
+    .returning({ id: articles.id });
+  if (stored.length === 0) {
+    // Given back to the owner meanwhile (stuck-publishing reaper): don't leave a post nobody tracks.
+    try {
+      await connector.trashPost?.(made.id);
+    } catch (err) {
+      console.warn("publish: untracked post not trashed", err instanceof Error ? err.name : "unknown");
+    }
+    return "failed";
+  }
+
+  if ((await writeMeta(db, row.siteId, connector, { id: made.id, url: made.link }, row.metaDescription, false)) === "written") return "published";
+  await markPartial(db, articleId);
+  return "partial";
+}
+
+/**
+ * Retry meta, after a partial publish: writes only the meta description of the existing post.
+ * Success clears the note; a refusal keeps it; a transient failure is thrown for the task to retry.
+ */
+export async function retryPublishMeta(db: Db, articleId: string, connector: Connector): Promise<"published" | "partial" | "failed"> {
+  const [row] = await db
+    .select({ siteId: articles.siteId, status: articles.status, wpPostId: articles.wpPostId, wpPostUrl: articles.wpPostUrl, metaDescription: articles.metaDescription, publishNote: articles.publishNote })
+    .from(articles)
+    .where(eq(articles.id, articleId));
+  if (!row || row.status !== "published" || row.wpPostId === null) return "failed";
+  if (row.publishNote !== PARTIAL_PUBLISH_COPY) return "published";
+  if (!row.wpPostUrl || !row.metaDescription) return "partial";
+  const outcome = await writeMeta(db, row.siteId, connector, { id: row.wpPostId, url: row.wpPostUrl }, row.metaDescription, true);
+  if (outcome === "failed") return "partial";
+  await db
+    .update(articles)
+    .set({ publishNote: null, updatedAt: new Date() })
+    .where(and(eq(articles.id, articleId), eq(articles.status, "published"), eq(articles.publishNote, PARTIAL_PUBLISH_COPY)));
+  return "published";
+}
+
+/**
+ * Unpublish (WordPress): moves the post to the trash, then the article back to `ready` with the
+ * post cleared. A post already deleted or trashed in WordPress: `was_gone`, with a note saying so.
+ * A refusal keeps the article `published` with the error; a transient failure is thrown.
+ */
+export async function unpublishArticle(db: Db, articleId: string, connector: Connector): Promise<"unpublished" | "was_gone" | "failed"> {
+  const [row] = await db
+    .select({ siteId: articles.siteId, status: articles.status, wpPostId: articles.wpPostId })
+    .from(articles)
+    .where(eq(articles.id, articleId));
+  if (!row || row.status !== "published" || row.wpPostId === null) return "failed";
+  const postId = row.wpPostId;
+  const stillPublished = and(eq(articles.id, articleId), eq(articles.status, "published"), eq(articles.wpPostId, postId));
+  const keepPublished = async (error: string) => {
+    await db.update(articles).set({ error, updatedAt: new Date() }).where(stillPublished);
+    return "failed" as const;
+  };
+
+  if (connector.platform !== "wordpress" || !connector.trashPost) return keepPublished(PUBLISH_COPY.notConnected);
+  let outcome: "trashed" | "gone";
+  try {
+    outcome = await connector.trashPost(postId);
+  } catch (err) {
+    if (err instanceof ConnectorError && !err.transient) return keepPublished(await shownError(db, row.siteId, err, PUBLISH_COPY.unpublishFailed));
+    throw err;
+  }
+  await db
+    .update(articles)
+    .set({ status: "ready", wpPostId: null, wpPostUrl: null, error: null, publishNote: outcome === "gone" ? PUBLISH_COPY.gone : null, updatedAt: new Date() })
+    .where(stillPublished);
+  return outcome === "gone" ? "was_gone" : "unpublished";
+}
+
+/**
+ * The task gave up (retries exhausted, crashed, aborted): a publish goes back to `ready` with
+ * fixed copy; an unpublish stays `published` with fixed copy; a failed Retry meta keeps its note.
+ */
+export async function abandonPublish(db: Db, articleId: string, action: PublishAction): Promise<void> {
+  const now = new Date();
+  if (action === "publish") {
+    await db
+      .update(articles)
+      .set({ status: "ready", error: PUBLISH_COPY.failed, updatedAt: now })
+      .where(and(eq(articles.id, articleId), eq(articles.status, "publishing")));
+  } else if (action === "unpublish") {
+    await db
+      .update(articles)
+      .set({ error: PUBLISH_COPY.unpublishFailed, updatedAt: now })
+      .where(and(eq(articles.id, articleId), eq(articles.status, "published")));
+  }
+}
+
+/**
+ * Articles left `publishing` for 30 minutes (the task never ran, or died without its failure
+ * hook) go back to `ready`, with copy asking the owner to check WordPress first: the post may
+ * have been created before the run died. Returns the ids given back.
+ */
+export async function reapStuckPublishing(db: Db, now: Date): Promise<string[]> {
+  const rows = await db
+    .update(articles)
+    .set({ status: "ready", error: PUBLISH_COPY.stuck, updatedAt: now })
+    .where(and(eq(articles.status, "publishing"), lt(articles.updatedAt, new Date(now.getTime() - PUBLISH_STUCK_AFTER_MS))))
+    .returning({ id: articles.id });
+  return rows.map((r) => r.id);
+}
+
+/** Mark as published (sites HUI can't publish to): `ready` → `published`, no WordPress post. */
+export async function markPublishedManually(db: Db, siteId: string, articleId: string): Promise<boolean> {
+  const rows = await db
+    .update(articles)
+    .set({ status: "published", error: null, publishNote: null, updatedAt: new Date() })
+    .where(and(eq(articles.id, articleId), eq(articles.siteId, siteId), eq(articles.status, "ready"), isNull(articles.wpPostId)))
+    .returning({ id: articles.id });
+  return rows.length > 0;
+}
+
+/** Mark as unpublished: `published` → `ready`, only for an article HUI didn't post to WordPress (that one has Unpublish). */
+export async function markUnpublishedManually(db: Db, siteId: string, articleId: string): Promise<boolean> {
+  const rows = await db
+    .update(articles)
+    .set({ status: "ready", error: null, publishNote: null, updatedAt: new Date() })
+    .where(and(eq(articles.id, articleId), eq(articles.siteId, siteId), eq(articles.status, "published"), isNull(articles.wpPostId)))
+    .returning({ id: articles.id });
+  return rows.length > 0;
+}

@@ -6,9 +6,12 @@
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { needsReply } from "@/lib/articles/interview";
+import { httpUrl } from "@/lib/articles/publish";
 import type { ArticleStatus } from "@/lib/articles/types";
 import { briefSchema, reviewSchema, WRITE_STEP_LABELS, type Brief, type ChecklistItem, type WriteStep } from "@/lib/articles/write";
+import { connectorForSite } from "@/lib/connectors/registry";
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
+import type { Connector } from "@/lib/connectors/types";
 import type { Db } from "@/lib/db/client";
 import { articleTopics, articles, connections, interviewMessages, runSteps, runs, siteWritingProfiles } from "@/lib/db/schema";
 import type { Intent } from "@/lib/topics/types";
@@ -47,12 +50,17 @@ export interface ArticleView {
   html: string | null;
   brief: Brief | null;
   checklist: ChecklistItem[] | null;
-  /** Fixed copy only. */
+  /** Fixed copy, or (after a refused publish/unpublish) WordPress's refusal as the connector words it, scrubbed. */
   error: string | null;
   publishNote: string | null;
+  /** The WordPress post's link: http(s) only, else null. */
   wpPostUrl: string | null;
+  /** HUI created a WordPress post for it (so Unpublish, not Mark as unpublished). */
+  onWordPress: boolean;
+  /** The category chosen in Edit; null = WordPress's default. */
+  categoryId: number | null;
   platform: "wordpress" | "manual";
-  /** WordPress categories for the Edit form's picker (filled when publishing lands); null = no picker. */
+  /** WordPress categories for the Edit form's picker (see `articleCategories`); null = no picker. */
   categories: { id: number; name: string }[] | null;
 }
 
@@ -96,6 +104,8 @@ export async function buildArticleView(db: Db, siteId: string, articleId: string
       error: articles.error,
       publishNote: articles.publishNote,
       wpPostUrl: articles.wpPostUrl,
+      wpPostId: articles.wpPostId,
+      categoryId: articles.categoryId,
       runId: articles.runId,
       readyToWriteAt: articles.readyToWriteAt,
       topicTitle: articleTopics.title,
@@ -135,10 +145,31 @@ export async function buildArticleView(db: Db, siteId: string, articleId: string
     checklist: parsed(checklistSchema, row.checklist),
     error: row.error,
     publishNote: row.publishNote,
-    wpPostUrl: row.wpPostUrl,
+    wpPostUrl: httpUrl(row.wpPostUrl),
+    onWordPress: row.wpPostId !== null,
+    categoryId: row.categoryId,
     platform: connection && connection.status !== "disconnected" ? "wordpress" : "manual",
     categories: null,
   };
+}
+
+/**
+ * The site's WordPress categories for the Edit form's picker; null for a site HUI can't publish to,
+ * or when WordPress didn't answer (the picker is then left out and WordPress's default is used).
+ */
+export async function articleCategories(
+  db: Db,
+  siteId: string,
+  connectorFor: (db: Db, siteId: string) => Promise<Connector> = connectorForSite,
+): Promise<{ id: number; name: string }[] | null> {
+  try {
+    const connector = await connectorFor(db, siteId);
+    if (connector.platform !== "wordpress" || !connector.categoryOptions) return null;
+    return await connector.categoryOptions();
+  } catch (err) {
+    console.warn("article: categories unavailable", err instanceof Error ? err.name : "unknown");
+    return null;
+  }
 }
 
 export type VoiceWait = { wait: false } | { wait: true; start: string | null };

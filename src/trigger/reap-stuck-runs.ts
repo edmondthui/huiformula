@@ -1,10 +1,14 @@
 import { NotFoundError, runs, schedules } from "@trigger.dev/sdk";
+import { reapStuckPublishing } from "@/lib/articles/publish";
 import { db } from "@/lib/db/client";
 import { enqueueAuditRun } from "@/lib/free-audit/enqueue";
 import { notifyFreeAuditFinished } from "@/lib/free-audit/notify";
 import { reapStuckRuns } from "@/lib/free-audit/reaper";
 
-/** Every 10 minutes at :05, :15, ... (offset so it never races the hourly :00 release): re-trigger (once), then cleanly fail, free runs that were handed off but never started. */
+/**
+ * Every 10 minutes at :05, :15, ... (offset so it never races the hourly :00 release): re-trigger (once), then cleanly fail, free runs that were handed off but never started.
+ * Also gives back articles stuck `publishing` for 30 minutes (publishing has no `runs` row of its own).
+ */
 export const reapStuckRunsTask = schedules.task({
   id: "reap-stuck-runs",
   cron: "5-59/10 * * * *",
@@ -24,6 +28,7 @@ export const reapStuckRunsTask = schedules.task({
       enqueue: (runId) => enqueueAuditRun(runId, db, { fresh: true }),
       notify: (runId) => notifyFreeAuditFinished(db, runId),
     });
-    return { requeued: result.requeued.length, failed: result.failed.length };
+    const publishing = await reapStuckPublishing(db, new Date());
+    return { requeued: result.requeued.length, failed: result.failed.length, publishing: publishing.length };
   },
 });

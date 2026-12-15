@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { articleTopics, articles, connections, interviewMessages, runSteps, runs, sites, siteWritingProfiles } from "@/lib/db/schema";
-import { buildArticleView, voiceWait } from "@/lib/dashboard/article";
+import type { Connector } from "@/lib/connectors/types";
+import { articleCategories, buildArticleView, voiceWait } from "@/lib/dashboard/article";
 import { createTestDb } from "../../helpers/db";
 
 let db: Db;
@@ -134,5 +135,23 @@ describe("voiceWait", () => {
       .returning();
     const id = await makeArticle({ createdAt: at(60_000) });
     expect(await voiceWait(db, siteId, id)).toEqual({ wait: true, start: `build-voice:${siteId}:${old.id}` });
+  });
+
+  it("published: a post link that isn't http(s) reads as none; onWordPress follows the post id", async () => {
+    const id = await makeArticle({ status: "published", wpPostId: 40, wpPostUrl: "javascript:alert(1)", categoryId: 4 });
+    expect(await buildArticleView(db, siteId, id)).toMatchObject({ wpPostUrl: null, onWordPress: true, categoryId: 4 });
+    await db.update(articles).set({ wpPostId: null, wpPostUrl: "https://example.com/p/" });
+    expect(await buildArticleView(db, siteId, id)).toMatchObject({ wpPostUrl: "https://example.com/p/", onWordPress: false });
+  });
+});
+
+describe("articleCategories", () => {
+  it("lists WordPress's categories; none for a manual site or when WordPress can't say", async () => {
+    const wordpress = (categoryOptions: () => Promise<{ id: number; name: string }[]>) =>
+      async () => ({ platform: "wordpress", categoryOptions }) as unknown as Connector;
+    const list = [{ id: 1, name: "Uncategorized" }];
+    expect(await articleCategories(db, siteId, wordpress(async () => list))).toEqual(list);
+    expect(await articleCategories(db, siteId, wordpress(async () => { throw new Error("down"); }))).toBeNull();
+    expect(await articleCategories(db, siteId, async () => ({ platform: "manual" }) as unknown as Connector)).toBeNull();
   });
 });

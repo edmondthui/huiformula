@@ -3,14 +3,16 @@
 import { and, eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { enqueueWriteArticle } from "@/lib/articles/enqueue";
+import { enqueuePublishArticle, enqueueWriteArticle } from "@/lib/articles/enqueue";
 import { discardArticle, markFailed, queueInterview, rejectArticle, requeueForRewrite, retryArticle } from "@/lib/articles/items";
+import { abandonPublish, markPublishedManually, markUnpublishedManually, startPublishing } from "@/lib/articles/publish";
+import { PARTIAL_PUBLISH_COPY } from "@/lib/articles/types";
 import { META_MAX, TITLE_MAX } from "@/lib/articles/write";
 import { getSessionUser } from "@/lib/auth/auth";
 import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { sanitizePlainText, sanitizeSectionHtml, sanitizeSlug } from "@/lib/connectors/sanitize";
 import { db } from "@/lib/db/client";
-import { articles, runSteps, runs } from "@/lib/db/schema";
+import { articles, connections, runSteps, runs } from "@/lib/db/schema";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -117,13 +119,23 @@ const field = (fd: FormData, name: string): string => {
   return typeof v === "string" ? v : "";
 };
 
+/** The Edit form's category: empty = WordPress's default (null); undefined when it isn't a valid id. */
+function categoryField(raw: string): number | null | undefined {
+  if (raw.trim() === "") return null;
+  if (!/^[1-9]\d{0,9}$/.test(raw.trim())) return undefined;
+  const id = Number(raw.trim());
+  return id <= 2_147_483_647 ? id : undefined;
+}
+
 /**
- * Saves the owner's edits (form fields `title`, `metaDescription`, `slug`, `html`), sanitized like
+ * Saves the owner's edits (form fields `title`, `metaDescription`, `slug`, `html`, `categoryId`), sanitized like
  * the writer's output. Only while `ready`; anything invalid changes nothing (`q=invalid_edit`).
  */
 export async function saveEdits(siteId: string, articleId: string, formData: FormData): Promise<void> {
   const id = await requireArticle(siteId, articleId, true);
   const fd = formData instanceof FormData ? formData : new FormData();
+  const category = categoryField(field(fd, "categoryId"));
+  if (category === undefined) back(siteId, id, "invalid_edit");
   const title = sanitizePlainText(field(fd, "title"), TITLE_MAX);
   const metaDescription = sanitizePlainText(field(fd, "metaDescription"), META_MAX);
   const slug = sanitizeSlug(field(fd, "slug"));
@@ -132,9 +144,86 @@ export async function saveEdits(siteId: string, articleId: string, formData: For
   if (!title || !metaDescription || !slug || html === "") back(siteId, id, "invalid_edit");
   const saved = await db
     .update(articles)
-    .set({ title, metaDescription, slug, html, updatedAt: new Date() })
+    .set({ title, metaDescription, slug, html, categoryId: category, updatedAt: new Date() })
     .where(and(eq(articles.id, id), eq(articles.siteId, siteId), eq(articles.status, "ready")))
     .returning({ id: articles.id });
   if (saved.length === 0) back(siteId, id, "not_editable");
   back(siteId, id, "saved");
+}
+
+/** The site's WordPress connection status, or null when it has none (or it was disconnected). */
+async function wordpressStatus(siteId: string): Promise<"active" | "error" | null> {
+  const [row] = await db.select({ status: connections.status }).from(connections).where(eq(connections.siteId, siteId));
+  return row && row.status !== "disconnected" ? row.status : null;
+}
+
+/** Approve (WordPress sites): `ready` → `publishing` first, then the `publish-article` hand-off. A failed hand-off gives the article back. */
+export async function approve(siteId: string, articleId: string): Promise<void> {
+  const id = await requireArticle(siteId, articleId, true);
+  if ((await wordpressStatus(siteId)) !== "active") back(siteId, id, "not_connected");
+  const now = new Date();
+  if (!(await startPublishing(db, siteId, id, now))) back(siteId, id, "not_approvable");
+  let started = true;
+  try {
+    await enqueuePublishArticle(siteId, id, "publish", `publish-article:${id}:publish:${now.getTime()}`);
+  } catch (err) {
+    started = false;
+    console.error("publish hand-off failed:", err instanceof Error ? err.name : "unknown error");
+    await abandonPublish(db, id, "publish");
+  }
+  back(siteId, id, started ? "publishing" : "not_started");
+}
+
+/**
+ * Hands a published WordPress article to `publish-article` (`unpublish` or `retry_meta`). The
+ * article stays `published` until the task is done; the key names its current state, so a double
+ * submit runs once.
+ */
+async function handOffPublished(siteId: string, articleId: string, action: "unpublish" | "retry_meta", flash: string): Promise<never> {
+  const [row] = await db.select({ updatedAt: articles.updatedAt }).from(articles).where(eq(articles.id, articleId));
+  let started = true;
+  try {
+    await enqueuePublishArticle(siteId, articleId, action, `publish-article:${articleId}:${action}:${row.updatedAt.getTime()}`);
+  } catch (err) {
+    started = false;
+    console.error("publish hand-off failed:", err instanceof Error ? err.name : "unknown error");
+  }
+  back(siteId, articleId, started ? flash : "not_started");
+}
+
+async function publishedOnWordPress(siteId: string, articleId: string) {
+  const [row] = await db
+    .select({ status: articles.status, wpPostId: articles.wpPostId, publishNote: articles.publishNote })
+    .from(articles)
+    .where(and(eq(articles.id, articleId), eq(articles.siteId, siteId)));
+  return row && row.status === "published" && row.wpPostId !== null ? row : null;
+}
+
+/** Unpublish (WordPress): the post goes to WordPress's trash, then the article back to `ready`. */
+export async function unpublish(siteId: string, articleId: string): Promise<void> {
+  const id = await requireArticle(siteId, articleId, true);
+  if (!(await publishedOnWordPress(siteId, id))) back(siteId, id, "not_unpublishable");
+  await handOffPublished(siteId, id, "unpublish", "unpublishing");
+}
+
+/** Retry meta, after a publish that created the post but couldn't set its meta description. */
+export async function retryMeta(siteId: string, articleId: string): Promise<void> {
+  const id = await requireArticle(siteId, articleId, true);
+  const row = await publishedOnWordPress(siteId, id);
+  if (!row || row.publishNote !== PARTIAL_PUBLISH_COPY) back(siteId, id, "not_partial");
+  await handOffPublished(siteId, id, "retry_meta", "retrying_meta");
+}
+
+/** Mark as published, for sites HUI can't publish to (the owner pasted it in themselves). */
+export async function markPublished(siteId: string, articleId: string): Promise<void> {
+  const id = await requireArticle(siteId, articleId, true);
+  if ((await wordpressStatus(siteId)) !== null || !(await markPublishedManually(db, siteId, id))) back(siteId, id, "not_markable");
+  back(siteId, id, "marked_published");
+}
+
+/** Mark as unpublished: back to `ready`, for an article HUI didn't post to WordPress itself. */
+export async function markUnpublished(siteId: string, articleId: string): Promise<void> {
+  const id = await requireArticle(siteId, articleId, true);
+  if (!(await markUnpublishedManually(db, siteId, id))) back(siteId, id, "not_markable");
+  back(siteId, id, "marked_unpublished");
 }

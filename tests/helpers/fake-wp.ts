@@ -5,6 +5,7 @@ import type { FetchLike } from "@/lib/crawl/safe-fetch";
 export interface FakePost {
   id: number;
   type: "post" | "page";
+  title?: string;
   slug: string;
   status: string;
   content: string;
@@ -100,6 +101,7 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
     /** Title templates per SEO plugin option (only yoast and rankmath have any). */
     templates: { post: "%%title%% %%sep%% %%sitename%%" as string | null, page: null as string | null },
     nextTermId: 100,
+    nextPostId: 500,
   };
   const calls: FakeCall[] = [];
   /** Return a Response to answer a request yourself (fault injection), or undefined to pass. */
@@ -132,6 +134,7 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
       slug: p.slug,
       status: p.status,
       link: linkOf(p),
+      title: { raw: p.title ?? "", rendered: p.title ?? "" },
       content: { raw: p.content, rendered: p.content },
       excerpt: { raw: p.excerpt, rendered: p.excerpt },
       ...(p.type === "post" ? { categories: p.categories, tags: p.tags } : {}),
@@ -246,11 +249,33 @@ export function fakeWordPress(opts: FakeWpOptions = {}) {
       return json(200, items.slice(0, Number(q.get("per_page") ?? 10)).map((p) => shape(p, q.get("_fields"))));
     }
 
+    if (r === "/wp/v2/posts" && call.method === "POST") {
+      if (!state.caps.edit_posts) return wpError(403, "rest_cannot_create", "Sorry, you are not allowed to create posts as this user.");
+      const wanted = typeof body.slug === "string" ? body.slug : "post";
+      const taken = [...state.posts.values()].some((o) => o.type === "post" && o.slug === wanted);
+      const post = addPost({
+        id: state.nextPostId++,
+        slug: taken ? `${wanted}-2` : wanted,
+        title: typeof body.title === "string" ? body.title : "",
+        status: typeof body.status === "string" ? body.status : "draft",
+        content: typeof body.content === "string" ? body.content : "",
+        excerpt: typeof body.excerpt === "string" ? body.excerpt : "",
+        ...(Array.isArray(body.categories) && body.categories.length ? { categories: body.categories as number[] } : {}),
+      });
+      return json(201, shape(post, q.get("_fields")));
+    }
+
     const single = /^\/wp\/v2\/(posts|pages)\/(\d+)$/.exec(r);
     if (single) {
       const type = single[1] === "posts" ? "post" : "page";
       const post = state.posts.get(Number(single[2]));
       if (!post || post.type !== type) return wpError(404, "rest_post_invalid_id", "Invalid post ID.");
+      if (call.method === "DELETE") {
+        // Without `force`, WordPress moves the post to the trash; a second time it answers 410.
+        if (post.status === "trash") return wpError(410, "rest_already_trashed", "The post has already been deleted.");
+        post.status = "trash";
+        return json(200, shape(post, q.get("_fields")));
+      }
       if (call.method === "POST") {
         if (typeof body.content === "string") post.content = body.content;
         if (typeof body.excerpt === "string") post.excerpt = body.excerpt;

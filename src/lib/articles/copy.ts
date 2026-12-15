@@ -48,3 +48,16 @@ export const DISCARD_CONFIRM = "Discard this interview? Your answers here are de
 
 /** Stored as the interviewer's reply when it only called `ready_to_write`, without text. */
 export const READY_REPLY_COPY = "I have what I need. Write the article?";
+
+/** Publishing and unpublishing outcomes the article page shows (fixed copy; WordPress's own refusals are shown scrubbed). */
+export const PUBLISH_COPY = {
+  /** Unpublish found the post already deleted (or in the trash) in WordPress. */
+  gone: "This post was already removed in WordPress.",
+  notConnected: "HUI isn't connected to WordPress for this site. Connect it again in Settings, then try again.",
+  incomplete: "This article is missing its title, meta description, slug or body. Edit it, then approve it again.",
+  /** Publishing gave up (WordPress kept failing, or the task crashed). */
+  failed: "HUI couldn't publish this article to WordPress. Approve it again to retry.",
+  /** No word back from publishing for 30 minutes: a post may exist, so the owner checks first. */
+  stuck: "Publishing didn't finish. Check WordPress for this post before you approve it again.",
+  unpublishFailed: "HUI couldn't move this post to WordPress's trash. Try again.",
+} as const;
