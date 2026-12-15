@@ -19,6 +19,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REFUSAL_STATUS: Record<TurnRefusal, number> = {
   not_interviewing: 409,
   busy: 409,
+  reply_pending: 409,
   turn_limit: 409,
   paused: 409,
   rate_limited: 429,
@@ -60,7 +61,7 @@ async function readMessage(req: Request): Promise<{ message: string | null } | n
 /**
  * POST /api/articles/[articleId]/chat, body `{ message: string | null }`: one interview turn,
  * streamed as plain text. Same-origin JSON only; 401 signed out; 404 unless the article is yours;
- * 403 without paid access; refusals as `{ error }` (409 busy / not interviewing / turn limit /
+ * 403 without paid access; refusals as `{ error }` (409 busy / reply pending / not interviewing / turn limit /
  * paused, 429 rate limited, 400 too long or invalid, 403 interview budget / monthly cap / no key).
  */
 export async function POST(req: Request, ctx: RouteContext<"/api/articles/[articleId]/chat">): Promise<Response> {

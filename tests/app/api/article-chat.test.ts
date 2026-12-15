@@ -64,6 +64,7 @@ vi.mock("ai", async (importOriginal) => {
 });
 
 const { POST } = await import("@/app/api/articles/[articleId]/chat/route");
+const { nextMessageAt } = await import("@/lib/articles/interview");
 
 let db: Db;
 let siteId: string;
@@ -137,6 +138,20 @@ describe("POST /api/articles/[articleId]/chat", () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: "busy" });
     expect(h.calls).toHaveLength(0);
+  });
+
+  it("409 reply_pending while the owner's last message has no reply; a null retry answers it", async () => {
+    await db.insert(interviewMessages).values({ articleId, role: "assistant", content: "Q?", createdAt: nextMessageAt(articleId) });
+    await db.insert(interviewMessages).values({ articleId, role: "owner", content: "My answer", createdAt: nextMessageAt(articleId) });
+    const pending = await post({ message: "again" });
+    expect(pending.status).toBe(409);
+    expect(await pending.json()).toEqual({ error: "reply_pending" });
+    const retry = await post({ message: null });
+    expect(retry.status).toBe(200);
+    await retry.text();
+    expect((await transcript()).map((r) => r.role)).toEqual(["assistant", "owner", "assistant"]);
+    const call = h.calls[0] as StreamArgs;
+    expect(call.messages.at(-1)!.content).toBe("<owner_answer>\nMy answer\n</owner_answer>");
   });
 
   it("rejects a cross-site request", async () => {

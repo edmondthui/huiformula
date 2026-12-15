@@ -106,8 +106,9 @@ describe("write-article task", () => {
     expect(run).toMatchObject({ status: "failed", error: ARTICLE_FAILED_COPY, internalError: "article: failed" });
   });
 
-  it("no_key and over_cap use their own copy", async () => {
-    for (const outcome of ["no_key", "over_cap"] as const) {
+  it("no_key, over_cap and budget_hit use their own copy", async () => {
+    expect(ARTICLE_RUN_COPY.budget_hit).toBe("HUI stopped this article at its token budget. Nothing was published. Try again.");
+    for (const outcome of ["no_key", "over_cap", "budget_hit"] as const) {
       const id = await addArticle();
       h.write.mockResolvedValueOnce({ status: outcome });
       await cfg.run({ articleId: id }, ctx(`run_${outcome}`));
