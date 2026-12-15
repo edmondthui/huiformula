@@ -46,6 +46,10 @@ beforeEach(async () => {
   siteId = s.id;
 });
 
+const reserve = async () => {
+  const [r] = await h.db.insert(runs).values({ siteId, type: "topics", mode: "paid", status: "queued", tokenBudget: 40_000, enqueuedAt: new Date() }).returning({ id: runs.id });
+  return r.id;
+};
 const topicsRuns = () => h.db.select().from(runs).where(eq(runs.type, "topics"));
 
 describe("suggest-topics task", () => {
@@ -54,45 +58,94 @@ describe("suggest-topics task", () => {
     expect(cfg.retry.maxAttempts).toBe(2);
   });
 
-  it("creates a topics run with mode paid and budget 40000, marks it succeeded on ran", async () => {
-    h.suggest.mockResolvedValue({ outcome: "ran", inserted: 3 });
-    const out = await cfg.run({ siteId, reason: "auto" }, ctx("run_1"));
+  it("claims the reserved row (running, startedAt set), marks it succeeded on ran", async () => {
+    const runId = await reserve();
+    h.suggest.mockImplementationOnce(async () => {
+      const [mid] = await topicsRuns();
+      expect(mid).toMatchObject({ id: runId, status: "running", triggerRunId: "run_1", claimedBy: "run_1" });
+      expect(mid.startedAt).toBeInstanceOf(Date);
+      return { outcome: "ran", inserted: 3 };
+    });
+    const out = await cfg.run({ siteId, reason: "auto", runId }, ctx("run_1"));
     expect(out).toMatchObject({ outcome: "ran", inserted: 3 });
-    const [row] = await topicsRuns();
-    expect(row).toMatchObject({ siteId, mode: "paid", tokenBudget: 40_000, status: "succeeded", triggerRunId: "run_1", claimedBy: "run_1" });
-    expect(row.startedAt).toBeInstanceOf(Date);
-    expect(row.finishedAt).toBeInstanceOf(Date);
+    const rows = await topicsRuns();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: runId, siteId, mode: "paid", tokenBudget: 40_000, status: "succeeded", triggerRunId: "run_1", claimedBy: "run_1" });
+    expect(rows[0].finishedAt).toBeInstanceOf(Date);
     const opts = h.suggest.mock.calls[0][1];
-    expect(opts).toMatchObject({ siteId, accountId: "acct", runId: row.id, model: null });
+    expect(opts).toMatchObject({ siteId, accountId: "acct", runId, model: null });
     expect(opts.budget.remaining).toBe(40_000);
   });
 
   it("marks the run failed with the fixed copy on no_key / over_cap", async () => {
     for (const outcome of ["no_key", "over_cap"] as const) {
+      const runId = await reserve();
       h.suggest.mockResolvedValueOnce({ outcome, inserted: 0 });
-      await cfg.run({ siteId, reason: "manual" }, ctx(`run_${outcome}`));
-      const [row] = await h.db.select().from(runs).where(eq(runs.triggerRunId, `run_${outcome}`));
-      expect(row).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY[outcome], internalError: `topics: ${outcome}` });
+      await cfg.run({ siteId, reason: "manual", runId }, ctx(`run_${outcome}`));
+      const [row] = await h.db.select().from(runs).where(eq(runs.id, runId));
+      expect(row).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY[outcome], internalError: `topics: ${outcome}`, triggerRunId: `run_${outcome}` });
       expect(row.finishedAt).toBeInstanceOf(Date);
     }
   });
 
-  it("a retry reuses the run row; onFailure marks it failed with the fixed copy", async () => {
-    h.suggest.mockRejectedValueOnce(Object.assign(new Error("db blip"), { code: "ECONNRESET" }));
-    await expect(cfg.run({ siteId, reason: "auto" }, ctx("run_r"))).rejects.toThrow();
+  it("a row already finished (failed or succeeded) or missing is not claimed: no AI call", async () => {
+    for (const status of ["failed", "succeeded"] as const) {
+      const runId = await reserve();
+      await h.db.update(runs).set({ status }).where(eq(runs.id, runId));
+      expect(await cfg.run({ siteId, reason: "manual", runId }, ctx(`run_${status}`))).toEqual({ skipped: "not_claimed" });
+      const [row] = await h.db.select().from(runs).where(eq(runs.id, runId));
+      expect(row.status).toBe(status);
+    }
+    expect(await cfg.run({ siteId, reason: "manual", runId: "00000000-0000-4000-8000-000000000000" }, ctx("run_x"))).toEqual({ skipped: "not_claimed" });
+    expect(h.suggest).not.toHaveBeenCalled();
+  });
+
+  it("does not claim another site's row", async () => {
+    const runId = await reserve();
+    const [other] = await h.db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" }).returning();
+    expect(await cfg.run({ siteId: other.id, reason: "manual", runId }, ctx("run_o"))).toEqual({ skipped: "not_claimed" });
+    expect(h.suggest).not.toHaveBeenCalled();
+    const [row] = await h.db.select().from(runs).where(eq(runs.id, runId));
+    expect(row.status).toBe("queued");
+  });
+
+  it("a retry reuses the run row (budget from tokensUsed); onFailure marks it failed with the fixed copy", async () => {
+    const runId = await reserve();
+    h.suggest.mockImplementationOnce(async () => {
+      await h.db.update(runs).set({ tokensUsed: 1_000 }).where(eq(runs.id, runId));
+      throw Object.assign(new Error("db blip"), { code: "ECONNRESET" });
+    });
+    await expect(cfg.run({ siteId, reason: "auto", runId }, ctx("run_r"))).rejects.toThrow();
     h.suggest.mockRejectedValueOnce(new Error("secret detail"));
-    await expect(cfg.run({ siteId, reason: "auto" }, ctx("run_r", 2))).rejects.toBeInstanceOf(h.Abort);
-    await cfg.onFailure({ payload: { siteId, reason: "auto" }, ctx: { run: { id: "run_r" } } });
+    await expect(cfg.run({ siteId, reason: "auto", runId }, ctx("run_r", 2))).rejects.toBeInstanceOf(h.Abort);
+    expect(h.suggest.mock.calls[1][1].budget.remaining).toBe(39_000);
+    await cfg.onFailure({ payload: { siteId, reason: "auto", runId }, ctx: { run: { id: "run_r" } } });
     const rows = await topicsRuns();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY.failed });
+    expect(rows[0]).toMatchObject({ id: runId, status: "failed", error: TOPICS_FAILED_COPY.failed });
     expect(rows[0].internalError).not.toContain("secret detail");
   });
 
+  it("onFailure fails the reserved row by id even before the task claimed it", async () => {
+    const runId = await reserve();
+    await cfg.onFailure({ payload: { siteId, reason: "auto", runId }, ctx: { run: { id: "run_never" } } });
+    const [row] = await h.db.select().from(runs).where(eq(runs.id, runId));
+    expect(row).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY.failed });
+  });
+
+  it("onFailure without a usable payload falls back to the Trigger run id", async () => {
+    const runId = await reserve();
+    await h.db.update(runs).set({ status: "running", triggerRunId: "run_f" }).where(eq(runs.id, runId));
+    await cfg.onFailure({ payload: null, ctx: { run: { id: "run_f" } } });
+    const [row] = await h.db.select().from(runs).where(eq(runs.id, runId));
+    expect(row.status).toBe("failed");
+  });
+
   it("onFailure leaves a finished topics run alone", async () => {
+    const runId = await reserve();
     h.suggest.mockResolvedValue({ outcome: "ran", inserted: 0 });
-    await cfg.run({ siteId, reason: "auto" }, ctx("run_ok"));
-    await cfg.onFailure({ payload: { siteId, reason: "auto" }, ctx: { run: { id: "run_ok" } } });
+    await cfg.run({ siteId, reason: "auto", runId }, ctx("run_ok"));
+    await cfg.onFailure({ payload: { siteId, reason: "auto", runId }, ctx: { run: { id: "run_ok" } } });
     const [row] = await topicsRuns();
     expect(row.status).toBe("succeeded");
   });
@@ -101,24 +154,29 @@ describe("suggest-topics task", () => {
     await h.db.insert(aiCredentials).values({ accountId: "acct", provider: "anthropic", model: "m", keyEnc: "not-a-real-ciphertext-sk-secret", keyLast4: "cret", validatedAt: new Date() });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     h.suggest.mockResolvedValue({ outcome: "no_key", inserted: 0 });
-    await cfg.run({ siteId, reason: "auto" }, ctx("run_k"));
+    await cfg.run({ siteId, reason: "auto", runId: await reserve() }, ctx("run_k"));
     expect(h.suggest.mock.calls[0][1].model).toBeNull();
     expect(warn.mock.calls.flat().join(" ")).not.toContain("secret");
     warn.mockRestore();
   });
 
-  it("skips a paused site without a run row", async () => {
+  it("a paused site fails the reserved row (fixed copy) and skips", async () => {
+    const runId = await reserve();
     await h.db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
-    const out = await cfg.run({ siteId, reason: "auto" }, ctx("run_p"));
+    const out = await cfg.run({ siteId, reason: "auto", runId }, ctx("run_p"));
     expect(out).toEqual({ skipped: "paused" });
     expect(h.suggest).not.toHaveBeenCalled();
-    expect(await topicsRuns()).toHaveLength(0);
+    const [row] = await topicsRuns();
+    expect(row).toMatchObject({ id: runId, status: "failed", error: TOPICS_FAILED_COPY.failed });
+    expect(row.finishedAt).toBeInstanceOf(Date);
   });
 
   it("aborts on an invalid payload", async () => {
-    for (const p of [{ siteId: "x", reason: "auto" }, { siteId, reason: "bogus" }, null]) {
+    const runId = await reserve();
+    for (const p of [{ siteId: "x", reason: "auto", runId }, { siteId, reason: "bogus", runId }, { siteId, reason: "auto" }, { siteId, reason: "auto", runId: "nope" }, null]) {
       await expect(cfg.run(p, ctx("r"))).rejects.toBeInstanceOf(h.Abort);
     }
-    expect(await topicsRuns()).toHaveLength(0);
+    const [row] = await topicsRuns();
+    expect(row.status).toBe("queued");
   });
 });

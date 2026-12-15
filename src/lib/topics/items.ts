@@ -3,7 +3,7 @@
  * topic of another site matches nothing and the call returns false. `updated_at` has no automatic
  * update, so each write sets it.
  */
-import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { articleTopics, runs } from "@/lib/db/schema";
 import { cleanTopicFields } from "./suggest";
@@ -71,27 +71,19 @@ export async function addManualTopic(
 }
 
 /**
- * The site's topics runs: whether one is queued or running, and how many started at or after
- * `since` (any status). Topics runs get their row when the task starts, with `started_at` set.
+ * The site's topics runs: whether one is queued or running, and how many count against the daily
+ * limit since `since`: started at or after it, or still queued/running and reserved (enqueued) at
+ * or after it. A run that failed before it ever started (hand-off failed, reaped) spent nothing and
+ * does not count.
  */
 export async function topicsRunsSince(db: Db, siteId: string, since: Date): Promise<{ inFlight: boolean; count: number }> {
+  const active = inArray(runs.status, ["queued", "running"]);
   const [row] = await db
     .select({
-      inFlight: sql<boolean>`bool_or(${inArray(runs.status, ["queued", "running"])})`,
-      count: sql<number>`count(*) filter (where ${gte(runs.startedAt, since)})`.mapWith(Number),
+      inFlight: sql<boolean>`bool_or(${active})`,
+      count: sql<number>`count(*) filter (where ${or(gte(runs.startedAt, since), and(isNull(runs.startedAt), active, gte(runs.enqueuedAt, since)))})`.mapWith(Number),
     })
     .from(runs)
     .where(and(eq(runs.siteId, siteId), eq(runs.type, "topics")));
   return { inFlight: row?.inFlight === true, count: row?.count ?? 0 };
-}
-
-/** The id of the site's most recent topics run (any status; newest `started_at`, nulls last), or null. */
-export async function latestTopicsRunId(db: Db, siteId: string): Promise<string | null> {
-  const [row] = await db
-    .select({ id: runs.id })
-    .from(runs)
-    .where(and(eq(runs.siteId, siteId), eq(runs.type, "topics")))
-    .orderBy(sql`${runs.startedAt} desc nulls last, ${runs.id} desc`)
-    .limit(1);
-  return row?.id ?? null;
 }

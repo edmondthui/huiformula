@@ -131,6 +131,14 @@ describe("loadTopicsView", () => {
     expect(view.gscConnected).toBe(true);
   });
 
+  it("a queued topics run (not started yet) is the latest run", async () => {
+    await db.insert(runs).values([
+      { siteId, type: "topics", mode: "paid", tokenBudget: 1, status: "succeeded", startedAt: at(1), enqueuedAt: at(1) },
+      { siteId, type: "topics", mode: "paid", tokenBudget: 1, status: "queued", enqueuedAt: at(2) },
+    ]);
+    expect((await loadTopicsView(db, siteId, {})).latestRun).toEqual({ status: "queued", error: null });
+  });
+
   it("a revoked Search Console connection is not connected", async () => {
     await db.insert(gscConnections).values({ siteId, accountId: "acct", googleEmail: "a@b.c", refreshTokenEnc: "x", status: "revoked" });
     expect((await loadTopicsView(db, siteId, {})).gscConnected).toBe(false);
@@ -168,6 +176,12 @@ describe("topicsRunFinishedSince", () => {
     await add({ status: "succeeded", type: "daily", startedAt: since }); // not a topics run
     expect(await topicsRunFinishedSince(db, siteId, since)).toBe(false);
     await add({ status: "failed", startedAt: new Date(since.getTime() - 4_000) });
+    expect(await topicsRunFinishedSince(db, siteId, since)).toBe(true);
+  });
+  it("counts a run that failed before it started (reaped, hand-off failed) by its enqueue time", async () => {
+    await add({ status: "failed", enqueuedAt: new Date(since.getTime() - 6_000) }); // before the click
+    expect(await topicsRunFinishedSince(db, siteId, since)).toBe(false);
+    await add({ status: "failed", enqueuedAt: new Date(since.getTime() + 1_000) });
     expect(await topicsRunFinishedSince(db, siteId, since)).toBe(true);
   });
 });

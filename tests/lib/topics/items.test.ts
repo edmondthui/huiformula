@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { articleTopics, runs, sites } from "@/lib/db/schema";
-import { addManualTopic, setTopicIntent, setTopicStatus, topicsRunsSince, latestTopicsRunId } from "@/lib/topics/items";
+import { addManualTopic, setTopicIntent, setTopicStatus, topicsRunsSince } from "@/lib/topics/items";
 import { createTestDb } from "../../helpers/db";
 
 let db: Db;
@@ -159,25 +159,12 @@ describe("topicsRunsSince", () => {
     await run({ status: "queued" });
     expect((await topicsRunsSince(db, siteId, since)).inFlight).toBe(true);
   });
-});
 
-describe("latestTopicsRunId", () => {
-  const run = (over: Partial<typeof runs.$inferInsert>) =>
-    db.insert(runs).values({ siteId, type: "topics", mode: "paid", status: "succeeded", tokenBudget: 1, ...over }).returning({ id: runs.id });
-
-  it("is null without topics runs, else the newest by started_at (nulls last), ignoring other types", async () => {
-    expect(await latestTopicsRunId(db, siteId)).toBeNull();
-    const [older] = await run({ startedAt: new Date("2026-12-10T00:00:00Z") });
-    const [newer] = await run({ startedAt: new Date("2026-12-12T00:00:00Z") });
-    await run({ type: "audit", startedAt: new Date("2026-12-14T00:00:00Z") });
-    await run({ startedAt: null, status: "queued" });
-    expect(older.id).not.toBe(newer.id);
-    expect(await latestTopicsRunId(db, siteId)).toBe(newer.id);
-  });
-
-  it("breaks a started_at tie by id, descending", async () => {
-    const at = new Date("2026-12-12T00:00:00Z");
-    const ids = [(await run({ startedAt: at }))[0].id, (await run({ startedAt: at }))[0].id].sort();
-    expect(await latestTopicsRunId(db, siteId)).toBe(ids[1]);
+  it("a queued run (not started yet) counts by its enqueue time; one that failed before it started does not count", async () => {
+    await run({ status: "queued", enqueuedAt: at("2026-12-14T09:00:00Z") });
+    expect(await topicsRunsSince(db, siteId, since)).toEqual({ inFlight: true, count: 1 });
+    await db.delete(runs);
+    await run({ status: "failed", enqueuedAt: at("2026-12-14T09:00:00Z") });
+    expect(await topicsRunsSince(db, siteId, since)).toEqual({ inFlight: false, count: 0 });
   });
 });

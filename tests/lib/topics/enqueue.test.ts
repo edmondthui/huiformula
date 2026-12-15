@@ -12,7 +12,7 @@ vi.mock("@trigger.dev/sdk", () => ({
   tasks: { trigger: h.trigger },
 }));
 
-import { enqueueTopics, topicsAfterRun, TOPICS_AUTO_MAX_SPENT_FAILURES } from "@/lib/topics/enqueue";
+import { enqueueTopics, reserveTopicsRun, topicsAfterRun, TOPICS_AUTO_MAX_SPENT_FAILURES, TOPICS_FAILED_COPY } from "@/lib/topics/enqueue";
 
 let db: Db;
 let siteId: string;
@@ -35,11 +35,64 @@ beforeEach(async () => {
   vi.stubEnv("HUI_BETA_EMAILS", "owner@shop.example");
 });
 
+describe("reserveTopicsRun", () => {
+  it("reserves a queued paid topics row with the topics budget", async () => {
+    const id = await reserveTopicsRun(db, siteId);
+    expect(id).toEqual(expect.any(String));
+    const [row] = await db.select().from(runs).where(eq(runs.id, id!));
+    expect(row).toMatchObject({ siteId, type: "topics", mode: "paid", status: "queued", tokenBudget: 40_000, startedAt: null, triggerRunId: null });
+    expect(row.enqueuedAt).toBeInstanceOf(Date);
+  });
+
+  it("two concurrent reservations for one site: exactly one id, one null", async () => {
+    const got = await Promise.all([reserveTopicsRun(db, siteId), reserveTopicsRun(db, siteId)]);
+    expect(got.filter((x) => x !== null)).toHaveLength(1);
+    expect(got.filter((x) => x === null)).toHaveLength(1);
+  });
+
+  it("null while a topics run is running; free again once it finished", async () => {
+    const running = await addRun("topics", "paid", "running");
+    expect(await reserveTopicsRun(db, siteId)).toBeNull();
+    await db.update(runs).set({ status: "failed" }).where(eq(runs.id, running));
+    expect(await reserveTopicsRun(db, siteId)).not.toBeNull();
+  });
+
+  it("the database refuses a second active topics row for a site", async () => {
+    await addRun("topics", "paid", "queued");
+    await expect(addRun("topics", "paid", "running")).rejects.toThrow();
+    // Other sites and finished rows are unaffected.
+    const [other] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" }).returning();
+    await db.insert(runs).values({ siteId: other.id, type: "topics", mode: "paid", status: "queued", tokenBudget: 1 });
+    await addRun("topics", "paid", "succeeded");
+    await addRun("topics", "paid", "failed");
+  });
+});
+
 describe("enqueueTopics", () => {
-  it("uses a global idempotency key with a one-hour TTL", async () => {
-    await enqueueTopics(siteId, "auto", `topics:auto:${siteId}`);
-    expect(h.create).toHaveBeenCalledWith(`topics:auto:${siteId}`, { scope: "global" });
-    expect(h.trigger).toHaveBeenCalledWith("suggest-topics", { siteId, reason: "auto" }, { idempotencyKey: `idem:topics:auto:${siteId}`, idempotencyKeyTTL: "1h" });
+  it("reserves, hands off keyed on the run id and records the Trigger run id", async () => {
+    h.trigger.mockResolvedValue({ id: "run_t" });
+    const id = await enqueueTopics(db, siteId, "manual");
+    expect(id).toEqual(expect.any(String));
+    expect(h.create).toHaveBeenCalledWith(`topics:run:${id}`, { scope: "global" });
+    expect(h.trigger).toHaveBeenCalledWith("suggest-topics", { siteId, reason: "manual", runId: id }, { idempotencyKey: `idem:topics:run:${id}` });
+    const [row] = await db.select().from(runs).where(eq(runs.id, id as string));
+    expect(row).toMatchObject({ status: "queued", triggerRunId: "run_t" });
+  });
+
+  it("returns null without a hand-off while a topics run is queued", async () => {
+    await addRun("topics", "paid", "queued");
+    expect(await enqueueTopics(db, siteId, "manual")).toBeNull();
+    expect(h.trigger).not.toHaveBeenCalled();
+  });
+
+  it("a failed hand-off fails the reserved row (fixed copy) and rethrows; the next try reserves again", async () => {
+    h.trigger.mockRejectedValueOnce(new Error("down"));
+    await expect(enqueueTopics(db, siteId, "manual")).rejects.toThrow("down");
+    const [row] = await db.select().from(runs).where(eq(runs.type, "topics"));
+    expect(row).toMatchObject({ status: "failed", error: TOPICS_FAILED_COPY.failed, internalError: "topics: hand-off failed" });
+    expect(row.finishedAt).toBeInstanceOf(Date);
+    h.trigger.mockResolvedValueOnce({ id: "run_2" });
+    expect(await enqueueTopics(db, siteId, "manual")).toEqual(expect.any(String));
   });
 });
 
@@ -48,6 +101,26 @@ describe("topicsAfterRun", () => {
     const trigger = vi.fn(async () => {});
     expect(await topicsAfterRun(db, runId, trigger)).toBe(true);
     expect(trigger).toHaveBeenCalledWith(siteId);
+  });
+
+  it("by default reserves a topics row and hands it off with its run id", async () => {
+    h.trigger.mockResolvedValue({ id: "run_auto" });
+    expect(await topicsAfterRun(db, runId)).toBe(true);
+    const [row] = await db.select().from(runs).where(eq(runs.type, "topics"));
+    expect(row).toMatchObject({ status: "queued", triggerRunId: "run_auto" });
+    expect(h.trigger).toHaveBeenCalledWith("suggest-topics", { siteId, reason: "auto", runId: row.id }, { idempotencyKey: `idem:topics:run:${row.id}` });
+    // A second finished run while that one waits in the queue hands off nothing.
+    expect(await topicsAfterRun(db, runId)).toBe(false);
+    expect(h.trigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed default hand-off returns false and leaves no active row", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    h.trigger.mockRejectedValueOnce(new Error("down"));
+    expect(await topicsAfterRun(db, runId)).toBe(false);
+    const [row] = await db.select().from(runs).where(eq(runs.type, "topics"));
+    expect(row.status).toBe("failed");
+    warn.mockRestore();
   });
 
   it("enqueues after a succeeded daily run", async () => {
@@ -80,7 +153,7 @@ describe("topicsAfterRun", () => {
   });
 
   it("does not enqueue when a topics run is queued or running", async () => {
-    const trigger = vi.fn(async () => {});
+    const trigger = vi.fn(async () => "id");
     const queued = await addRun("topics", "paid", "queued");
     expect(await topicsAfterRun(db, runId, trigger)).toBe(false);
     await db.update(runs).set({ status: "running" }).where(eq(runs.id, queued));

@@ -91,6 +91,7 @@ Prompt guidance includes plain definitions of the four intents with an example e
 **When it runs:**
 - Automatically, until it has worked once *(builder's call, shown to Edmond)*: in `proposeAfterRun` (`src/lib/queue/enqueue.ts`), which already fires after every succeeded paid/beta audit and daily run, also check whether the site has a succeeded `topics` run. If it has none and the account has a key, enqueue `suggest-topics` with reason `auto`. The durable "once" record is that succeeded run, not the Trigger.dev idempotency key (those expire). A run that ends `no_key` or `over_cap` is not a success, so the next run tries again. Sites already paying when this ships get topics after their next daily run; no backfill job is needed. Free audits never trigger it (they run on HUI's key).
 - On demand from the Articles tab, "Suggest more topics". Disabled while a topics run for the site is queued or running. Rate limit: at most 3 on-demand runs per site per day.
+- Either way the `runs` row is reserved `queued` at enqueue time (`reserveTopicsRun`) and the task adopts it (`payload.runId`); a partial unique index (`runs_topics_one_active_uq`) allows one queued/running topics run per site, so double clicks and overlapping automatic triggers reserve once. A failed hand-off fails the reserved row; the reaper fails a queued row whose Trigger run never started.
 
 ### Owner actions (server actions, ownership re-checked)
 
