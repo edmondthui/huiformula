@@ -11,6 +11,7 @@ import { dbStepRecorder, fixedErrorRecorder, runAiStep } from "@/lib/ai/run-ai-s
 import { sanitizePlainText } from "@/lib/connectors/sanitize";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, pageSnapshots, runs } from "@/lib/db/schema";
+import { BLOG_LIKE_SQL } from "@/lib/topics/page-kind";
 import { setVoiceBuilt } from "./profile";
 import { voicePrompt, VOICE_SYSTEM } from "./prompts";
 import { STORY_CAP, VOICE_CAP, VOICE_TOKEN_BUDGET } from "./types";
@@ -25,8 +26,6 @@ export type VoiceOutcome = "built" | "too_little_text" | "no_key" | "over_cap" |
 
 export const voiceSchema = z.object({ voice: z.string(), storyFacts: z.string() });
 
-/** A URL path with one of these segments (or a /yyyy/ dated archive) counts as a blog post or article. */
-const BLOG_LIKE = "/(blog|news|articles|posts)/|/(19|20)[0-9][0-9]/";
 /** The URL's path only: no origin, query or fragment. */
 const PATH_RE = "^https?://[^/?#]+([^?#]*)";
 
@@ -62,7 +61,7 @@ export async function voiceSamples(db: Db, siteId: string): Promise<{ url: strin
       ),
     )
     .orderBy(
-      sql`(coalesce(substring(${url} from ${PATH_RE}), '') ~* ${BLOG_LIKE}) desc`,
+      sql`(coalesce(substring(${url} from ${PATH_RE}), '') ~* ${BLOG_LIKE_SQL}) desc`,
       sql`coalesce((${pageSnapshots.data}->>'wordCount')::int, 0) desc`,
       url,
     )
