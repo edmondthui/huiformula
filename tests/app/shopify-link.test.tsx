@@ -170,7 +170,8 @@ describe("/shopify/link page", () => {
   it("a store already linked to this account goes to that site's Settings", async () => {
     expect(await linkShopifyStore(db, { accountId: "acct", siteId, shop: SHOP })).toEqual({ ok: true });
     givePass();
-    await expect(content()).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
+    // Through the route that clears the store pass (a page can't set cookies), then to Settings.
+    await expect(content()).rejects.toThrow(`REDIRECT:/api/shopify/link-done?site=${siteId}`);
   });
 
   it("a store taken by another account shows the taken message and no form", async () => {

@@ -25,7 +25,8 @@ function Message({ children, tone = "neutral" }: { children: string; tone?: "neu
  *
  * A problem flag from the callback shows fixed copy (no sign-in needed to read it). Otherwise the
  * visitor signs in, and the store pass decides everything: no valid pass shows where to start and
- * nothing about any store; a store already linked to this account goes to that site's Settings;
+ * nothing about any store; a store already linked to this account goes to that site's Settings
+ * (through `/api/shopify/link-done`, which clears the pass);
  * one linked to another account is refused; else the form to link it. With no pass,
  * `?plan=checked` (from the welcome link after choosing a plan in Shopify) forwards to the
  * account's Shopify-connected site, or the dashboard when it has none or several.
@@ -39,7 +40,8 @@ export async function ShopifyLinkContent({ searchParams }: { searchParams: Promi
   const user = problem ? null : await getSessionUser(await headers());
   if (!problem && !user) redirect(`/sign-in?next=${encodeURIComponent(planChecked ? `${SHOPIFY_LINK_PATH}?plan=checked` : SHOPIFY_LINK_PATH)}`);
   const options = user ? await storeFromPass(db, user.id, (await cookies()).get(SHOPIFY_PASS_COOKIE)?.value) : null;
-  if (options?.linkedSiteId) redirect(`/sites/${options.linkedSiteId}/settings`);
+  // Already linked to this account: via the route that clears the store pass (a page can't), to Settings.
+  if (options?.linkedSiteId) redirect(`/api/shopify/link-done?site=${options.linkedSiteId}`);
   // Back from Shopify's plan page (the welcome link): the account's Shopify-connected site, if it has exactly one.
   if (user && !options && planChecked) {
     const linked = await shopifyLinkedSiteIds(db, user.id);
