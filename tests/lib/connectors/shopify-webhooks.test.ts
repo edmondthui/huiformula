@@ -1,0 +1,317 @@
+import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { notConnectedItemMessage } from "@/lib/connectors/platform-copy";
+import { connectorForSite } from "@/lib/connectors/registry";
+import { linkShopifyStore, saveInstallation, UNINSTALLED_MESSAGE } from "@/lib/connectors/shopify-installation";
+import { handleShopifyWebhook, type ShopifyDelivery } from "@/lib/connectors/shopify-webhooks";
+import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import type { Db } from "@/lib/db/client";
+import {
+  articles,
+  articleTopics,
+  changeItems,
+  connections,
+  shopifyInstallations,
+  shopifyWebhookEvents,
+  siteSettings,
+  sites,
+  subscriptions,
+  user,
+} from "@/lib/db/schema";
+import { applyItem } from "@/lib/queue/apply";
+import type { ChangeTarget } from "@/lib/queue/types";
+import { createTestDb } from "../../helpers/db";
+import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
+
+const SHOP = "hui-dev-test.myshopify.com";
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** When the store was installed. */
+const INSTALLED = new Date("2026-12-16T10:00:00Z");
+/** HUI's clock when a delivery is handled. */
+const NOW = new Date("2026-12-16T12:00:00Z");
+const mugTarget: ChangeTarget = { url: "https://hui-dev-test.example/products/mug", objectType: "product", objectId: 5 };
+
+let db: Db;
+let shop: FakeShopify;
+/** acc1's site on the store's primary domain, linked to the store. */
+let siteId: string;
+/** acc1's other site: over a Starter plan's limit once the store's site is back in the Stripe count. */
+let otherSiteId: string;
+let seq = 0;
+
+const delivery = (over: Partial<ShopifyDelivery> = {}): ShopifyDelivery => ({
+  id: `b7a1c0de-0000-4000-8000-${String(++seq).padStart(12, "0")}`,
+  topic: "app/uninstalled",
+  shop: SHOP,
+  triggeredAt: null,
+  ...over,
+});
+const handle = (d: ShopifyDelivery, now = NOW) => handleShopifyWebhook(db, d, { fetch: shop.fetch, now });
+
+const installation = async (s = SHOP) => (await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, s)))[0];
+const connectionOf = async (id: string) => (await db.select().from(connections).where(eq(connections.siteId, id)))[0];
+const pausedIds = async () => (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((s) => s.pausedAt !== null).map((s) => s.id);
+const accessToken = async () => decryptSecret((await installation()).accessEnc, SECRET_CONTEXT.shopifyAccessToken(SHOP));
+
+async function addSite(accountId: string, domain: string): Promise<string> {
+  const [s] = await db.insert(sites).values({ accountId, url: `https://${domain}/`, domain }).returning();
+  return s.id;
+}
+
+async function install(at: Date) {
+  const res = await saveInstallation(
+    db,
+    {
+      shop: SHOP,
+      appId: shop.store.clientId,
+      tokens: {
+        accessToken: shop.store.accessToken,
+        refreshToken: shop.store.refreshToken,
+        scope: shop.store.scope,
+        scopes: shop.store.scope.split(","),
+        accessExpiresAt: new Date(at.getTime() + HOUR),
+        refreshExpiresAt: new Date(at.getTime() + 90 * 24 * HOUR),
+      },
+    },
+    shop.fetch,
+    at,
+  );
+  expect(res.ok).toBe(true);
+}
+
+async function addItem(mode: "shopify" | "manual", status: "pending" | "approved" = "pending", targetKey = "product:5"): Promise<string> {
+  const [row] = await db
+    .insert(changeItems)
+    .values({ siteId, type: "seo_title", target: mugTarget, targetKey, currentValue: "Old title", proposedValue: "Mugs that keep coffee hot", reason: "Too short.", mode, status, approvedBy: status === "approved" ? "acc1" : null, approvedAt: status === "approved" ? INSTALLED : null })
+    .returning({ id: changeItems.id });
+  return row.id;
+}
+
+beforeEach(async () => {
+  vi.unstubAllEnvs();
+  vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
+  vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1234567");
+  vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
+  vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
+  vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
+  db = await createTestDb();
+  shop = fakeShopify();
+  vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
+  vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
+  // A Stripe Starter account: one site in the Stripe count.
+  await db.insert(user).values({ id: "acc1", name: "A", email: "a@x.com", emailVerified: true });
+  await db.insert(subscriptions).values({ id: "sub_1", accountId: "acc1", status: "active", plan: "starter", interval: "month" });
+  siteId = await addSite("acc1", "hui-dev-test.example");
+  otherSiteId = await addSite("acc1", "other.example");
+  await install(INSTALLED);
+  await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
+  await db.insert(siteSettings).values({ siteId, autoTypes: ["seo_title"] });
+  expect(await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP })).toEqual({ ok: true });
+  shop.calls.length = 0;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe("app/uninstalled", () => {
+  it("uninstall wipes tokens and disconnects", async () => {
+    // The store's site is outside the Stripe count while linked: nothing is paused.
+    expect(await pausedIds()).toEqual([]);
+    const triggeredAt = new Date(NOW.getTime() - 5 * MINUTE);
+    expect(await handle(delivery({ triggeredAt }))).toBe("handled");
+    expect(await installation()).toMatchObject({
+      status: "uninstalled",
+      accessEnc: "",
+      refreshEnc: null,
+      billingStatus: "none",
+      billingPlan: null,
+      // Shopify's trigger time, not HUI's clock.
+      uninstalledAt: triggeredAt,
+    });
+    expect(await connectionOf(siteId)).toMatchObject({ status: "disconnected", capabilities: [], lastError: UNINSTALLED_MESSAGE });
+    expect((await db.select().from(siteSettings).where(eq(siteSettings.siteId, siteId)))[0].autoTypes).toEqual([]);
+    // The store's site is back in the Stripe count: the Starter limit pauses the newest site.
+    expect(await pausedIds()).toEqual([otherSiteId]);
+    // Nothing was sent to the store.
+    expect(shop.calls).toEqual([]);
+  });
+
+  it("uninstall of a store never linked to a site still wipes its tokens", async () => {
+    const OTHER = "hui-other-test.myshopify.com";
+    await db.insert(shopifyInstallations).values({ shopDomain: OTHER, appId: shop.store.clientId, status: "active", accessEnc: "sealed-access", refreshEnc: "sealed-refresh", installedAt: INSTALLED, billingStatus: "active" });
+    // No trigger time: HUI's clock dates the removal.
+    expect(await handle(delivery({ shop: OTHER }))).toBe("handled");
+    expect(await installation(OTHER)).toMatchObject({ status: "uninstalled", accessEnc: "", refreshEnc: null, billingStatus: "none", uninstalledAt: NOW });
+    // The linked store is untouched.
+    expect(await installation()).toMatchObject({ status: "active" });
+    expect(await connectionOf(siteId)).toMatchObject({ status: "active" });
+  });
+
+  it("duplicate delivery is acknowledged once", async () => {
+    const d = delivery({ triggeredAt: new Date(NOW.getTime() - MINUTE) });
+    expect(await handle(d)).toBe("handled");
+    const first = await installation();
+    expect(await handle(d, new Date(NOW.getTime() + HOUR))).toBe("duplicate");
+    expect(await installation()).toEqual(first);
+    expect(await db.select().from(shopifyWebhookEvents)).toEqual([
+      expect.objectContaining({ id: d.id, topic: "app/uninstalled", shopDomain: SHOP }),
+    ]);
+  });
+
+  it("a delivery older than the installation is ignored", async () => {
+    const before = await installation();
+    expect(await handle(delivery({ triggeredAt: new Date(INSTALLED.getTime() - HOUR) }))).toBe("ignored");
+    expect(await installation()).toEqual(before);
+    expect(await accessToken()).toBe(shop.store.accessToken);
+    expect(await connectionOf(siteId)).toMatchObject({ status: "active", lastError: null });
+  });
+
+  it("an uninstall triggered before a reinstall leaves the reinstalled store alone", async () => {
+    const t0 = new Date(INSTALLED.getTime() + HOUR);
+    const t1 = new Date(t0.getTime() + 10 * MINUTE);
+    const t2 = new Date(t0.getTime() + 20 * MINUTE);
+    expect(await handle(delivery({ triggeredAt: t0 }), t0)).toBe("handled");
+    // Reinstalled at T2; a late uninstall delivery (triggered at T1, before the reinstall) arrives after it.
+    await install(t2);
+    expect(await handle(delivery({ triggeredAt: t1 }), new Date(t2.getTime() + MINUTE))).toBe("ignored");
+    expect(await installation()).toMatchObject({ status: "active", installedAt: t2, uninstalledAt: null });
+    expect(await accessToken()).toBe(shop.store.accessToken);
+  });
+
+  it("uninstall for an unknown shop is ignored", async () => {
+    const before = await installation();
+    expect(await handle(delivery({ shop: "nobody-here.myshopify.com" }))).toBe("ignored");
+    expect(await installation()).toEqual(before);
+    expect(await installation("nobody-here.myshopify.com")).toBeUndefined();
+  });
+
+  it("after an uninstall, applyItem fails the approved item with the not-connected copy and Shopify is never called", async () => {
+    shop.addObject({ type: "product", id: 5, handle: "mug", metafields: { "global.title_tag": "Old title" } });
+    const id = await addItem("shopify", "approved");
+    expect(await handle(delivery())).toBe("handled");
+    const connector = await connectorForSite(db, siteId, shop.fetch);
+    expect(await applyItem(db, id, connector, () => NOW)).toBe("failed");
+    expect((await db.select().from(changeItems).where(eq(changeItems.id, id)))[0]).toMatchObject({
+      status: "failed",
+      error: notConnectedItemMessage("shopify"),
+      appliedAt: null,
+    });
+    expect(shop.calls).toEqual([]);
+    expect(shop.store.objects.get("gid://shopify/Product/5")!.metafields["global.title_tag"]).toBe("Old title");
+  });
+
+  it("a delivery whose handler failed is processed on retry", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const d = delivery();
+    const down = Object.assign(new Error("connection reset"), { name: "DbDownError" });
+    // The uninstall's first write fails.
+    vi.spyOn(db, "update").mockImplementationOnce((() => {
+      throw down;
+    }) as unknown as typeof db.update);
+    await expect(handle(d)).rejects.toBe(down);
+    expect(await installation()).toMatchObject({ status: "active" });
+    // The failed delivery's id was released, so Shopify's retry is handled, not acknowledged as a duplicate.
+    expect(await db.select().from(shopifyWebhookEvents)).toEqual([]);
+    expect(await handle(d)).toBe("handled");
+    expect(await installation()).toMatchObject({ status: "uninstalled", accessEnc: "" });
+    expect(await handle(d)).toBe("duplicate");
+    expect(error).not.toHaveBeenCalled();
+  });
+});
+
+describe("app_subscriptions/update", () => {
+  it("a plan-update delivery re-checks the plan and trusts nothing in the payload", async () => {
+    // Stored as active; the Partner API says the store has no subscription now.
+    shop.setSubscription(null);
+    expect(await handle(delivery({ topic: "app_subscriptions/update" }))).toBe("handled");
+    expect(shop.partnerCalls()).toHaveLength(1);
+    expect(await installation()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
+
+    // The Partner API is down: the delivery is still handled and the stored answer stays.
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    shop.setSubscription({ handle: "hui-growth" });
+    shop.store.partner.statuses.push(503);
+    expect(await handle(delivery({ topic: "app_subscriptions/update" }), new Date(NOW.getTime() + HOUR))).toBe("handled");
+    expect(shop.partnerCalls()).toHaveLength(2);
+    expect(await installation()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
+    for (const [line] of error.mock.calls) expect(String(line)).not.toContain("prtapi_");
+
+    // A plan update for an uninstalled store asks nobody.
+    await handle(delivery({ triggeredAt: new Date(NOW.getTime() + HOUR) }), new Date(NOW.getTime() + 2 * HOUR));
+    expect(await handle(delivery({ topic: "app_subscriptions/update" }), new Date(NOW.getTime() + 3 * HOUR))).toBe("handled");
+    expect(shop.partnerCalls()).toHaveLength(2);
+    expect(await installation()).toMatchObject({ status: "uninstalled", billingStatus: "none" });
+  });
+});
+
+describe("privacy topics", () => {
+  const snapshot = async () => ({
+    installations: await db.select().from(shopifyInstallations),
+    connections: await db.select().from(connections),
+    items: await db.select().from(changeItems),
+    sites: await db.select().from(sites),
+    settings: await db.select().from(siteSettings),
+  });
+
+  it("customer topics change nothing", async () => {
+    await addItem("shopify");
+    const before = await snapshot();
+    expect(await handle(delivery({ topic: "customers/data_request" }))).toBe("handled");
+    expect(await handle(delivery({ topic: "customers/redact" }))).toBe("handled");
+    expect(await snapshot()).toEqual(before);
+    expect(shop.calls).toEqual([]);
+  });
+
+  it("shop/redact deletes the uninstalled installation, its connection and shopify items, keeps the site, its manual items and its articles", async () => {
+    const shopifyItem = await addItem("shopify");
+    const manualItem = await addItem("manual", "pending", "page:/about");
+    const [topic] = await db
+      .insert(articleTopics)
+      .values({ siteId, title: "How to pick a mug", targetQuery: "how to pick a mug", queryKey: "how to pick a mug", intent: "informational", source: "ai" })
+      .returning({ id: articleTopics.id });
+    const [article] = await db.insert(articles).values({ siteId, topicId: topic.id, status: "ready", title: "How to pick a mug" }).returning({ id: articles.id });
+    await db.update(siteSettings).set({ storefrontPasswordEnc: "sealed-storefront-password" }).where(eq(siteSettings.siteId, siteId));
+    const uninstall = delivery();
+    expect(await handle(uninstall)).toBe("handled");
+    // Another store's delivery ids stay.
+    await db.insert(shopifyWebhookEvents).values({ id: "other-store-delivery", topic: "app/uninstalled", shopDomain: "hui-other-test.myshopify.com" });
+
+    const redact = delivery({ topic: "shop/redact" });
+    expect(await handle(redact, new Date(NOW.getTime() + 48 * HOUR))).toBe("handled");
+
+    expect(await installation()).toBeUndefined();
+    expect(await db.select().from(connections)).toEqual([]);
+    expect((await db.select({ id: changeItems.id }).from(changeItems)).map((i) => i.id)).toEqual([manualItem]);
+    expect(shopifyItem).not.toBe(manualItem);
+    expect((await db.select({ id: sites.id }).from(sites)).map((s) => s.id).sort()).toEqual([siteId, otherSiteId].sort());
+    expect((await db.select({ id: articles.id }).from(articles)).map((a) => a.id)).toEqual([article.id]);
+    expect((await db.select().from(siteSettings).where(eq(siteSettings.siteId, siteId)))[0].storefrontPasswordEnc).toBeNull();
+    // The store's earlier delivery ids are gone; this delivery's own stays, so a retry of it is a duplicate.
+    expect((await db.select({ id: shopifyWebhookEvents.id }).from(shopifyWebhookEvents)).map((e) => e.id).sort()).toEqual(["other-store-delivery", redact.id].sort());
+    expect(await handle(redact)).toBe("duplicate");
+    // HUI never touches the store itself.
+    expect(shop.calls).toEqual([]);
+  });
+
+  it("shop/redact leaves a reinstalled store alone", async () => {
+    await addItem("shopify");
+    expect(await handle(delivery({ triggeredAt: new Date(INSTALLED.getTime() + HOUR) }))).toBe("handled");
+    await install(new Date(INSTALLED.getTime() + 2 * HOUR));
+    const before = await snapshot();
+    expect(await handle(delivery({ topic: "shop/redact" }))).toBe("ignored");
+    expect(await snapshot()).toEqual(before);
+    expect(await accessToken()).toBe(shop.store.accessToken);
+  });
+});
+
+describe("topics HUI does not handle", () => {
+  it("an unknown topic is ignored and changes nothing", async () => {
+    const before = await installation();
+    expect(await handle(delivery({ topic: "products/update" }))).toBe("ignored");
+    expect(await installation()).toEqual(before);
+  });
+});
