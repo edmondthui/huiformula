@@ -215,4 +215,10 @@ describe("sealCookie / openCookie", () => {
     expect(openCookie("hui/test", "cookie_a", "garbage", isP, 2_000)).toBeNull();
     expect(openCookie("hui/test", "cookie_a", undefined, isP, 2_000)).toBeNull();
   });
+
+  it("is the sealed blob itself, cookie-safe, with no second base64 layer", async () => {
+    const { sealCookie } = await import("@/lib/crypto/secrets");
+    const c = sealCookie("hui/test", "cookie_a", { a: "x" }, 60, 1_000);
+    expect(c).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  });
 });

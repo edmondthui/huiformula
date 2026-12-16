@@ -196,12 +196,14 @@ async function tokenRequest(
   if (res.status === 429 || res.status >= 500) throw new ConnectorError(TRANSIENT_MESSAGE, { transient: true });
   if (!res.ok) throw new ConnectorError(REFUSED_MESSAGE);
 
-  let body: Record<string, unknown>;
+  let parsed: unknown;
   try {
-    body = (await res.json()) as Record<string, unknown>;
+    parsed = await res.json();
   } catch {
     throw new ConnectorError(TRANSIENT_MESSAGE, { transient: true });
   }
+  // JSON `null` (or any non-object) has no tokens: the same answer as an object without them.
+  const body: Record<string, unknown> = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
   const accessToken = body.access_token;
   const refreshToken = body.refresh_token;
   const expiresIn = body.expires_in;

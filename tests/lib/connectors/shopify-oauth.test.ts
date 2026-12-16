@@ -252,6 +252,8 @@ describe("replay window", () => {
   it("accepts a fresh timestamp and rejects stale, future, missing and garbage", () => {
     expect(isFreshShopifyTimestamp(String(sec - 10), now)).toBe(true);
     expect(isFreshShopifyTimestamp(String(sec + 10), now)).toBe(true);
+    expect(isFreshShopifyTimestamp(String(sec - 300), now)).toBe(true);
+    expect(isFreshShopifyTimestamp(String(sec + 300), now)).toBe(true);
     expect(isFreshShopifyTimestamp(String(sec - 301), now)).toBe(false);
     expect(isFreshShopifyTimestamp(String(sec + 301), now)).toBe(false);
     expect(isFreshShopifyTimestamp(null, now)).toBe(false);
@@ -276,6 +278,13 @@ describe("token response details", () => {
       json({ access_token: "a", refresh_token: "r", expires_in: 3600, scope: "write_products, write_content" }), now);
     expect(t.scope).toBe("write_products, write_content");
     expect(t.scopes).toEqual(["write_products", "write_content"]);
+  });
+  it("a 200 whose JSON is null, a list or a string is a ConnectorError, not a TypeError", async () => {
+    for (const body of [null, [], "ok"]) {
+      const err = await exchangeShopifyCode(SHOP, "c", APP, async () => json(body), now).catch((e) => e);
+      expect(err).toBeInstanceOf(ConnectorError);
+      expect(err).toMatchObject({ message: "Shopify didn't give HUI a refreshable token." });
+    }
   });
   it("a 200 that is not JSON is transient, not authFailed", async () => {
     const err = await exchangeShopifyCode(SHOP, "c", APP, async () => new Response("<html>", { status: 200 }), now).catch((e) => e);
