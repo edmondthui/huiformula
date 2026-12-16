@@ -41,7 +41,7 @@ beforeEach(() => {
 describe("TopicRow kind and page", () => {
   it("shows an improve topic's kind, linked target path and position", () => {
     show({ kind: "improve", targetUrl: "https://shop.example/blog/cold-brew", position: 14.4 });
-    expect(screen.getByText("Improve page")).toBeTruthy();
+    expect(screen.getByText("Improve page").className).toContain("text-sky-300");
     const link = screen.getByRole("link", { name: "/blog/cold-brew" });
     expect(link.getAttribute("href")).toBe("https://shop.example/blog/cold-brew");
     expect(link.getAttribute("target")).toBe("_blank");
@@ -58,7 +58,7 @@ describe("TopicRow kind and page", () => {
 
   it("a plain new topic shows the New article badge and no page line", () => {
     show();
-    expect(screen.getByText("New article")).toBeTruthy();
+    expect(screen.getByText("New article").className).toContain("text-fog-300");
     expect(screen.queryByText(/Improves|Supports/)).toBeNull();
   });
 

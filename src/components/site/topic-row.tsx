@@ -134,7 +134,7 @@ export function TopicRow({ siteId, topic, filters }: { siteId: string; topic: To
           ) : null}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Badge tone={topic.kind === "improve" ? "warning" : "neutral"}>{TOPIC_KIND_LABELS[topic.kind]}</Badge>
+          <Badge tone={topic.kind === "improve" ? "info" : "neutral"}>{TOPIC_KIND_LABELS[topic.kind]}</Badge>
           <IntentSelect key={topic.intent} siteId={siteId} topic={topic} filters={filters} />
           <Badge tone={badge.tone} dot>
             {badge.label}
