@@ -9,7 +9,8 @@ import { getActiveKey } from "@/lib/ai/credentials";
 import { deleteSite } from "@/lib/account/delete";
 import { enqueueBuildVoice } from "@/lib/articles/enqueue";
 import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
-import { getAccountEntitlement, getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { enforceSiteLimit } from "@/lib/billing/site-limit";
 import {
   connectWordPress,
   disconnectWordPress,
@@ -359,19 +360,26 @@ const REMOVE_SITE_FAILED = "HUI couldn't remove this site just now. Nothing was 
 
 /**
  * useActionState action, bound to `siteId`. Removes the site and everything HUI stored for it,
- * after the owner typed its domain. Paid accounts only: a free account's site carries its free
- * audit claim, which removing would hand back. The owner comes from the session, never the form.
+ * after the owner typed its domain. Paid sites only (the site's own entitlement, so a store paying
+ * through Shopify counts): a free account's site carries its free audit claim, which removing would
+ * hand back. The owner comes from the session, never the form.
+ *
+ * A site with a live Shopify link: its connection row goes with the site, which unlinks the store
+ * (the installation and its tokens stay, since the app is still installed in Shopify, so the store
+ * can be linked again), and the account's Stripe site limit is re-applied afterwards. Nothing is
+ * sent to Shopify and nothing in the store changes.
  */
 export async function removeSite(siteId: string, _prev: RemoveSiteState, formData: FormData): Promise<RemoveSiteState> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(settingsPath(siteId))}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
-  if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(settingsPath(siteId));
+  if (!hasPaidAccess(await getSiteEntitlement(db, user, siteId))) redirect(settingsPath(siteId));
   const typed = formData.get("confirm");
   if (typeof typed !== "string" || typed.trim().toLowerCase() !== site.domain.toLowerCase()) {
     return { error: `Type ${site.domain} to confirm.` };
   }
+  const shopifyLinked = await hasLiveShopifyLink(db, siteId);
   let result;
   try {
     result = await deleteSite(db, user.id, siteId);
@@ -382,6 +390,14 @@ export async function removeSite(siteId: string, _prev: RemoveSiteState, formDat
   if (!result.deleted) {
     if (result.reason === "not_found") notFound();
     return { error: REMOVE_SITE_BUSY };
+  }
+  if (shopifyLinked) {
+    // The store is unlinked with the site: re-apply the plan's site limit (best effort, logged by name).
+    try {
+      await enforceSiteLimit(db, user.id);
+    } catch (err) {
+      console.error(`site removal site limit failed: ${err instanceof Error ? err.name : "unknown"}`);
+    }
   }
   redirect("/dashboard");
 }

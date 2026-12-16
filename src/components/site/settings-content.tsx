@@ -292,9 +292,11 @@ export async function SettingsContent({
           <div className="space-y-4 rounded-2xl border border-rose-400/20 bg-ink-900 px-5 py-5">
             <p className="text-sm leading-relaxed text-fog-300">
               This permanently deletes {view.domain} from HUI: its audits, daily checks, rankings, review queue, topics and
-              articles, and its WordPress and Search Console connections. Nothing on the site itself changes, and articles already
-              published stay published. It can&apos;t be undone. Remove the &ldquo;HUI&rdquo; Application Password in WordPress if
-              you no longer want it there.
+              articles, and its {shop ? "Shopify" : "WordPress"} and Search Console connections. Nothing on the site itself changes, and articles already
+              published stay published. It can&apos;t be undone.{" "}
+              {shop
+                ? "This doesn't remove the HUI app from your Shopify store or cancel its Shopify charge. Do that in Shopify admin → Apps."
+                : <>Remove the &ldquo;HUI&rdquo; Application Password in WordPress if you no longer want it there.</>}
             </p>
             <RemoveSiteForm siteId={siteId} domain={view.domain} />
           </div>

@@ -224,6 +224,13 @@ describe("Settings for a Shopify-connected site", () => {
     expect(fake.partnerCalls()).toHaveLength(1);
   });
 
+  it("Remove site on a paid store says the app and its Shopify charge stay", async () => {
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: new Date() });
+    await page();
+    expect(screen.getByRole("heading", { name: "Remove site" })).toBeTruthy();
+    expect(screen.getByText(/This doesn.t remove the HUI app from your Shopify store or cancel its Shopify charge\. Do that in Shopify admin → Apps\./)).toBeTruthy();
+  });
+
   it("Settings still renders when the plan re-check fails", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: new Date(Date.now() - 7 * 3600_000) });
