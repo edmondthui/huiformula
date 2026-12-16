@@ -31,6 +31,22 @@ const THROTTLED_MESSAGE = "Shopify is limiting HUI's requests right now.";
 const INTERNAL_ERROR_MESSAGE = "Shopify had a problem running HUI's request.";
 const GRAPHQL_ERROR_MESSAGE = "Shopify couldn't run HUI's request.";
 const USER_ERROR_FALLBACK = "Shopify didn't accept this change.";
+/** A reply that parsed but isn't the shape the query asked for. */
+export const SHOPIFY_UNEXPECTED_MESSAGE = "Shopify sent a reply HUI didn't expect.";
+
+/**
+ * A handle HUI will look up: letters, digits, `-` and `_` only. Anything else (a space, a quote,
+ * a colon) can't be a handle and would change the meaning of a `handle:<h>` search.
+ */
+export const SHOPIFY_HANDLE_RE = /^[\p{L}\p{N}\p{M}_-]{1,255}$/u;
+
+/** The numeric id at the end of a Shopify gid; null when it isn't one, or the id isn't a positive safe integer. */
+export function gidTail(gid: string): number | null {
+  const m = /^gid:\/\/shopify\/[A-Za-z]+\/([1-9]\d*)$/.exec(gid);
+  if (!m) return null;
+  const id = Number(m[1]);
+  return Number.isSafeInteger(id) ? id : null;
+}
 
 /** A `THROTTLED` reply is waited out and retried this many times, then the error is transient. */
 const MAX_THROTTLE_RETRIES = 2;
@@ -93,6 +109,18 @@ export function userErrorMessage(errors: { message?: unknown }[] | undefined): s
   }
   // Shopify refused the change but said nothing readable: still an error, never "no error".
   return USER_ERROR_FALLBACK;
+}
+
+/**
+ * A mutation payload: refused with Shopify's first user error, or as unexpected when it has no
+ * `userErrors` list at all.
+ */
+export function refuseUserErrors(payload: unknown): asserts payload is Record<string, unknown> {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload) || !Array.isArray((payload as Record<string, unknown>).userErrors)) {
+    throw new ConnectorError(SHOPIFY_UNEXPECTED_MESSAGE);
+  }
+  const message = userErrorMessage((payload as { userErrors: { message?: unknown }[] }).userErrors);
+  if (message !== null) throw new ConnectorError(message);
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);

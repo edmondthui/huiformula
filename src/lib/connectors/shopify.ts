@@ -31,9 +31,7 @@
  *   Unpublishing an article HUI published hides it (and moves its handle aside) by the id HUI
  *   stored for it; it is never deleted, and no other article is touched.
  *
- * Blog articles (an approved HUI article): `categoryOptions` lists the store's blogs,
- * `createPost` creates the article in the chosen (or first) blog, `findPostBySlug` finds one an
- * earlier attempt created, `postStatus` reads its visibility and `trashPost` hides it.
+ * Blog articles (an approved HUI article) are `shopify-posts.ts`, spread into this connector.
  *
  * Each GraphQL document is a named constant; nothing here selects customers, orders or comments.
  */
@@ -41,7 +39,6 @@ import * as cheerio from "cheerio";
 import type { ChangeTarget, ChangeType } from "@/lib/queue/types";
 import { isLocale } from "@/lib/topics/page-kind";
 import {
-  escapeHtml,
   getImageAlt,
   getLink,
   getSection,
@@ -56,9 +53,10 @@ import {
 } from "./content";
 import { linkedForm } from "./html-fields";
 import { differentMessage } from "./platform-copy";
-import { sanitizePlainText, sanitizeSectionHtml, sanitizeSlug, TEXT_LIMIT } from "./sanitize";
-import { userErrorMessage, type ShopifyClient } from "./shopify-client";
-import { ConnectorError, type Connector, type NewPost, type ReadResult, type WriteResult } from "./types";
+import { sanitizePlainText, sanitizeSectionHtml, TEXT_LIMIT } from "./sanitize";
+import { gidTail, refuseUserErrors, SHOPIFY_HANDLE_RE, SHOPIFY_UNEXPECTED_MESSAGE, type ShopifyClient } from "./shopify-client";
+import { shopifyPosts } from "./shopify-posts";
+import { ConnectorError, type Connector, type ReadResult, type WriteResult } from "./types";
 import { normalizeValue } from "./values";
 
 export type ShopifyObjectType = "product" | "collection" | "page" | "article";
@@ -81,15 +79,7 @@ export function shopifyGid(objectType: ShopifyObjectType, id: number): string {
   return `gid://shopify/${GID_TYPE[objectType]}/${id}`;
 }
 
-const blogGid = (id: number) => `gid://shopify/Blog/${id}`;
-
-/** The numeric id at the end of a Shopify gid; null when it isn't one, or the id isn't a positive safe integer. */
-export function gidTail(gid: string): number | null {
-  const m = /^gid:\/\/shopify\/[A-Za-z]+\/([1-9]\d*)$/.exec(gid);
-  if (!m) return null;
-  const id = Number(m[1]);
-  return Number.isSafeInteger(id) ? id : null;
-}
+export { gidTail };
 
 export interface ShopifyConn {
   shopDomain: string;
@@ -220,35 +210,6 @@ export const FILE_UPDATE = `mutation HuiFileUpdate($files: [FileUpdateInput!]!) 
   }
 }`;
 
-/** The store's blogs, oldest id first: the article picker's choices, and the default blog. */
-export const BLOGS = `query HuiBlogs {
-  blogs(first: 50, sortKey: ID) { nodes { id title handle } }
-}`;
-
-export const ARTICLE_CREATE = `mutation HuiArticleCreate($article: ArticleCreateInput!) {
-  articleCreate(article: $article) {
-    article { id handle isPublished blog { handle } }
-    userErrors { field message }
-  }
-}`;
-
-/** Articles whose handle starts with the slug (Shopify's `handle:` search); only exact handles are used. */
-export const ARTICLES_BY_SLUG = `query HuiArticlesBySlug($query: String!) {
-  articles(first: 10, query: $query) { nodes { id handle title createdAt blog { handle } } }
-}`;
-
-export const ARTICLE_STATE = `query HuiArticleState($id: ID!) {
-  article(id: $id) { id handle isPublished }
-}`;
-
-/** Hides one article: visibility and handle only, no redirect from the old handle. */
-export const ARTICLE_HIDE = `mutation HuiArticleHide($id: ID!, $article: ArticleUpdateInput!) {
-  articleUpdate(id: $id, article: $article) {
-    article { id handle isPublished }
-    userErrors { field message }
-  }
-}`;
-
 type BodyField = "descriptionHtml" | "body";
 
 /** Where each object keeps its body HTML, and how its update mutation takes the id and the body. */
@@ -286,7 +247,7 @@ const UNMAPPED = "This page isn't matched to a Shopify product, collection, page
 const GONE = "This page no longer exists in Shopify.";
 const CANT_READ = "HUI can't read this on this Shopify store.";
 const CANT_WRITE = "HUI can't make this change on this Shopify store.";
-const UNEXPECTED = "Shopify sent a reply HUI didn't expect.";
+const UNEXPECTED = SHOPIFY_UNEXPECTED_MESSAGE;
 const DIFFERENT = differentMessage("shopify").replace(/\.$/, "");
 const RESTORED = `${DIFFERENT}, so HUI put the old value back.`;
 const NOT_RESTORED = `${DIFFERENT}, and HUI could not put the old value back.`;
@@ -305,10 +266,6 @@ const SECTION_HOLDS_MEDIA = "This section holds an image, a table or an embed, s
 const NOT_REWRITABLE = /<(img|picture|figure|table|iframe|video|audio|embed|object|svg|form|script|style)\b/i;
 const LINK_NOT_FOUND = "HUI couldn't find that link exactly once in Shopify.";
 const PHRASE_NOT_FOUND = "HUI couldn't find that phrase in Shopify.";
-const NO_BLOG = "This store has no blog yet. Add one in Shopify under Content → Blog posts.";
-const UNSAFE_ARTICLE = "HUI won't publish this title or slug because it would have to change it. Edit the article, then approve it again.";
-/** Shopify's limit on an article title. */
-const ARTICLE_TITLE_MAX = 255;
 
 /**
  * Read failures that mean "the store's own content doesn't hold this exactly once": the change is
@@ -322,11 +279,7 @@ const SHOPIFY_CDN_HOST = "cdn.shopify.com";
 
 /** Collection handles Shopify keeps for itself: every product, and the vendor and type listings. */
 const RESERVED_COLLECTIONS = new Set(["all", "vendors", "types"]);
-/**
- * A handle HUI will look up: letters, digits, `-` and `_` only. Anything else (a space, a quote,
- * a colon) can't be a handle and would change the meaning of a `handle:<h>` search.
- */
-const HANDLE_RE = /^[\p{L}\p{N}\p{M}_-]{1,255}$/u;
+const HANDLE_RE = SHOPIFY_HANDLE_RE;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, "");
@@ -510,12 +463,6 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     if (metafield === null) return { ok: true, value: null };
     if (!isRecord(metafield) || typeof metafield.value !== "string") throw new ConnectorError(UNEXPECTED);
     return { ok: true, value: metafield.value };
-  }
-
-  function refuseUserErrors(payload: unknown): asserts payload is Record<string, unknown> {
-    if (!isRecord(payload) || !Array.isArray(payload.userErrors)) throw new ConnectorError(UNEXPECTED);
-    const message = userErrorMessage(payload.userErrors as { message?: unknown }[]);
-    if (message !== null) throw new ConnectorError(message);
   }
 
   async function clearSeoField(ownerId: string, key: string): Promise<void> {
@@ -848,120 +795,5 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     throw new ConnectorError(CANT_WRITE);
   }
 
-  // -------------------------------------------------------------- blog articles
-
-  /** `https://<primary host>/blogs/<blog>/<article>`, from the handles Shopify gave. */
-  const articleLink = (blog: string, handle: string) =>
-    `https://${conn.primaryHost.toLowerCase()}/blogs/${encodeURIComponent(blog)}/${encodeURIComponent(handle)}`;
-
-  const articleId = (id: number): string => {
-    if (!Number.isSafeInteger(id) || id <= 0) throw new ConnectorError(UNMAPPED);
-    return shopifyGid("article", id);
-  };
-
-  async function blogs(): Promise<{ id: number; gid: string; title: string; handle: string }[]> {
-    const data = await client.query<{ blogs?: unknown }>(BLOGS);
-    if (!isRecord(data.blogs) || !Array.isArray(data.blogs.nodes)) throw new ConnectorError(UNEXPECTED);
-    return data.blogs.nodes.flatMap((n) => {
-      if (!isRecord(n) || typeof n.id !== "string" || typeof n.title !== "string" || typeof n.handle !== "string") return [];
-      const id = gidTail(n.id);
-      return id !== null && n.id === blogGid(id) ? [{ id, gid: n.id, title: n.title, handle: n.handle }] : [];
-    });
-  }
-
-  async function categoryOptions(): Promise<{ id: number; name: string }[]> {
-    return (await blogs()).map((b) => ({ id: b.id, name: b.title }));
-  }
-
-  async function createPost(input: NewPost): Promise<{ id: number; link: string; status?: string }> {
-    // Sent as stored, or not at all: a publish later finds this article again by exact title and handle.
-    if (sanitizePlainText(input.title, ARTICLE_TITLE_MAX) !== input.title || sanitizeSlug(input.slug) !== input.slug) {
-      throw new ConnectorError(UNSAFE_ARTICLE);
-    }
-    let blogId: string;
-    if (input.categoryId !== null) {
-      if (!Number.isSafeInteger(input.categoryId) || input.categoryId <= 0) throw new ConnectorError(UNEXPECTED);
-      blogId = blogGid(input.categoryId);
-    } else {
-      const first = (await blogs())[0];
-      if (!first) throw new ConnectorError(NO_BLOG);
-      blogId = first.gid;
-    }
-    const data = await client.query<{ articleCreate?: unknown }>(ARTICLE_CREATE, {
-      article: {
-        blogId,
-        title: input.title,
-        body: input.html,
-        handle: input.slug,
-        summary: "<p>" + escapeHtml(input.excerpt) + "</p>",
-        author: { name: conn.shopName },
-        isPublished: input.status === "publish",
-      },
-    });
-    const payload = data.articleCreate;
-    refuseUserErrors(payload);
-    const article = payload.article;
-    if (!isRecord(article) || typeof article.id !== "string" || typeof article.handle !== "string" || typeof article.isPublished !== "boolean") {
-      throw new ConnectorError(UNEXPECTED);
-    }
-    const id = gidTail(article.id);
-    const blog = isRecord(article.blog) && typeof article.blog.handle === "string" ? article.blog.handle : null;
-    if (id === null || article.id !== shopifyGid("article", id) || blog === null) throw new ConnectorError(UNEXPECTED);
-    return { id, link: articleLink(blog, article.handle), status: article.isPublished ? "publish" : "draft" };
-  }
-
-  async function findPostBySlug(slug: string): Promise<{ id: number; link: string; title: string; dateGmt: Date | null }[]> {
-    // A slug that isn't a handle could change the meaning of the search: nothing can match it.
-    if (!HANDLE_RE.test(slug)) return [];
-    const data = await client.query<{ articles?: unknown }>(ARTICLES_BY_SLUG, { query: `handle:${slug}` });
-    if (!isRecord(data.articles) || !Array.isArray(data.articles.nodes)) throw new ConnectorError(UNEXPECTED);
-    return data.articles.nodes.flatMap((n) => {
-      if (!isRecord(n) || n.handle !== slug || typeof n.id !== "string" || typeof n.title !== "string") return [];
-      if (!isRecord(n.blog) || typeof n.blog.handle !== "string") return [];
-      const id = gidTail(n.id);
-      if (id === null || n.id !== shopifyGid("article", id)) return [];
-      const created = typeof n.createdAt === "string" ? new Date(n.createdAt) : null;
-      return [{ id, link: articleLink(n.blog.handle, slug), title: n.title, dateGmt: created && !Number.isNaN(created.getTime()) ? created : null }];
-    });
-  }
-
-  /** The article's handle and visibility; null when it no longer exists. */
-  async function articleState(id: number): Promise<{ gid: string; handle: string; isPublished: boolean } | null> {
-    const gid = articleId(id);
-    const data = await client.query<{ article?: unknown }>(ARTICLE_STATE, { id: gid });
-    if (data.article === null) return null;
-    const a = data.article;
-    if (!isRecord(a) || a.id !== gid || typeof a.handle !== "string" || typeof a.isPublished !== "boolean") throw new ConnectorError(UNEXPECTED);
-    return { gid, handle: a.handle, isPublished: a.isPublished };
-  }
-
-  async function postStatus(id: number): Promise<string | null> {
-    const state = await articleState(id);
-    return state === null ? null : state.isPublished ? "publish" : "draft";
-  }
-
-  /**
-   * Hides HUI's article and moves its handle to `<handle>-removed-<id>`, so the slug is free for a
-   * new publish and the old address stops showing it. Never `articleDelete`: the hidden copy stays
-   * for the owner. A handle Shopify refuses fails with its message, once.
-   */
-  async function trashPost(id: number): Promise<"trashed" | "gone"> {
-    const state = await articleState(id);
-    if (state === null) return "gone";
-    const suffix = `-removed-${id}`;
-    // Already hidden by an earlier attempt whose reply was lost.
-    if (!state.isPublished && state.handle.endsWith(suffix)) return "trashed";
-    const handle = state.handle.endsWith(suffix) ? state.handle : `${state.handle}${suffix}`;
-    const data = await client.query<{ articleUpdate?: unknown }>(ARTICLE_HIDE, {
-      id: state.gid,
-      article: { isPublished: false, handle, redirectNewHandle: false },
-    });
-    const payload = data.articleUpdate;
-    refuseUserErrors(payload);
-    const a = payload.article;
-    if (!isRecord(a) || a.id !== state.gid || a.isPublished !== false) throw new ConnectorError(UNEXPECTED);
-    return "trashed";
-  }
-
-  return { platform: "shopify", supports, resolve, read, write, categoryOptions, createPost, findPostBySlug, postStatus, trashPost };
+  return { platform: "shopify", supports, resolve, read, write, ...shopifyPosts(conn, client) };
 }
