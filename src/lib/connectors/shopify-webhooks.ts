@@ -18,6 +18,7 @@ import { and, eq, inArray, ne } from "drizzle-orm";
 import { afterShopifyLinkChange, refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
+import { errName } from "@/lib/err-name";
 import { changeItems, connections, shopifyInstallations, shopifyWebhookEvents, siteSettings } from "@/lib/db/schema";
 import { markUninstalled, probeBrokenInstallation } from "./shopify-installation";
 import { normalizeShop } from "./shopify-oauth";
@@ -38,7 +39,6 @@ export interface ShopifyDelivery {
 type Outcome = "handled" | "duplicate" | "ignored";
 
 const isTopic = (t: string): t is ShopifyTopic => (SHOPIFY_TOPICS as readonly string[]).includes(t);
-const errName = (err: unknown): string => (err instanceof Error ? err.name : "unknown error");
 
 /**
  * Handles one verified delivery. Unknown topics and shops that aren't myshopify domains are

@@ -88,9 +88,10 @@ export function verifyQueryHmac(params: URLSearchParams, clientSecret: string): 
 }
 
 /** `X-Shopify-Hmac-Sha256`: base64 HMAC-SHA256 of the raw body. */
-export function verifyWebhookHmac(rawBody: string, header: string | null, clientSecret: string): boolean {
+export function verifyWebhookHmac(rawBody: string | Uint8Array, header: string | null, clientSecret: string): boolean {
   if (!header || !clientSecret) return false;
-  const expected = createHmac("sha256", clientSecret).update(rawBody, "utf8").digest("base64");
+  const hmac = createHmac("sha256", clientSecret);
+  const expected = (typeof rawBody === "string" ? hmac.update(rawBody, "utf8") : hmac.update(rawBody)).digest("base64");
   return safeEqual(Buffer.from(expected, "utf8"), Buffer.from(header, "utf8"));
 }
 

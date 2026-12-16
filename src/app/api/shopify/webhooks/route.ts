@@ -1,8 +1,7 @@
 import { normalizeShop, shopifyApp, verifyWebhookHmac } from "@/lib/connectors/shopify-oauth";
 import { handleShopifyWebhook } from "@/lib/connectors/shopify-webhooks";
 import { db } from "@/lib/db/client";
-
-const errName = (err: unknown): string => (err instanceof Error ? err.name : "unknown");
+import { errName } from "@/lib/err-name";
 
 const DELIVERY_ID = /^[A-Za-z0-9._:-]{1,255}$/;
 const TOPIC = /^[a-z0-9_]+(\/[a-z0-9_]+)+$/;
@@ -30,7 +29,8 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ error: "not_configured" }, { status: 500 });
   }
 
-  const body = await req.text();
+  // The signature covers the bytes as sent: never decoded first.
+  const body = new Uint8Array(await req.arrayBuffer());
   if (!verifyWebhookHmac(body, req.headers.get("x-shopify-hmac-sha256"), app.clientSecret)) {
     return Response.json({ error: "invalid_signature" }, { status: 401 });
   }

@@ -121,12 +121,14 @@ describe("POST /api/shopify/webhooks", () => {
 
   it("a handler error is 500", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    vi.spyOn(state.db, "insert").mockImplementationOnce(() => {
-      throw Object.assign(new Error(`insert failed for ${body}`), { name: "DbDownError" });
+    // The delivery id is recorded, then the uninstall's write fails: the handler releases the id.
+    vi.spyOn(state.db, "update").mockImplementationOnce(() => {
+      throw Object.assign(new Error(`update failed for ${body}`), { name: "DbDownError" });
     });
     const res = await post(body, headers());
     expect(res.status).toBe(500);
     expect(await installation()).toMatchObject({ status: "active" });
+    expect(await events()).toEqual([]);
     expect(error).toHaveBeenCalledTimes(1);
     const line = String(error.mock.calls[0][0]);
     expect(line).toContain("DbDownError");
@@ -136,6 +138,17 @@ describe("POST /api/shopify/webhooks", () => {
     expect(line).not.toContain(SECRET);
     // Shopify's retry is handled.
     expect((await post(body, headers())).status).toBe(200);
+    expect(await installation()).toMatchObject({ status: "uninstalled" });
+  });
+
+  it("the signature is checked over the raw bytes, not a decoded string", async () => {
+    // A byte that isn't valid UTF-8 (decoding would replace it and break the signature).
+    const raw = Buffer.concat([Buffer.from('{"note":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+    const signature = createHmac("sha256", SECRET).update(raw).digest("base64");
+    const res = await POST(
+      new Request("https://huiformula.com/api/shopify/webhooks", { method: "POST", body: raw, headers: headers({ "x-shopify-hmac-sha256": signature }) }),
+    );
+    expect(res.status).toBe(200);
     expect(await installation()).toMatchObject({ status: "uninstalled" });
   });
 
