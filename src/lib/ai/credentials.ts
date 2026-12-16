@@ -2,6 +2,7 @@ import { and, desc, eq, gte, inArray, isNotNull, lt, ne, sql } from "drizzle-orm
 import { estimateCostUsd } from "@/lib/ai/prices";
 import { isAllowedBaseUrl } from "@/lib/ai/base-url";
 import { BASE_URL_BLOCKED, BASE_URL_PROVIDERS, getFreeTierConfig, validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
+import { modelTiers } from "@/lib/ai/model-tiers";
 import { isTestedModel } from "@/lib/ai/tested-models";
 import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
 import { decryptAndUpgrade, decryptSecret, encryptSecret, maskSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
@@ -15,6 +16,8 @@ export interface CredentialInput {
   baseUrl?: string;
   apiKey?: string;
   monthlyTokenCap?: number | null;
+  /** HUI picks the models (model-tiers.ts): `model` and `writerModel` are then ignored. */
+  autoModels?: boolean;
 }
 
 export interface CredentialSummary {
@@ -26,9 +29,11 @@ export interface CredentialSummary {
   monthlyTokenCap: number | null;
   tested: boolean;
   writerTested: boolean;
+  autoModels: boolean;
 }
 
 export const NO_BASE_URL = "This provider doesn't take a base URL. Leave it empty.";
+export const NO_AUTO_MODELS = "Automatic models aren't available for OpenAI-compatible providers. Choose your models instead.";
 const KEY_UNREADABLE = "HUI couldn't read the saved key. Enter your API key again.";
 
 type Validate = typeof validateCredential;
@@ -44,7 +49,9 @@ export async function saveCredential(
   input: CredentialInput,
   validate: Validate = validateCredential,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const model = input.model.trim();
+  const tiers = input.autoModels ? modelTiers(input.provider) : null;
+  if (input.autoModels && !tiers) return { ok: false, error: NO_AUTO_MODELS };
+  const model = tiers ? tiers.efficient : input.model.trim();
   if (!model) return { ok: false, error: "Choose a model." };
   const baseUrl = input.baseUrl?.trim() || undefined;
   // An address is only taken for providers that need one; for the rest HUI uses the provider's own.
@@ -61,7 +68,7 @@ export async function saveCredential(
   if (cap !== null && (!Number.isInteger(cap) || cap <= 0)) {
     return { ok: false, error: "Monthly token limit must be a whole number above 0." };
   }
-  const writerModel = input.writerModel?.trim() || null;
+  const writerModel = tiers ? tiers.strong : input.writerModel?.trim() || null;
 
   const existing = await findRow(db, accountId);
   let apiKey = input.apiKey?.trim();
@@ -89,6 +96,11 @@ export async function saveCredential(
   // private address is refused here, at save, and again before every later call.
   const result = await validate(cfg);
   if (!result.ok) return { ok: false, error: result.error };
+  if (tiers) {
+    // The key must reach the stronger model too, or writing would fail later.
+    const strong = await validate({ ...cfg, model: tiers.strong });
+    if (!strong.ok) return { ok: false, error: `${strong.error} (${tiers.strong}, used for writing)` };
+  }
 
   const now = new Date();
   const values = {
@@ -99,6 +111,7 @@ export async function saveCredential(
     keyEnc: encryptSecret(apiKey, SECRET_CONTEXT.aiKey(accountId)),
     keyLast4: apiKey.slice(-4),
     monthlyTokenCap: cap,
+    autoModels: tiers !== null,
     validatedAt: now,
     updatedAt: now,
   };
@@ -116,15 +129,17 @@ export async function deleteCredential(db: Db, accountId: string): Promise<void>
 export async function getCredentialSummary(db: Db, accountId: string): Promise<CredentialSummary | null> {
   const row = await findRow(db, accountId);
   if (!row) return null;
+  const { model, writerModel } = ownModels(row);
   return {
     provider: row.provider,
-    model: row.model,
-    writerModel: row.writerModel,
+    model,
+    writerModel,
     baseUrl: row.baseUrl,
     keyMask: maskSecret(row.keyLast4.padStart(8, "x")),
     monthlyTokenCap: row.monthlyTokenCap,
-    tested: isTestedModel(row.provider, row.model),
-    writerTested: row.writerModel ? isTestedModel(row.provider, row.writerModel) : false,
+    tested: isTestedModel(row.provider, model),
+    writerTested: writerModel ? isTestedModel(row.provider, writerModel) : false,
+    autoModels: row.autoModels,
   };
 }
 
@@ -138,6 +153,15 @@ function houseConfig(env: Record<string, string | undefined> = process.env): Pro
   } catch {
     return null;
   }
+}
+
+/**
+ * The owner's models. With automatic models on, the current tiers for the provider (so a later
+ * change to model-tiers.ts applies without re-saving); else what the owner chose.
+ */
+function ownModels(row: typeof aiCredentials.$inferSelect): { model: string; writerModel: string | null } {
+  const tiers = row.autoModels ? modelTiers(row.provider) : null;
+  return tiers ? { model: tiers.efficient, writerModel: tiers.strong } : { model: row.model, writerModel: row.writerModel };
 }
 
 /** Default monthly token limit per account on HUI's key; `HUI_HOUSE_MONTHLY_TOKEN_CAP` overrides it. */
@@ -168,7 +192,10 @@ export interface ActiveKey {
 
 export async function getActiveKey(db: Db, accountId: string): Promise<ActiveKey | null> {
   const row = await findRow(db, accountId);
-  if (row) return { source: "own", model: row.model, writerModel: row.writerModel, cap: row.monthlyTokenCap };
+  if (row) {
+    const { model, writerModel } = ownModels(row);
+    return { source: "own", model, writerModel, cap: row.monthlyTokenCap };
+  }
   if (!(await usesHouseKey(db, accountId))) return null;
   const house = houseConfig();
   return house ? { source: "house", model: house.model, writerModel: null, cap: houseMonthlyTokenCap() } : null;
@@ -185,6 +212,7 @@ export async function loadProviderConfig(
 ): Promise<ProviderConfig | null> {
   const row = await findRow(db, accountId);
   if (!row) return (await usesHouseKey(db, accountId)) ? houseConfig() : null;
+  const models = ownModels(row);
   const { plain: apiKey, upgraded } = decryptAndUpgrade(row.keyEnc, SECRET_CONTEXT.aiKey(accountId));
   if (upgraded) {
     // Lazy re-encryption (legacy v1 or an old key): only if the row still holds what was read.
@@ -196,7 +224,7 @@ export async function loadProviderConfig(
   return {
     provider: row.provider,
     apiKey,
-    model: purpose === "writer" ? (row.writerModel ?? row.model) : row.model,
+    model: purpose === "writer" ? (models.writerModel ?? models.model) : models.model,
     // A stored address is used only for a provider that takes one (older rows may hold others).
     ...(row.baseUrl && BASE_URL_PROVIDERS.includes(row.provider) ? { baseUrl: row.baseUrl } : {}),
     guardBaseUrl: true,

@@ -1,0 +1,1 @@
+ALTER TABLE "ai_credentials" ADD COLUMN "auto_models" boolean DEFAULT false NOT NULL;

@@ -1,8 +1,9 @@
 import { idempotencyKeys, tasks } from "@trigger.dev/sdk";
 import { and, count, eq, gt, inArray, isNull } from "drizzle-orm";
+import { getActiveKey } from "@/lib/ai/credentials";
 import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, runs, sites } from "@/lib/db/schema";
+import { runs, sites } from "@/lib/db/schema";
 import { TOPICS_FAILED_COPY } from "@/lib/topics/copy";
 import { TOPICS_TOKEN_BUDGET } from "@/lib/topics/suggest";
 import type { suggestTopicsTask } from "@/trigger/suggest-topics";
@@ -60,7 +61,8 @@ export const TOPICS_AUTO_MAX_SPENT_FAILURES = 3;
 /**
  * Called after a daily run or an audit finishes: topics are suggested automatically until the
  * first success. Same eligibility as `proposeAfterRun` (succeeded daily run, or succeeded
- * `beta`/`paid` audit; owner with paid access; site not paused), plus the owner has an AI key and
+ * `beta`/`paid` audit; owner with paid access; site not paused), plus the owner has a usable AI key
+ * (their own, or HUI's free key) and
  * the site has no topics run that succeeded or is still queued/running (a failed one, e.g.
  * `no_key`, does not block) and fewer than `TOPICS_AUTO_MAX_SPENT_FAILURES` failed topics runs that
  * spent tokens (auto stops at the first success, so these all come after the last one). The run
@@ -81,8 +83,8 @@ export async function topicsAfterRun(
     if (!row || row.status !== "succeeded" || row.pausedAt !== null) return false;
     const eligible = row.type === "daily" || (row.type === "audit" && (row.mode === "beta" || row.mode === "paid"));
     if (!eligible || !hasPaidAccess(await getAccountEntitlementById(database, row.accountId))) return false;
-    const [cred] = await database.select({ id: aiCredentials.accountId }).from(aiCredentials).where(eq(aiCredentials.accountId, row.accountId));
-    if (!cred) return false;
+    // The owner's own key, or HUI's free key for a paying owner with none (getActiveKey).
+    if (!(await getActiveKey(database, row.accountId))) return false;
     const [blocking] = await database
       .select({ id: runs.id })
       .from(runs)

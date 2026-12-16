@@ -2,9 +2,11 @@
 
 import { useActionState, useState } from "react";
 import { removeAiKey, saveAiKey, type SaveAiKeyState } from "@/app/(app)/account/ai/actions";
+import { SWITCH } from "@/components/app/ui";
 import { Button } from "@/components/ui/button";
 import type { CredentialSummary, KeyRun } from "@/lib/ai/credentials";
 import { isListedModel, MODEL_OPTIONS } from "@/lib/ai/model-options";
+import { modelTiers } from "@/lib/ai/model-tiers";
 import type { ProviderId } from "@/lib/ai/providers";
 
 const PROVIDERS: ReadonlyArray<{ id: ProviderId; label: string }> = [
@@ -91,6 +93,44 @@ function ModelPicker({ id, label, name, provider, value, onChange, optional, chi
   );
 }
 
+const modelLabel = (provider: ProviderId, id: string) => MODEL_OPTIONS[provider].find((m) => m.id === id)?.label ?? id;
+
+/** "Optimize models automatically": a switch, and what HUI will use for each kind of work. */
+function AutoModels({ provider, on, onChange }: { provider: ProviderId; on: boolean; onChange: (on: boolean) => void }) {
+  const tiers = modelTiers(provider);
+  return (
+    <div className="space-y-2 rounded-xl border border-ink-700 bg-ink-950/60 px-4 py-3">
+      <label className="flex items-start gap-3">
+        <input
+          type="checkbox"
+          role="switch"
+          name="autoModels"
+          checked={on && tiers !== null}
+          disabled={!tiers}
+          onChange={(e) => onChange(e.target.checked)}
+          className={SWITCH}
+        />
+        <span className="space-y-1">
+          <span className="block text-sm font-medium text-fog-200">Optimize models automatically</span>
+          <span className="block text-sm text-fog-400">
+            {tiers
+              ? "HUI uses a fast, low-cost model for routine work and a stronger model for important work, so you spend less without weaker writing."
+              : "Not available for OpenAI-compatible providers: choose your models below."}
+          </span>
+        </span>
+      </label>
+      {tiers && on ? (
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 pl-12 text-sm">
+          <dt className="text-fog-400">Routine work</dt>
+          <dd className="text-fog-100">{modelLabel(provider, tiers.efficient)} <span className="text-fog-500">(audits, topic ideas, titles, descriptions, alt text)</span></dd>
+          <dt className="text-fog-400">Important work</dt>
+          <dd className="text-fog-100">{modelLabel(provider, tiers.strong)} <span className="text-fog-500">(articles, your writing voice, interviews, rewrites, FAQs)</span></dd>
+        </dl>
+      ) : null}
+    </div>
+  );
+}
+
 function firstModel(provider: ProviderId): string {
   return MODEL_OPTIONS[provider][0]?.id ?? "";
 }
@@ -114,6 +154,8 @@ export function AiKeyPanel({
   const [provider, setProvider] = useState<ProviderId>(summary?.provider ?? "anthropic");
   const [model, setModel] = useState(summary?.model ?? firstModel(summary?.provider ?? "anthropic"));
   const [writer, setWriter] = useState(summary?.writerModel ?? "");
+  const [auto, setAuto] = useState(summary?.autoModels ?? false);
+  const autoOn = auto && modelTiers(provider) !== null;
   const pickProvider = (p: ProviderId, m = firstModel(p)) => {
     setProvider(p);
     setModel(m);
@@ -151,12 +193,17 @@ export function AiKeyPanel({
             ))}
           </select>
         </div>
-        <ModelPicker id="ai-model" label="Model" name="model" provider={provider} value={model} onChange={setModel}>
-          {summary && !summary.tested && model === summary.model ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
-        </ModelPicker>
-        <ModelPicker id="ai-writer" label="Writer model (optional)" name="writerModel" provider={provider} value={writer} onChange={setWriter} optional>
-          {summary?.writerModel && !summary.writerTested && writer === summary.writerModel ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
-        </ModelPicker>
+        <AutoModels provider={provider} on={auto} onChange={setAuto} />
+        {autoOn ? null : (
+          <>
+            <ModelPicker id="ai-model" label="Model" name="model" provider={provider} value={model} onChange={setModel}>
+              {summary && !summary.tested && model === summary.model ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
+            </ModelPicker>
+            <ModelPicker id="ai-writer" label="Writer model (optional)" name="writerModel" provider={provider} value={writer} onChange={setWriter} optional>
+              {summary?.writerModel && !summary.writerTested && writer === summary.writerModel ? <p className="text-sm text-fog-400">{UNTESTED}</p> : null}
+            </ModelPicker>
+          </>
+        )}
         {provider === "openai_compatible" ? (
           <div className="space-y-1.5">
             <label htmlFor="ai-base" className="block text-sm font-medium text-fog-200">Base URL</label>

@@ -85,6 +85,11 @@ describe("saveAiKey", () => {
     const [r] = await rows();
     expect(r).toMatchObject({ accountId: "acct", provider: "anthropic", model: "claude-sonnet-4-5", writerModel: "claude-opus-4-5", monthlyTokenCap: 50000, keyLast4: "1234" });
   });
+  it("the Optimize models switch saves automatic models (no model fields sent)", async () => {
+    await expect(saveAiKey(idle, form({ provider: "anthropic", apiKey: "sk-ant-secret-1234", autoModels: "on" }))).rejects.toThrow("REDIRECT:/account/ai?ai=saved");
+    const [r] = await rows();
+    expect(r).toMatchObject({ autoModels: true, model: "claude-haiku-5-5", writerModel: "claude-opus-5-5" });
+  });
 });
 
 describe("removeAiKey", () => {

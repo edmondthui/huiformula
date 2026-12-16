@@ -463,6 +463,8 @@ export const aiCredentials = pgTable("ai_credentials", {
   keyEnc: text("key_enc").notNull(),
   keyLast4: text("key_last4").notNull(),
   monthlyTokenCap: integer("monthly_token_cap"),
+  /** HUI picks the models: an efficient one for routine work, a stronger one for writing (src/lib/ai/model-tiers.ts). */
+  autoModels: boolean("auto_models").notNull().default(false),
   validatedAt: timestamp("validated_at", { withTimezone: true }).notNull(),
   createdAt: createdAt(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

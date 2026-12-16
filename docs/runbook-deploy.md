@@ -296,3 +296,17 @@ month, and the app tells them to add their own key for best results. Order:
    `HUI_HOUSE_MONTHLY_TOKEN_CAP` in both.
 2. Deploy the worker.
 3. Push to main (Vercel deploys).
+
+### Remove a site, automatic models (migration 0019)
+
+Migration `drizzle/0019_ai_auto_models.sql` adds `ai_credentials.auto_models` (boolean, default
+false; additive only). The web app and the worker both read `ai_credentials`, so **apply it before
+either deploys**, or every AI key load fails on the missing column:
+
+1. `pnpm db:migrate` with the production `DATABASE_URL`.
+2. Deploy the worker.
+3. Push to main (Vercel).
+
+Worker and Vercel must agree on who has paid access: `HUI_BETA_EMAILS` has to hold the same list
+in both. A beta owner missing from the worker's list gets `no_key` on topics, articles and the
+other AI work, and no daily runs.

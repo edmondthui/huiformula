@@ -55,6 +55,7 @@ export async function saveAiKey(_prev: SaveAiKeyState, formData: FormData): Prom
     baseUrl,
     apiKey,
     monthlyTokenCap: capRaw === "" ? null : Number(capRaw),
+    autoModels: formData.get("autoModels") === "on",
   });
   if (!result.ok) return { error: result.error };
   redirect(`${PAGE}?ai=saved`);

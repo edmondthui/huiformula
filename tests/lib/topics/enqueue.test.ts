@@ -171,6 +171,16 @@ describe("topicsAfterRun", () => {
     expect(trigger).not.toHaveBeenCalled();
   });
 
+  it("a paying owner with no key of their own: enqueues on HUI's free key when it is configured", async () => {
+    await db.delete(aiCredentials).where(eq(aiCredentials.accountId, "acct"));
+    vi.stubEnv("HUI_FREE_PROVIDER", "google");
+    vi.stubEnv("HUI_FREE_MODEL", "gemini-free");
+    vi.stubEnv("HUI_FREE_API_KEY", "AIza-house-key");
+    const trigger = vi.fn(async () => {});
+    expect(await topicsAfterRun(db, runId, trigger)).toBe(true);
+    expect(trigger).toHaveBeenCalledWith(siteId);
+  });
+
   it("no_key run does not block the next automatic run", async () => {
     await addRun("topics", "paid", "failed");
     const trigger = vi.fn(async () => {});

@@ -6,6 +6,7 @@ import { notFound, redirect } from "next/navigation";
 import { sanitizeError } from "@/lib/ai/providers";
 import { getSessionUser } from "@/lib/auth/auth";
 import { getActiveKey } from "@/lib/ai/credentials";
+import { deleteSite } from "@/lib/account/delete";
 import { enqueueBuildVoice } from "@/lib/articles/enqueue";
 import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
 import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
@@ -259,4 +260,40 @@ export async function rebuildVoice(siteId: string): Promise<void> {
     outcome = "failed";
   }
   redirect(`${settingsPath(siteId)}?voice=${outcome}`);
+}
+
+export interface RemoveSiteState {
+  error?: string;
+}
+
+const REMOVE_SITE_BUSY = "Something is running on this site right now (an audit, a daily check, topics or an article). Try again once it has finished.";
+const REMOVE_SITE_FAILED = "HUI couldn't remove this site just now. Nothing was removed. Try again in a minute.";
+
+/**
+ * useActionState action, bound to `siteId`. Removes the site and everything HUI stored for it,
+ * after the owner typed its domain. Paid accounts only: a free account's site carries its free
+ * audit claim, which removing would hand back. The owner comes from the session, never the form.
+ */
+export async function removeSite(siteId: string, _prev: RemoveSiteState, formData: FormData): Promise<RemoveSiteState> {
+  const user = await getSessionUser(await headers());
+  if (!user) redirect(`/sign-in?next=${encodeURIComponent(settingsPath(siteId))}`);
+  const site = await getOwnedSite(db, siteId, user.id);
+  if (!site) notFound();
+  if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(settingsPath(siteId));
+  const typed = formData.get("confirm");
+  if (typeof typed !== "string" || typed.trim().toLowerCase() !== site.domain.toLowerCase()) {
+    return { error: `Type ${site.domain} to confirm.` };
+  }
+  let result;
+  try {
+    result = await deleteSite(db, user.id, siteId);
+  } catch (err) {
+    console.error("site removal failed:", err instanceof Error ? err.name : "unknown");
+    return { error: REMOVE_SITE_FAILED };
+  }
+  if (!result.deleted) {
+    if (result.reason === "not_found") notFound();
+    return { error: REMOVE_SITE_BUSY };
+  }
+  redirect("/dashboard");
 }

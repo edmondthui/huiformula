@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_HOUSE_MONTHLY_TOKEN_CAP,
+  NO_AUTO_MODELS,
   deleteCredential,
   getActiveKey,
   getCredentialSummary,
@@ -359,5 +360,38 @@ describe("HUI's key for a paying account with no key of its own", () => {
     await addPayer();
     expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
     expect(await getActiveKey(db, "acc1")).toBeNull();
+  });
+});
+
+describe("automatic models", () => {
+  const anthropic = { provider: "anthropic" as const, model: "ignored", writerModel: "ignored-too", apiKey: "sk-ant-key-1234", autoModels: true };
+
+  it("checks the key against both models, then uses the efficient one by default and the strong one for writing", async () => {
+    const validate = vi.fn(ok);
+    expect(await saveCredential(db, "acc1", anthropic, validate)).toEqual({ ok: true });
+    expect(validate.mock.calls.map((c) => c[0]?.model)).toEqual(["claude-haiku-5-5", "claude-opus-5-5"]);
+    expect(await loadProviderConfig(db, "acc1", "default")).toMatchObject({ model: "claude-haiku-5-5" });
+    expect(await loadProviderConfig(db, "acc1", "writer")).toMatchObject({ model: "claude-opus-5-5" });
+    expect(await getCredentialSummary(db, "acc1")).toMatchObject({ autoModels: true, model: "claude-haiku-5-5", writerModel: "claude-opus-5-5" });
+    expect(await getActiveKey(db, "acc1")).toMatchObject({ source: "own", model: "claude-haiku-5-5", writerModel: "claude-opus-5-5" });
+  });
+
+  it("a key that can't reach the stronger model is not saved, and says which model", async () => {
+    const validate = vi.fn(async (cfg?: ProviderConfig) =>
+      cfg?.model === "claude-opus-5-5" ? { ok: false as const, error: "The provider doesn't know this model. Check the model name." } : { ok: true as const },
+    );
+    const res = await saveCredential(db, "acc1", anthropic, validate);
+    expect(res).toEqual({ ok: false, error: "The provider doesn't know this model. Check the model name. (claude-opus-5-5, used for writing)" });
+    expect(await db.select().from(aiCredentials)).toHaveLength(0);
+  });
+
+  it("isn't offered for OpenAI-compatible addresses", async () => {
+    expect(await saveCredential(db, "acc1", { ...input, autoModels: true }, ok)).toEqual({ ok: false, error: NO_AUTO_MODELS });
+  });
+
+  it("turning it off keeps the owner's own choice again", async () => {
+    await saveCredential(db, "acc1", anthropic, ok);
+    await saveCredential(db, "acc1", { provider: "anthropic", model: "claude-sonnet-5-5", writerModel: "", autoModels: false }, ok);
+    expect(await getCredentialSummary(db, "acc1")).toMatchObject({ autoModels: false, model: "claude-sonnet-5-5", writerModel: null });
   });
 });

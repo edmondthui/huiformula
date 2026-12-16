@@ -7,7 +7,7 @@ vi.mock("@/app/(app)/account/ai/actions", () => ({ saveAiKey: async () => ({}), 
 
 const summary: CredentialSummary = {
   provider: "anthropic", model: "claude-sonnet-4-5", writerModel: null, baseUrl: null,
-  keyMask: "••••1234", monthlyTokenCap: null, tested: true, writerTested: false,
+  keyMask: "••••1234", monthlyTokenCap: null, tested: true, writerTested: false, autoModels: false,
 };
 const run = (o: Partial<KeyRun> = {}): KeyRun => ({
   runId: "r1", createdAt: new Date("2026-12-10T10:00:00Z"), siteDomain: "example.com", type: "daily",
@@ -45,6 +45,24 @@ describe("AiKeyPanel", () => {
     expect((screen.getByLabelText("API key") as HTMLInputElement).value).toBe("");
     expect(container.innerHTML).not.toMatch(/sk-/);
     expect(screen.getByRole("button", { name: /Remove key/ })).toBeTruthy();
+  });
+  it("Optimize models automatically: hides the pickers and says which model does what; off for OpenAI-compatible", () => {
+    render(<AiKeyPanel {...base} />);
+    const toggle = screen.getByRole("switch", { name: /Optimize models automatically/ }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+    expect(screen.queryByLabelText("Model")).toBeNull();
+    expect(screen.queryByLabelText(/Writer model/)).toBeNull();
+    expect(screen.getByText("Claude Haiku 5.5")).toBeTruthy();
+    expect(screen.getByText("Claude Opus 5.5")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "openai_compatible" } });
+    expect((screen.getByRole("switch") as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByLabelText("Model")).toBeTruthy();
+  });
+  it("a key saved with automatic models shows the switch on", () => {
+    render(<AiKeyPanel {...base} summary={{ ...summary, autoModels: true }} />);
+    expect((screen.getByRole("switch") as HTMLInputElement).checked).toBe(true);
   });
   it("warns for untested models only", () => {
     const warn = "This model hasn't been tested with HUI. Results may be less reliable.";

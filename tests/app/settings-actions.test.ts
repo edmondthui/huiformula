@@ -44,7 +44,7 @@ vi.mock("@/lib/connectors/connections", async (importOriginal) => {
   };
 });
 
-import { connectWp, disconnectWp, rebuildVoice, saveAutoTypes, saveVoiceStory, saveWritingSettings, startWpConnect } from "@/app/(app)/sites/[siteId]/settings/actions";
+import { connectWp, disconnectWp, rebuildVoice, removeSite, saveAutoTypes, saveVoiceStory, saveWritingSettings, startWpConnect } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { openWpAuthState, WP_APP_ID, WP_AUTH_COOKIE } from "@/lib/connectors/wp-authorize";
 
 let db: Db;
@@ -496,5 +496,41 @@ describe("rebuildVoice", () => {
   it("a hand-off failure goes back with a failed flash", async () => {
     enqueue.buildVoice.mockRejectedValueOnce(new Error("trigger down: secret"));
     await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=failed"));
+  });
+});
+
+describe("removeSite", () => {
+  const confirm = (v: string) => {
+    const fd = new FormData();
+    fd.set("confirm", v);
+    return fd;
+  };
+  const siteIds = async () => (await db.select({ id: sites.id }).from(sites)).map((r) => r.id).sort();
+
+  it("removes the site once its domain is typed (case and spaces ignored), then goes to the dashboard", async () => {
+    await expect(removeSite(siteId, {}, confirm("  Shop.Example "))).rejects.toThrow("REDIRECT:/dashboard");
+    expect(await siteIds()).toEqual([otherSiteId]);
+  });
+
+  it("a wrong confirmation removes nothing", async () => {
+    expect(await removeSite(siteId, {}, confirm("other.example"))).toEqual({ error: "Type shop.example to confirm." });
+    expect(await siteIds()).toHaveLength(2);
+  });
+
+  it("another account's site: not found, nothing removed", async () => {
+    await expect(removeSite(otherSiteId, {}, confirm("other.example"))).rejects.toThrow("NOT_FOUND");
+    expect(await siteIds()).toHaveLength(2);
+  });
+
+  it("without paid access: back to settings, nothing removed", async () => {
+    vi.stubEnv("HUI_BETA_EMAILS", "");
+    await expect(removeSite(siteId, {}, confirm("shop.example"))).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
+    expect(await siteIds()).toHaveLength(2);
+  });
+
+  it("while something runs on the site: says so, nothing removed", async () => {
+    await db.insert(runs).values({ siteId, type: "article", mode: "paid", status: "running", tokenBudget: 1 });
+    expect((await removeSite(siteId, {}, confirm("shop.example"))).error).toMatch(/Something is running on this site/);
+    expect(await siteIds()).toHaveLength(2);
   });
 });
