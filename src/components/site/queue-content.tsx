@@ -6,7 +6,8 @@ import { GatedTab } from "@/components/site/gated-tab";
 import { ProposeButton } from "@/components/site/propose-button";
 import { QueueItem } from "@/components/site/queue-item";
 import { bulkApproveType } from "@/app/(app)/sites/[siteId]/queue/actions";
-import { getCredentialSummary } from "@/lib/ai/credentials";
+import { HouseKeyNotice } from "@/components/app/house-key-notice";
+import { getActiveKey } from "@/lib/ai/credentials";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
 import { liveShopifyDomain } from "@/lib/connectors/connections";
@@ -141,7 +142,7 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
   const filters = parseQueueFilters(query);
   // GatedTab already checked; this resolves the owner (whose account holds the AI key) and the site again.
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/queue`);
-  const [view, credential, shop] = await Promise.all([buildQueueView(db, siteId, filters), getCredentialSummary(db, user.id), liveShopifyDomain(db, siteId)]);
+  const [view, credential, shop] = await Promise.all([buildQueueView(db, siteId, filters), getActiveKey(db, user.id), liveShopifyDomain(db, siteId)]);
   // Shopify's plan page for the site's store, for items that failed for want of a plan.
   const planUrl = shop ? shopifyPlanPageUrl(shop) : null;
   // The no-key notice and the estimate both come from this one credential summary.
@@ -166,6 +167,8 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
           </Link>{" "}
           {NO_KEY_COPY}
         </p>
+      ) : credential.source === "house" ? (
+        <HouseKeyNotice />
       ) : null}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

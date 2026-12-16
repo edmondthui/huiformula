@@ -133,12 +133,31 @@ describe("audit-run worker, paid mode", () => {
     expect(await h.db.select().from(freeAuditClaims)).toHaveLength(0);
   });
 
-  it("no key: fails the run with the exact copy, crawls nothing, never falls back to HUI's key", async () => {
+  it("a paying owner with no key: runs on HUI's key", async () => {
+    const runId = await addRun("paid");
+    await task.run({ runId }, ctx());
+    expect(h.getModel).toHaveBeenCalledWith({ provider: "anthropic", apiKey: "sk-hui-free-key", model: "hui-model" });
+    expect(await getRun(runId)).toMatchObject({ status: "succeeded", spendReserved: false });
+    expect(await h.db.select().from(platformSpendDaily)).toHaveLength(0);
+  });
+
+  it("a paying owner with no key, HUI's key not configured: fails with the no-key copy", async () => {
+    h.getFreeTierConfig.mockImplementation(() => {
+      throw new Error("HUI_FREE_PROVIDER must be one of: ...");
+    });
+    const runId = await addRun("paid");
+    await expect(task.run({ runId }, ctx())).rejects.toBeInstanceOf(h.Abort);
+    expect(await getRun(runId)).toMatchObject({ status: "failed", error: NO_KEY_AUDIT_MESSAGE });
+    expect(h.getModel).not.toHaveBeenCalled();
+    expect(h.crawl).not.toHaveBeenCalled();
+  });
+
+  it("no key and no paid access: fails the run with the exact copy, crawls nothing, never falls back to HUI's key", async () => {
+    vi.stubEnv("HUI_BETA_EMAILS", "");
     const runId = await addRun("paid");
     await expect(task.run({ runId }, ctx())).rejects.toBeInstanceOf(h.Abort);
     expect(await getRun(runId)).toMatchObject({ status: "failed", error: NO_KEY_AUDIT_MESSAGE });
     expect(NO_KEY_AUDIT_MESSAGE).toBe("Add your AI key to run a full audit.");
-    expect(h.getFreeTierConfig).not.toHaveBeenCalled();
     expect(h.getModel).not.toHaveBeenCalled();
     expect(h.crawl).not.toHaveBeenCalled();
     expect(h.trigger).not.toHaveBeenCalled();
@@ -203,6 +222,7 @@ describe("audit-run worker hands the run to topic suggestions", () => {
   });
 
   it("does not call it when the audit fails (no key)", async () => {
+    vi.stubEnv("HUI_BETA_EMAILS", "");
     const runId = await addRun("paid");
     await expect(task.run({ runId }, ctx())).rejects.toBeInstanceOf(h.Abort);
     expect(h.topicsAfterRun).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { HOUSE_KEY_COPY } from "@/components/app/house-key-notice";
 import type { CredentialSummary } from "@/lib/ai/credentials";
 import type { ProviderId } from "@/lib/ai/providers";
 
@@ -12,7 +13,15 @@ const PROVIDER_LABEL: Record<ProviderId, string> = {
 export const NO_KEY = "No AI key yet";
 
 /** Settings → AI key: the account's key in brief (masked), with a link to change it. */
-export function AiKeySummary({ summary }: { summary: Pick<CredentialSummary, "provider" | "model" | "keyMask"> | null }) {
+export function AiKeySummary({ summary, houseKey = false }: { summary: Pick<CredentialSummary, "provider" | "model" | "keyMask"> | null; houseKey?: boolean }) {
+  if (!summary && houseKey) {
+    return (
+      <div className="space-y-2 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-4 text-sm text-fog-200">
+        <p>{HOUSE_KEY_COPY}</p>
+        <Link href="/account/ai" className="font-medium text-accent-400 underline-offset-4 hover:underline">Add your AI key</Link>
+      </div>
+    );
+  }
   if (!summary) {
     return (
       <div className="space-y-2 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-4 text-sm text-fog-200">

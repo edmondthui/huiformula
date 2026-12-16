@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { deleteAccount, type StripeSubscriptionsApi } from "@/lib/account/delete";
+import { deleteAccount, deleteSite, type StripeSubscriptionsApi } from "@/lib/account/delete";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
@@ -206,5 +206,60 @@ describe("deleteAccount", () => {
     await seedUser("bob");
     expect(await deleteAccount(db, "nobody", { fetch: google(), stripe: null })).toEqual({ deleted: false, gscTokensRevoked: 0, subscriptionsCanceled: 0 });
     expect(await db.select().from(user)).toHaveLength(1);
+  });
+});
+
+describe("deleteSite", () => {
+  const SITE_TABLES = [
+    runs, runSteps, pageSnapshots, findings, auditReports, freeAuditClaims, pageState, pageChanges, dailyReadouts, gscConnections,
+    gscDailyTotals, gscWindows, connections, changeItems, siteSettings, articleTopics, articles, articleCapUses, interviewMessages, siteWritingProfiles,
+  ];
+  const count = async (t: (typeof SITE_TABLES)[number]) => (await db.select().from(t)).length;
+  /** seedUser's runs start queued: finish them so the site isn't busy. */
+  const finishRuns = () => db.update(runs).set({ status: "succeeded" });
+
+  it("deletes the site and everything hanging off it; the account, its key and its other sites stay", async () => {
+    const { site } = await seedUser("u1");
+    const [other] = await db.insert(sites).values({ accountId: "u1", url: "https://second.example/", domain: "second.example" }).returning();
+    await db.insert(runs).values({ siteId: other.id, type: "audit", mode: "paid", status: "succeeded", tokenBudget: 1 });
+    await finishRuns();
+    const fetchImpl = google();
+
+    expect(await deleteSite(db, "u1", site.id, { fetch: fetchImpl })).toEqual({ deleted: true, gscTokensRevoked: 1 });
+
+    expect((await db.select().from(sites)).map((s) => s.id)).toEqual([other.id]);
+    for (const t of SITE_TABLES.filter((t) => t !== runs)) expect(await count(t)).toBe(0);
+    expect(await db.select().from(runs)).toHaveLength(1);
+    expect(await db.select().from(user)).toHaveLength(1);
+    expect(await db.select().from(aiCredentials)).toHaveLength(1);
+    expect(await db.select().from(session)).toHaveLength(1);
+  });
+
+  it("never removes another account's site", async () => {
+    const { site } = await seedUser("owner");
+    await seedUser("intruder");
+    expect(await deleteSite(db, "intruder", site.id, { fetch: google() })).toEqual({ deleted: false, reason: "not_found" });
+    expect(await db.select().from(sites)).toHaveLength(2);
+  });
+
+  it("refuses while one of its runs is queued or running, and changes nothing", async () => {
+    const { site } = await seedUser("u1");
+    await db.insert(runs).values({ siteId: site.id, type: "topics", mode: "paid", status: "running", tokenBudget: 1 });
+    const fetchImpl = google();
+    expect(await deleteSite(db, "u1", site.id, { fetch: fetchImpl })).toEqual({ deleted: false, reason: "busy" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await db.select().from(sites)).toHaveLength(1);
+    expect(await db.select().from(gscConnections)).toHaveLength(1);
+  });
+
+  it("keeps the Search Console grant when another site of the same account uses that Google account", async () => {
+    const { site } = await seedUser("u1", { googleEmail: "shared@gmail.com" });
+    const [other] = await db.insert(sites).values({ accountId: "u1", url: "https://second.example/", domain: "second.example" }).returning();
+    await db.insert(gscConnections).values({ siteId: other.id, accountId: "u1", googleEmail: "Shared@gmail.com", refreshTokenEnc: encryptSecret("refresh-2") });
+    await finishRuns();
+    const fetchImpl = google();
+    expect(await deleteSite(db, "u1", site.id, { fetch: fetchImpl })).toEqual({ deleted: true, gscTokensRevoked: 0 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await db.select().from(gscConnections)).toHaveLength(1);
   });
 });

@@ -5,8 +5,10 @@ import { Globe, Plus } from "lucide-react";
 import Link from "next/link";
 import { AppPageHeader, EmptyState, Notice, PANEL, TEXT_LINK } from "@/components/app/ui";
 import { buttonVariants } from "@/components/ui/button";
+import { HouseKeyNotice } from "@/components/app/house-key-notice";
 import { AddSiteForm, isAddSiteReason, type AddSiteNotice } from "@/components/dashboard/add-site-form";
 import { SiteCard } from "@/components/dashboard/site-card";
+import { getActiveKey } from "@/lib/ai/credentials";
 import { getSessionUser } from "@/lib/auth/auth";
 import { INACTIVE_COPY } from "@/lib/billing/copy";
 import { getPaidState } from "@/lib/billing/entitlement";
@@ -53,12 +55,26 @@ function Summary({ cards }: { cards: SiteCardData[] }) {
   );
 }
 
-export function DashboardView({ cards, paid, inactive = false, add }: { cards: SiteCardData[]; paid: boolean; inactive?: boolean; add?: AddSiteNotice }) {
+export function DashboardView({
+  cards,
+  paid,
+  inactive = false,
+  houseKey = false,
+  add,
+}: {
+  cards: SiteCardData[];
+  paid: boolean;
+  inactive?: boolean;
+  /** Paying, with no AI key of their own: the work runs on HUI's free key. */
+  houseKey?: boolean;
+  add?: AddSiteNotice;
+}) {
   if (cards.length === 0) {
     return (
       <div className="space-y-6">
         <AppPageHeader title="Audit your first site" description="HUI scores your site and shows what to fix first." />
         {inactive ? <InactiveNotice /> : null}
+        {paid && houseKey ? <HouseKeyNotice /> : null}
         {paid ? (
           <div className="space-y-4">
             <AddSiteForm notice={add} />
@@ -95,6 +111,7 @@ export function DashboardView({ cards, paid, inactive = false, add }: { cards: S
         }
       />
       {inactive ? <InactiveNotice /> : null}
+      {paid && houseKey ? <HouseKeyNotice /> : null}
       <Summary cards={cards} />
       <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {cards.map((c) => (
@@ -123,6 +140,6 @@ export async function DashboardContent({ add }: { add?: { reason?: string; site?
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent("/dashboard")}`);
   const { paid, inactive } = await getPaidState(db, user);
-  const cards = await listSiteCards(db, user.id, new Date(), paid);
-  return <DashboardView cards={cards} paid={paid} inactive={inactive} add={parseNotice(add)} />;
+  const [cards, key] = await Promise.all([listSiteCards(db, user.id, new Date(), paid), paid ? getActiveKey(db, user.id) : null]);
+  return <DashboardView cards={cards} paid={paid} inactive={inactive} houseKey={key?.source === "house"} add={parseNotice(add)} />;
 }

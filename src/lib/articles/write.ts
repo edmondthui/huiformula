@@ -15,11 +15,11 @@ import type { generateText, LanguageModel } from "ai";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { TokenBudget } from "@/lib/ai/budget";
-import { monthlyTokensCommitted } from "@/lib/ai/credentials";
+import { getActiveKey, monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { dbStepRecorder, fixedErrorRecorder, runAiStep, type StepResult } from "@/lib/ai/run-ai-step";
 import { sanitizePlainText, sanitizeSectionHtml, sanitizeSlug } from "@/lib/connectors/sanitize";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articles, articleTopics, interviewMessages, pageSnapshots, runSteps, runs, sites } from "@/lib/db/schema";
+import { articles, articleTopics, interviewMessages, pageSnapshots, runSteps, runs, sites } from "@/lib/db/schema";
 import { samePageKey } from "@/lib/topics/page-kind";
 import type { Intent } from "@/lib/topics/types";
 import { humanizeArticle, ownerQuotes, rewriteProblem } from "./humanize";
@@ -287,7 +287,7 @@ export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<W
   const stop = (status: Stop): WriteOutcome => ({ status });
   const model = opts.model;
   if (!model) return stop("no_key");
-  const [cred] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, opts.accountId));
+  const cred = await getActiveKey(db, opts.accountId);
   if (!cred) return stop("no_key");
   if (cred.cap !== null && (await monthlyTokensCommitted(db, opts.accountId, now(), { excludeRunId: opts.runId })) + opts.budget.remaining > cred.cap) {
     return stop("over_cap");

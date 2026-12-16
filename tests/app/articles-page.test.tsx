@@ -34,7 +34,10 @@ vi.mock("@/lib/billing/entitlement", () => ({
   getPaidState: async (_db: unknown, u: { email: string }) => ({ paid: u.email === "beta@example.com", inactive: false }),
 }));
 vi.mock("@/lib/dashboard/owned-site", () => ({ getOwnedSite: async () => state.site }));
-vi.mock("@/lib/ai/credentials", () => ({ getCredentialSummary: async () => state.credential }));
+vi.mock("@/lib/ai/credentials", () => ({
+  getCredentialSummary: async () => state.credential,
+  getActiveKey: async () => (state.credential ? { source: "own", writerModel: null, cap: null, ...(state.credential as object) } : null),
+}));
 const actions = vi.hoisted(() => ({
   acceptTopic: vi.fn(async () => {}), rejectTopic: vi.fn(async () => {}), restoreTopic: vi.fn(async () => {}),
   changeIntent: vi.fn(async () => {}), changeIntentForm: vi.fn(async () => {}), addTopic: vi.fn(async () => {}), suggestMore: vi.fn(async () => {}),

@@ -6,11 +6,11 @@ import type { generateText, LanguageModel } from "ai";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { TokenBudget } from "@/lib/ai/budget";
-import { monthlyTokensCommitted } from "@/lib/ai/credentials";
+import { getActiveKey, monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { dbStepRecorder, fixedErrorRecorder, runAiStep } from "@/lib/ai/run-ai-step";
 import { sanitizePlainText } from "@/lib/connectors/sanitize";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, pageSnapshots, runs } from "@/lib/db/schema";
+import { pageSnapshots, runs } from "@/lib/db/schema";
 import { BLOG_LIKE_SQL } from "@/lib/topics/page-kind";
 import { setVoiceBuilt } from "./profile";
 import { voicePrompt, VOICE_SYSTEM } from "./prompts";
@@ -105,7 +105,7 @@ export interface BuildVoiceOptions {
 export async function buildVoice(db: Db, opts: BuildVoiceOptions): Promise<VoiceOutcome> {
   const now = opts.now ?? (() => new Date());
   if (!opts.model) return "no_key";
-  const [cred] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, opts.accountId));
+  const cred = await getActiveKey(db, opts.accountId);
   if (!cred) return "no_key";
   if (cred.cap !== null && (await monthlyTokensCommitted(db, opts.accountId, now(), { excludeRunId: opts.runId })) + VOICE_TOKEN_BUDGET > cred.cap) {
     return "over_cap";

@@ -7,7 +7,7 @@ vi.mock("@/app/(app)/sites/[siteId]/queue/actions", () => ({ proposeNow: vi.fn(a
 
 import { FullAuditButton } from "@/components/site/full-audit-button";
 
-const base: FullAuditState = { hasKey: true, inProgress: null, tokens: 40_000, costUsd: 0.2, overCap: false };
+const base: FullAuditState = { hasKey: true, houseKey: false, inProgress: null, tokens: 40_000, costUsd: 0.2, overCap: false };
 const show = (over: Partial<FullAuditState> = {}) => render(<FullAuditButton siteId="s1" state={{ ...base, ...over }} />);
 
 describe("FullAuditButton", () => {
@@ -26,6 +26,20 @@ describe("FullAuditButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run a full audit" }));
     expect(screen.getByText(/About 40,000 tokens on your key\. Cost estimate unavailable\./)).toBeTruthy();
     expect(screen.queryByText(/\$/)).toBeNull();
+  });
+
+  it("on HUI's free key: no cost to the owner, no price", () => {
+    show({ houseKey: true, costUsd: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Run a full audit" }));
+    expect(screen.getByText(/About 40,000 tokens on HUI's free AI model, at no cost to you\./)).toBeTruthy();
+    expect(screen.queryByText(/\$/)).toBeNull();
+  });
+
+  it("over the limit on HUI's free key: says so and links to add a key", () => {
+    show({ houseKey: true, overCap: true });
+    expect(screen.getByText(/over this month's limit on HUI's free AI model\. Add your own AI key to keep going\./)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Add a key" })).toHaveAttribute("href", "/account/ai");
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("no key: the exact copy and a link to add one, no button", () => {

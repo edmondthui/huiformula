@@ -59,7 +59,7 @@ async function proposalRun(siteId: string, triggerRunId: string): Promise<string
 }
 
 /**
- * The AI hook on the site owner's own key (never HUI's): the proposal run's token budget (what
+ * The AI hook on the site owner's key (or HUI's free key for a paying owner with none): the proposal run's token budget (what
  * an earlier attempt spent counts), the owner's default and writer models. No key, or a key that
  * can't be loaded, gives a proposer that makes no calls and reports `no_key`.
  */

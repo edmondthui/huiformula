@@ -39,7 +39,8 @@ export const auditRun = task({
     if (isSkippedRun(run)) return { skipped: "paused" as const };
     if (run.mode === "paid" && (await endPausedAudit(db, run.id, ctx.run.id, now()))) return { skipped: "paused" as const };
 
-    // free/beta: HUI's own key. paid: only the owner's key; no key fails the run, never a fallback.
+    // free/beta: HUI's own key. paid: the owner's key, or HUI's for a paying owner with none (getActiveKey).
+    // Either way cfg.apiKey is scrubbed from any stored error below.
     const provider = await resolveAuditProvider(db, run);
     if (!provider.ok) {
       await failRunMisconfigured(db, run.id, now, provider.message);

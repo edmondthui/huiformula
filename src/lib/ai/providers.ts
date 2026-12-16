@@ -96,7 +96,9 @@ export function getFreeTierConfig(
   if (!model) throw new Error("HUI_FREE_MODEL is required");
   const apiKey = env.HUI_FREE_API_KEY;
   if (!apiKey) throw new Error("HUI_FREE_API_KEY is required");
-  const baseUrl = env.HUI_FREE_BASE_URL || undefined;
+  // Only OpenAI-style providers take an address here: a base URL left over from an earlier
+  // openai_compatible setup must never send a Google or Anthropic key to that address.
+  const baseUrl = provider === "openai" || provider === "openai_compatible" ? env.HUI_FREE_BASE_URL || undefined : undefined;
   if (provider === "openai_compatible" && !baseUrl) {
     throw new Error("HUI_FREE_BASE_URL is required when HUI_FREE_PROVIDER is openai_compatible");
   }

@@ -24,7 +24,10 @@ vi.mock("@/lib/billing/entitlement", () => ({
   getPaidState: async (_db: unknown, u: { email: string }) => ({ paid: u.email === "beta@example.com", inactive: false }),
 }));
 vi.mock("@/lib/dashboard/owned-site", () => ({ getOwnedSite: async () => state.site }));
-vi.mock("@/lib/ai/credentials", () => ({ getCredentialSummary: async () => state.credential }));
+vi.mock("@/lib/ai/credentials", () => ({
+  getCredentialSummary: async () => state.credential,
+  getActiveKey: async () => (state.credential ? { source: "own", writerModel: null, cap: null, ...(state.credential as object) } : null),
+}));
 vi.mock("@/lib/dashboard/queue", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/dashboard/queue")>()),
   buildQueueView: async (...args: unknown[]) => {
@@ -60,7 +63,7 @@ function item(id: string, over: Partial<QueueItemView> = {}): QueueItemView {
     ...over,
   };
 }
-const PROPOSE: ProposeState = { hasSource: true, recent: false, hasKey: true, tokens: 1000, costUsd: 0.01 };
+const PROPOSE: ProposeState = { hasSource: true, recent: false, hasKey: true, houseKey: false, tokens: 1000, costUsd: 0.01 };
 /** Renders async server components (awaiting them) down to client and host elements. */
 async function resolveTree(node: ReactNode): Promise<ReactNode> {
   if (Array.isArray(node)) return Promise.all(node.map(resolveTree));

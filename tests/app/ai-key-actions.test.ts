@@ -21,7 +21,7 @@ vi.mock("@/lib/ai/providers", async (orig) => ({
   validateCredential: (cfg: unknown) => state.validate!(cfg),
 }));
 
-import { removeAiKey, saveAiKey } from "@/app/(app)/account/ai/actions";
+import { removeAiKey, saveAiKey, testAiKey } from "@/app/(app)/account/ai/actions";
 
 let db: Db;
 const rows = () => db.select().from(aiCredentials);
@@ -85,6 +85,11 @@ describe("saveAiKey", () => {
     const [r] = await rows();
     expect(r).toMatchObject({ accountId: "acct", provider: "anthropic", model: "claude-sonnet-4-5", writerModel: "claude-opus-4-5", monthlyTokenCap: 50000, keyLast4: "1234" });
   });
+  it("the Optimize models switch saves automatic models (no model fields sent)", async () => {
+    await expect(saveAiKey(idle, form({ provider: "anthropic", apiKey: "sk-ant-secret-1234", autoModels: "on" }))).rejects.toThrow("REDIRECT:/account/ai?ai=saved");
+    const [r] = await rows();
+    expect(r).toMatchObject({ autoModels: true, model: "claude-haiku-5-5", writerModel: "claude-opus-5-5" });
+  });
 });
 
 describe("removeAiKey", () => {
@@ -136,5 +141,25 @@ describe("AI key for an account paid only through Shopify", () => {
     await shopifySite("active", "disconnected");
     await expect(saveAiKey(idle, form(good))).rejects.toThrow(/^REDIRECT:\/account\/ai$/);
     expect(await rows()).toHaveLength(0);
+  });
+});
+
+describe("testAiKey", () => {
+  it("tests the typed key and saves nothing", async () => {
+    const seen: unknown[] = [];
+    state.validate = async (cfg) => { seen.push(cfg); return { ok: true }; };
+    expect(await testAiKey({ provider: "anthropic", apiKey: "sk-ant-secret-1234" })).toEqual({ ok: true });
+    expect(seen).toHaveLength(1);
+    expect(await rows()).toHaveLength(0);
+  });
+  it("refuses an unknown provider without a request", async () => {
+    state.validate = async () => { throw new Error("must not be called"); };
+    expect(await testAiKey({ provider: "nope", apiKey: "k" })).toEqual({ ok: false, error: "Those settings were not valid." });
+  });
+  it("signed out and non-paying accounts can't use it", async () => {
+    state.user = null;
+    await expect(testAiKey({ provider: "anthropic", apiKey: "k" })).rejects.toThrow("REDIRECT:");
+    state.user = { id: "acct", email: "free@example.com", emailVerified: true };
+    await expect(testAiKey({ provider: "anthropic", apiKey: "k" })).rejects.toThrow("REDIRECT:");
   });
 });

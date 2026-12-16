@@ -1,5 +1,5 @@
 {
-  "id": "5908f1c0-651a-4347-9636-c03e891f8540",
+  "id": "01a013af-3f3f-4dae-b2c1-22e0cad1941f",
   "prevId": "1403cbe5-f533-49bf-a113-150a209d1ec2",
   "version": "7",
   "dialect": "postgresql",
@@ -184,6 +184,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": false
+        },
+        "auto_models": {
+          "name": "auto_models",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "validated_at": {
           "name": "validated_at",
@@ -611,7 +618,7 @@
         },
         "wp_post_id": {
           "name": "wp_post_id",
-          "type": "bigint",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
@@ -641,7 +648,7 @@
         },
         "category_id": {
           "name": "category_id",
-          "type": "bigint",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
@@ -1166,15 +1173,13 @@
           "name": "wp_url",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "''"
+          "notNull": true
         },
         "wp_user": {
           "name": "wp_user",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "''"
+          "notNull": true
         },
         "secret_enc": {
           "name": "secret_enc",
@@ -1212,18 +1217,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "shop_domain": {
-          "name": "shop_domain",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "connected_at": {
-          "name": "connected_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -1232,24 +1225,7 @@
           "default": "now()"
         }
       },
-      "indexes": {
-        "connections_shop_uq": {
-          "name": "connections_shop_uq",
-          "columns": [
-            {
-              "expression": "shop_domain",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "platform = 'shopify' and status <> 'disconnected'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "connections_site_id_sites_id_fk": {
           "name": "connections_site_id_sites_id_fk",
@@ -2720,168 +2696,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.shopify_installations": {
-      "name": "shopify_installations",
-      "schema": "",
-      "columns": {
-        "shop_domain": {
-          "name": "shop_domain",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "shop_gid": {
-          "name": "shop_gid",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "shop_name": {
-          "name": "shop_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "shop_primary_host": {
-          "name": "shop_primary_host",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "app_id": {
-          "name": "app_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "scopes": {
-          "name": "scopes",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "access_enc": {
-          "name": "access_enc",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "refresh_enc": {
-          "name": "refresh_enc",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "token_expires_at": {
-          "name": "token_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "refresh_expires_at": {
-          "name": "refresh_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "installed_at": {
-          "name": "installed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "uninstalled_at": {
-          "name": "uninstalled_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_error": {
-          "name": "last_error",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "billing_plan": {
-          "name": "billing_plan",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "billing_status": {
-          "name": "billing_status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'none'"
-        },
-        "billing_checked_at": {
-          "name": "billing_checked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.shopify_webhook_events": {
-      "name": "shopify_webhook_events",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "topic": {
-          "name": "topic",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "shop_domain": {
-          "name": "shop_domain",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "received_at": {
-          "name": "received_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.site_settings": {
       "name": "site_settings",
       "schema": "",
@@ -2898,12 +2712,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'[]'::jsonb"
-        },
-        "storefront_password_enc": {
-          "name": "storefront_password_enc",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "updated_at": {
           "name": "updated_at",

@@ -2,6 +2,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { AiKeySummary } from "@/components/site/ai-key-summary";
+import { RemoveSiteForm } from "@/components/site/remove-site-form";
 import { VoiceStoryForm } from "@/components/site/voice-story-form";
 import { WritingSettings } from "@/components/site/writing-settings";
 import { AutoSwitches } from "@/components/site/auto-switches";
@@ -11,7 +12,7 @@ import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { INACTIVE_COPY } from "@/lib/billing/copy";
 import Link from "next/link";
 import { Notice } from "@/components/app/ui";
-import { getCredentialSummary } from "@/lib/ai/credentials";
+import { getActiveKey, getCredentialSummary } from "@/lib/ai/credentials";
 import { getConnectionSummary, liveShopifyDomain, type ConnectionSummary } from "@/lib/connectors/connections";
 import { refreshShopifyBilling, SHOPIFY_BILLING_STALE_MS } from "@/lib/billing/shopify-billing";
 import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enqueue";
@@ -172,13 +173,14 @@ export async function SettingsContent({
   // Paid-plan sections. Every value passed down is secret-free (summaries and masks only).
   // A Shopify-connected site without a plan still shows its connection: the store's plan link and Disconnect.
   const unpaidShopify: ConnectionSummary | null = !paid && shop ? await getConnectionSummary(db, siteId) : null;
-  const [connection, credential, settings] = paid
+  const [connection, credential, settings, activeKey] = paid
     ? await Promise.all([
         getConnectionSummary(db, siteId),
         getCredentialSummary(db, user.id),
         db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId)),
+        getActiveKey(db, user.id),
       ])
-    : [null, null, []];
+    : [null, null, [], null];
   const [writing] = paid
     ? await db
         .select({ interviewsEnabled: sites.interviewsEnabled, articlePublishStatus: sites.articlePublishStatus, articleLanguage: sites.articleLanguage })
@@ -221,6 +223,7 @@ export async function SettingsContent({
           <Section title="AI key" description="HUI writes titles, descriptions and articles on your own key.">
             <AiKeySummary
               summary={credential ? { provider: credential.provider, model: credential.model, keyMask: credential.keyMask } : null}
+              houseKey={activeKey?.source === "house"}
             />
           </Section>
           <Section title="Automatic fixes" description="Fix types HUI may apply without asking you first.">
@@ -282,6 +285,19 @@ export async function SettingsContent({
         pickAction={selectGscProperty}
       />
       </Row>
+      {paid ? (
+        <Section title="Remove site" description="Take this site off your account.">
+          <div className="space-y-4 rounded-2xl border border-rose-400/20 bg-ink-900 px-5 py-5">
+            <p className="text-sm leading-relaxed text-fog-300">
+              This permanently deletes {view.domain} from HUI: its audits, daily checks, rankings, review queue, topics and
+              articles, and its WordPress and Search Console connections. Nothing on the site itself changes, and articles already
+              published stay published. It can&apos;t be undone. Remove the &ldquo;HUI&rdquo; Application Password in WordPress if
+              you no longer want it there.
+            </p>
+            <RemoveSiteForm siteId={siteId} domain={view.domain} />
+          </div>
+        </Section>
+      ) : null}
     </div>
   );
 }

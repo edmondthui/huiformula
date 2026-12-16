@@ -1,5 +1,5 @@
 import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
-import { getCredentialSummary } from "@/lib/ai/credentials";
+import { getActiveKey } from "@/lib/ai/credentials";
 import type { Db } from "@/lib/db/client";
 import type { ArticleStatus } from "@/lib/articles/types";
 import { articleTopics, articles, gscConnections, gscWindows, runs, sites, type RunStatus } from "@/lib/db/schema";
@@ -147,7 +147,7 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
     })),
     hasMore: topics.length > limit,
     latestRun: latest ? { status: latest.status, error: latest.error } : null,
-    hasKey: site ? (await getCredentialSummary(db, site.accountId)) !== null : false,
+    hasKey: site ? (await getActiveKey(db, site.accountId)) !== null : false,
     gscConnected: Boolean(gsc),
     counts,
   };

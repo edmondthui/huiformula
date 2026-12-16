@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_HOUSE_MONTHLY_TOKEN_CAP,
+  NO_AUTO_MODELS,
+  testCredential,
   deleteCredential,
+  getActiveKey,
   getCredentialSummary,
   loadProviderConfig,
   monthlyTokensUsed,
@@ -12,7 +16,7 @@ import {
 import type { ProviderConfig } from "@/lib/ai/providers";
 import { TESTED_MODELS } from "@/lib/ai/tested-models";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, runSteps, runs, sites } from "@/lib/db/schema";
+import { aiCredentials, runSteps, runs, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -301,5 +305,115 @@ describe("recentKeyRuns", () => {
     const s = await mkSite("acc1", "a.com");
     await mkRun(s.id, "paid", 5, new Date("2026-12-05T00:00:00Z"));
     expect((await recentKeyRuns(db, "acc1", 10))[0].estimatedCostUsd).toBeNull();
+  });
+});
+
+describe("HUI's key for a paying account with no key of its own", () => {
+  const HOUSE = { HUI_FREE_PROVIDER: "google", HUI_FREE_MODEL: "gemini-free", HUI_FREE_API_KEY: "AIza-house-key" };
+  const stubHouse = () => Object.entries(HOUSE).forEach(([k, v]) => vi.stubEnv(k, v));
+  const addPayer = async (id = "acc1") => {
+    vi.stubEnv("HUI_BETA_EMAILS", "payer@example.com");
+    await db.insert(user).values({ id, name: "Payer", email: "payer@example.com", emailVerified: true });
+  };
+
+  it("a paying account with no key runs on HUI's key, at HUI's monthly limit", async () => {
+    stubHouse();
+    await addPayer();
+    expect(await loadProviderConfig(db, "acc1", "writer")).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
+    expect(await getActiveKey(db, "acc1")).toEqual({ source: "house", model: "gemini-free", writerModel: null, cap: DEFAULT_HOUSE_MONTHLY_TOKEN_CAP });
+  });
+
+  it("never exposes or stores HUI's key: not in the active-key view, the summary or ai_credentials", async () => {
+    stubHouse();
+    await addPayer();
+    expect(JSON.stringify(await getActiveKey(db, "acc1"))).not.toContain("AIza-house-key");
+    expect(await getCredentialSummary(db, "acc1")).toBeNull();
+    expect(await db.select().from(aiCredentials)).toHaveLength(0);
+    // Saving without a key never borrows HUI's key.
+    expect(await saveCredential(db, "acc1", { ...input, apiKey: undefined }, ok)).toEqual({ ok: false, error: "Enter your API key." });
+  });
+
+  it("HUI_HOUSE_MONTHLY_TOKEN_CAP sets the limit", async () => {
+    stubHouse();
+    vi.stubEnv("HUI_HOUSE_MONTHLY_TOKEN_CAP", "250000");
+    await addPayer();
+    expect((await getActiveKey(db, "acc1"))?.cap).toBe(250_000);
+  });
+
+  it("the owner's own key always wins", async () => {
+    stubHouse();
+    await addPayer();
+    await saveCredential(db, "acc1", { ...input, monthlyTokenCap: 5000 }, ok);
+    expect(await loadProviderConfig(db, "acc1", "default")).toMatchObject({ apiKey: KEY, provider: "openai_compatible" });
+    expect(await getActiveKey(db, "acc1")).toMatchObject({ source: "own", cap: 5000 });
+  });
+
+  it("an account that doesn't pay gets no key", async () => {
+    stubHouse();
+    vi.stubEnv("HUI_BETA_EMAILS", "");
+    await db.insert(user).values({ id: "acc1", name: "Free", email: "free@example.com", emailVerified: true });
+    expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
+    expect(await getActiveKey(db, "acc1")).toBeNull();
+  });
+
+  it("without HUI's key configured, a paying account has no key", async () => {
+    vi.stubEnv("HUI_FREE_PROVIDER", "");
+    await addPayer();
+    expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
+    expect(await getActiveKey(db, "acc1")).toBeNull();
+  });
+});
+
+describe("automatic models", () => {
+  const anthropic = { provider: "anthropic" as const, model: "ignored", writerModel: "ignored-too", apiKey: "sk-ant-key-1234", autoModels: true };
+
+  it("checks the key against both models, then uses the efficient one by default and the strong one for writing", async () => {
+    const validate = vi.fn(ok);
+    expect(await saveCredential(db, "acc1", anthropic, validate)).toEqual({ ok: true });
+    expect(validate.mock.calls.map((c) => c[0]?.model)).toEqual(["claude-haiku-5-5", "claude-opus-5-5"]);
+    expect(await loadProviderConfig(db, "acc1", "default")).toMatchObject({ model: "claude-haiku-5-5" });
+    expect(await loadProviderConfig(db, "acc1", "writer")).toMatchObject({ model: "claude-opus-5-5" });
+    expect(await getCredentialSummary(db, "acc1")).toMatchObject({ autoModels: true, model: "claude-haiku-5-5", writerModel: "claude-opus-5-5" });
+    expect(await getActiveKey(db, "acc1")).toMatchObject({ source: "own", model: "claude-haiku-5-5", writerModel: "claude-opus-5-5" });
+  });
+
+  it("a key that can't reach the stronger model is not saved, and says which model", async () => {
+    const validate = vi.fn(async (cfg?: ProviderConfig) =>
+      cfg?.model === "claude-opus-5-5" ? { ok: false as const, error: "The provider doesn't know this model. Check the model name." } : { ok: true as const },
+    );
+    const res = await saveCredential(db, "acc1", anthropic, validate);
+    expect(res).toEqual({ ok: false, error: "The provider doesn't know this model. Check the model name. (claude-opus-5-5, used for writing)" });
+    expect(await db.select().from(aiCredentials)).toHaveLength(0);
+  });
+
+  it("isn't offered for OpenAI-compatible addresses", async () => {
+    expect(await saveCredential(db, "acc1", { ...input, autoModels: true }, ok)).toEqual({ ok: false, error: NO_AUTO_MODELS });
+  });
+
+  it("turning it off keeps the owner's own choice again", async () => {
+    await saveCredential(db, "acc1", anthropic, ok);
+    await saveCredential(db, "acc1", { provider: "anthropic", model: "claude-sonnet-5-5", writerModel: "", autoModels: false }, ok);
+    expect(await getCredentialSummary(db, "acc1")).toMatchObject({ autoModels: false, model: "claude-sonnet-5-5", writerModel: null });
+  });
+});
+
+describe("testCredential (Test key)", () => {
+  it("tries the typed key on the provider's default model, saving nothing", async () => {
+    const validate = vi.fn(ok);
+    expect(await testCredential({ provider: "anthropic", apiKey: " sk-ant-typed " }, validate)).toEqual({ ok: true });
+    expect(validate).toHaveBeenCalledWith(expect.objectContaining({ provider: "anthropic", apiKey: "sk-ant-typed", model: "claude-haiku-5-5" }));
+    expect(await db.select().from(aiCredentials)).toHaveLength(0);
+  });
+  it("passes the provider's refusal back", async () => {
+    const validate = vi.fn(async () => ({ ok: false as const, error: "The provider rejected this API key." }));
+    expect(await testCredential({ provider: "google", apiKey: "bad" }, validate)).toEqual({ ok: false, error: "The provider rejected this API key." });
+  });
+  it("checks the address and a model name for OpenAI-compatible, before any request", async () => {
+    const validate = vi.fn(ok);
+    expect((await testCredential({ provider: "openai_compatible", apiKey: "k", model: "m" }, validate)).ok).toBe(false);
+    expect((await testCredential({ provider: "openai_compatible", apiKey: "k", baseUrl: "http://x.example", model: "m" }, validate)).ok).toBe(false);
+    expect(await testCredential({ provider: "openai_compatible", apiKey: "k", baseUrl: "https://llm.example.com/v1" }, validate)).toEqual({ ok: false, error: "Enter the model name to test with." });
+    expect(await testCredential({ provider: "anthropic", apiKey: "  " }, validate)).toEqual({ ok: false, error: "Enter your API key." });
+    expect(validate).not.toHaveBeenCalled();
   });
 });

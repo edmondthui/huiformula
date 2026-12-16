@@ -88,10 +88,10 @@ export default function PrivacyPage() {
           reports for you that summarize them (kept for up to 90 days).
         </li>
         <li>
-          <strong>AI topic suggestions:</strong> if you connect your own AI key, we send the Search Console queries your site appears
-          for (with impressions and position) to the AI provider you chose, only to suggest article topics and draft fixes, such as FAQ
-          sections, for that site. That provider
-          handles it under its terms with you. HUI&apos;s own AI model, used for free audits, never receives Search Console data.
+          <strong>AI topic suggestions:</strong> we send the Search Console queries your site appears for (with impressions and
+          position) to the AI model that runs your account, only to suggest article topics and draft fixes, such as FAQ sections, for
+          that site. With your own AI key, that is the provider you chose, which handles it under its terms with you. On a paid plan
+          without your own key, it is HUI&apos;s AI model (see the Google Gemini API below). Free audits never send Search Console data.
         </li>
         <li>
           <strong>What we never do:</strong> change anything in your Search Console account, sell this data, use it for advertising,
@@ -119,8 +119,11 @@ export default function PrivacyPage() {
         <li>Resend: transactional email, such as verification emails.</li>
         <li>Stripe: payments. You enter your card details on Stripe&apos;s page, not ours.</li>
         <li>
-          OpenRouter, which routes requests to Google&apos;s Gemini model, paid for by HUI: AI analysis of samples of the audited
-          site&apos;s public pages for free audits. We never send your password. Your account email is not sent.
+          Google&apos;s Gemini API, through HUI&apos;s own Google account: AI analysis of samples of the audited site&apos;s public pages
+          for free audits, and, for paid accounts that haven&apos;t connected their own AI key, the page content, interview answers and
+          Search Console queries their audits, fixes, topic suggestions and articles need. This runs on Google&apos;s free tier, under
+          which Google may use what it receives to improve its products. Connect your own AI key to keep your data off it. We never send
+          your password. Your account email is not sent.
         </li>
         <li>
           The AI provider you choose with your own key (Anthropic, OpenAI, Google, or another OpenAI-compatible service) receives page
