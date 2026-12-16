@@ -1,0 +1,31 @@
+# HUI's Shopify app configuration (Dev Dashboard app 460680069121, Partner org 5401113).
+# Release with `shopify app deploy` from this folder. The client secret, the IP allowlist,
+# the App Store listing and the pricing plans are not in this file.
+client_id = "49b2f1177f3345f4ead80c401346f443"
+name = "HUI"
+handle = "hui-formula"
+application_url = "https://huiformula.com/api/shopify/install"
+embedded = false
+
+[access_scopes]
+scopes = "write_products,write_content,write_files"
+optional_scopes = [ ]
+use_legacy_install_flow = false
+
+[auth]
+redirect_urls = [ "https://huiformula.com/api/shopify/callback" ]
+
+[webhooks]
+api_version = "2026-10"
+
+  [[webhooks.subscriptions]]
+  topics = [ "app/uninstalled", "app_subscriptions/update" ]
+  uri = "https://huiformula.com/api/shopify/webhooks"
+
+  [[webhooks.subscriptions]]
+  compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
+  uri = "https://huiformula.com/api/shopify/webhooks"
+
+[legal_compliance]
+buyer_privacy_policy_url = "https://huiformula.com/privacy"
+buyer_terms_of_service_url = "https://huiformula.com/terms"
