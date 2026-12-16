@@ -22,7 +22,7 @@ import * as cheerio from "cheerio";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import type { TokenBudget } from "@/lib/ai/budget";
-import { monthlyTokensCommitted } from "@/lib/ai/credentials";
+import { getActiveKey, monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { dbStepRecorder, fixedErrorRecorder, runAiStep, type StepRecorder } from "@/lib/ai/run-ai-step";
 import { estimateTokens } from "@/lib/ai/tokens";
 import { escapeHtml } from "@/lib/connectors/content";
@@ -32,7 +32,7 @@ import { ConnectorError } from "@/lib/connectors/types";
 import { normalizeValue, robotsHides } from "@/lib/connectors/values";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, auditReports, gscWindows, runs } from "@/lib/db/schema";
+import { auditReports, gscWindows, runs } from "@/lib/db/schema";
 import * as P from "./ai-prompts";
 import { checkEditedValue, loadSettledTargets, NOTHING_SETTLED, type SettledTargets } from "./items";
 import type { AiDraft, AiOutcome, AiProposer, ProposalContext } from "./propose";
@@ -498,7 +498,7 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
       const none = (outcome: AiOutcome) => ({ drafts: [] as AiDraft[], outcome });
       const model = opts.model;
       if (!model || ctx.accountId !== opts.accountId) return none("no_key");
-      const [cred] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, opts.accountId));
+      const cred = await getActiveKey(db, opts.accountId);
       if (!cred) return none("no_key");
 
       // What already has an item (deterministic drafts of this run included) is not written again.

@@ -6,7 +6,8 @@ import { GatedTab } from "@/components/site/gated-tab";
 import { ProposeButton } from "@/components/site/propose-button";
 import { QueueItem } from "@/components/site/queue-item";
 import { bulkApproveType } from "@/app/(app)/sites/[siteId]/queue/actions";
-import { getCredentialSummary } from "@/lib/ai/credentials";
+import { HouseKeyNotice } from "@/components/app/house-key-notice";
+import { getActiveKey } from "@/lib/ai/credentials";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { buildProposeState, buildQueueView, parseQueueFilters, STATUS_LABEL, type QueueView } from "@/lib/dashboard/queue";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
@@ -139,7 +140,7 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
   const filters = parseQueueFilters(query);
   // GatedTab already checked; this resolves the owner (whose account holds the AI key) and the site again.
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/queue`);
-  const [view, credential] = await Promise.all([buildQueueView(db, siteId, filters), getCredentialSummary(db, user.id)]);
+  const [view, credential] = await Promise.all([buildQueueView(db, siteId, filters), getActiveKey(db, user.id)]);
   // The no-key notice and the estimate both come from this one credential summary.
   const propose = await buildProposeState(db, siteId, credential, site.url, new Date());
   const message = flash(typeof query.q === "string" ? query.q : undefined, typeof query.n === "string" ? query.n : undefined, typeof query.changed === "string" ? query.changed : undefined);
@@ -162,6 +163,8 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
           </Link>{" "}
           {NO_KEY_COPY}
         </p>
+      ) : credential.source === "house" ? (
+        <HouseKeyNotice />
       ) : null}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

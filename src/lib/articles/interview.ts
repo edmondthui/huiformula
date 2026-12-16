@@ -8,10 +8,10 @@
  * messages, prompts or files.
  */
 import { and, asc, desc, eq, sql } from "drizzle-orm";
-import { monthlyTokensCommitted } from "@/lib/ai/credentials";
+import { getActiveKey, monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { estimateCallTokens } from "@/lib/ai/tokens";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleTopics, articles, interviewMessages, runSteps, runs, sites } from "@/lib/db/schema";
+import { articleTopics, articles, interviewMessages, runSteps, runs, sites } from "@/lib/db/schema";
 import { consumeRateLimit } from "@/lib/http/rate-limit";
 import { INTENTS, type Intent } from "@/lib/topics/types";
 import { INTERVIEW_FAILED_COPY, READY_REPLY_COPY } from "./copy";
@@ -122,7 +122,7 @@ export async function prepareTurn(
   if (row.pausedAt) return refuse("paused");
   if (message !== null && (message.length === 0 || message.length > OWNER_MESSAGE_MAX)) return refuse("too_long");
 
-  const [cred] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, accountId));
+  const cred = await getActiveKey(db, accountId);
   if (!cred) return refuse("no_key");
 
   const transcript = await db

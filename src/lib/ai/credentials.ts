@@ -1,8 +1,9 @@
 import { and, desc, eq, gte, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import { estimateCostUsd } from "@/lib/ai/prices";
 import { isAllowedBaseUrl } from "@/lib/ai/base-url";
-import { BASE_URL_BLOCKED, BASE_URL_PROVIDERS, validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
+import { BASE_URL_BLOCKED, BASE_URL_PROVIDERS, getFreeTierConfig, validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
 import { isTestedModel } from "@/lib/ai/tested-models";
+import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
 import { decryptAndUpgrade, decryptSecret, encryptSecret, maskSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, runSteps, runs, sites, type RunType } from "@/lib/db/schema";
@@ -127,13 +128,63 @@ export async function getCredentialSummary(db: Db, accountId: string): Promise<C
   };
 }
 
+/**
+ * HUI's own key (the free-tier config, a free Google model) as a paying account's fallback; null
+ * when it is not configured. Its error text is never kept: it may name env vars or values.
+ */
+function houseConfig(env: Record<string, string | undefined> = process.env): ProviderConfig | null {
+  try {
+    return getFreeTierConfig(env);
+  } catch {
+    return null;
+  }
+}
+
+/** Default monthly token limit per account on HUI's key; `HUI_HOUSE_MONTHLY_TOKEN_CAP` overrides it. */
+export const DEFAULT_HOUSE_MONTHLY_TOKEN_CAP = 1_000_000;
+
+export function houseMonthlyTokenCap(env: Record<string, string | undefined> = process.env): number {
+  const n = Number(env.HUI_HOUSE_MONTHLY_TOKEN_CAP);
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_HOUSE_MONTHLY_TOKEN_CAP;
+}
+
+/** A paying account (subscription or beta) with no key of its own runs on HUI's key, when one is configured. */
+async function usesHouseKey(db: Db, accountId: string): Promise<boolean> {
+  if (!houseConfig()) return false;
+  return hasPaidAccess(await getAccountEntitlementById(db, accountId));
+}
+
+/**
+ * The key an account's AI work runs on: its own (`own`), else HUI's for a paying account
+ * (`house`), else null. `cap` is the monthly token limit the work is checked against: the owner's
+ * own limit (null: none) or HUI's per-account limit.
+ */
+export interface ActiveKey {
+  source: "own" | "house";
+  model: string;
+  writerModel: string | null;
+  cap: number | null;
+}
+
+export async function getActiveKey(db: Db, accountId: string): Promise<ActiveKey | null> {
+  const row = await findRow(db, accountId);
+  if (row) return { source: "own", model: row.model, writerModel: row.writerModel, cap: row.monthlyTokenCap };
+  if (!(await usesHouseKey(db, accountId))) return null;
+  const house = houseConfig();
+  return house ? { source: "house", model: house.model, writerModel: null, cap: houseMonthlyTokenCap() } : null;
+}
+
+/**
+ * The provider config for an account's AI work: its own key, else HUI's key for a paying account
+ * (see `getActiveKey`), else null. Throws when a stored key can't be decrypted.
+ */
 export async function loadProviderConfig(
   db: Db,
   accountId: string,
   purpose: "default" | "writer",
 ): Promise<ProviderConfig | null> {
   const row = await findRow(db, accountId);
-  if (!row) return null;
+  if (!row) return (await usesHouseKey(db, accountId)) ? houseConfig() : null;
   const { plain: apiKey, upgraded } = decryptAndUpgrade(row.keyEnc, SECRET_CONTEXT.aiKey(accountId));
   if (upgraded) {
     // Lazy re-encryption (legacy v1 or an old key): only if the row still holds what was read.

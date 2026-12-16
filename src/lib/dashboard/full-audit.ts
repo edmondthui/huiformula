@@ -7,16 +7,18 @@
  * reserved runs.
  */
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { loadProviderConfig, monthlyTokensCommitted } from "@/lib/ai/credentials";
+import { getActiveKey, loadProviderConfig, monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { estimateCostUsd } from "@/lib/ai/prices";
 import { BETA_SAMPLE_SIZE, estimateAuditTokenSplit } from "@/lib/audit/estimate";
 import { PAID_AUDIT_TOKEN_BUDGET } from "@/lib/audit/paid";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, runs, sites } from "@/lib/db/schema";
+import { runs, sites } from "@/lib/db/schema";
 import { REAPED_NON_FREE_MESSAGE } from "@/lib/free-audit/reaper";
 
 export interface FullAuditState {
   hasKey: boolean;
+  /** The audit runs on HUI's free key (the owner has none of their own): it costs the owner nothing. */
+  houseKey: boolean;
   /** An audit of this site (any mode) that is queued or running. */
   inProgress: { runId: string } | null;
   /** Expected tokens on the owner's key (the run's budget). */
@@ -45,7 +47,7 @@ export async function auditInProgress(db: Db, siteId: string): Promise<{ runId: 
  * key, so the page shows the no-key copy instead of starting a run that fails. The key itself
  * never leaves this function.
  */
-async function credentialOf(db: Db, accountId: string): Promise<{ model: string; cap: number | null } | null> {
+async function credentialOf(db: Db, accountId: string): Promise<{ model: string; cap: number | null; house: boolean } | null> {
   let model: string;
   try {
     const cfg = await loadProviderConfig(db, accountId, "default");
@@ -54,8 +56,8 @@ async function credentialOf(db: Db, accountId: string): Promise<{ model: string;
   } catch {
     return null;
   }
-  const [row] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, accountId));
-  return row ? { model, cap: row.cap } : null;
+  const key = await getActiveKey(db, accountId);
+  return key ? { model, cap: key.cap, house: key.source === "house" } : null;
 }
 
 /** This month's usage plus in-flight paid runs' unspent budgets plus this audit's budget, over the cap. */
@@ -70,9 +72,11 @@ export async function buildFullAuditState(db: Db, siteId: string, now: Date): Pr
   const split = estimateAuditTokenSplit(BETA_SAMPLE_SIZE);
   return {
     hasKey: cred !== null,
+    houseKey: cred?.house ?? false,
     inProgress,
     tokens: split.input + split.output,
-    costUsd: cred ? estimateCostUsd(cred.model, split.input, split.output) : null,
+    // On HUI's key the owner pays nothing: 0, not the model's list price.
+    costUsd: cred ? (cred.house ? 0 : estimateCostUsd(cred.model, split.input, split.output)) : null,
     overCap: cred ? await overCap(db, site.accountId, cred.cap, now) : false,
   };
 }

@@ -352,7 +352,7 @@ describe("propose state", () => {
     await db.insert(pageSnapshots).values({ runId: audit.id, url: "https://example.com/a/", data: snapshot("https://example.com/a/") });
 
     const noKey = await buildProposeState(db, siteId, null, "https://example.com", NOW);
-    expect(noKey).toEqual({ hasSource: true, recent: false, hasKey: false, tokens: null, costUsd: null });
+    expect(noKey).toEqual({ hasSource: true, recent: false, hasKey: false, houseKey: false, tokens: null, costUsd: null });
 
     const priced = await buildProposeState(db, siteId, { model: "claude-sonnet-5-5", writerModel: null }, "https://example.com", NOW);
     expect(priced.hasKey).toBe(true);

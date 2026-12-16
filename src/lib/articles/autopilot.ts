@@ -4,11 +4,11 @@
  * names only. The outcome is merged into the run's stored readout so it says what was drafted or why not.
  */
 import { and, asc, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
-import { monthlyTokensCommitted } from "@/lib/ai/credentials";
+import { getActiveKey, monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
 import { localDateAndHour } from "@/lib/daily/dispatch";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleTopics, articles, dailyReadouts, runs, sites } from "@/lib/db/schema";
+import { articleTopics, articles, dailyReadouts, runs, sites } from "@/lib/db/schema";
 import { enqueueWriteArticle } from "./enqueue";
 import { articlesCountedThisMonth, markFailed, startArticle } from "./items";
 import { ARTICLE_TOKEN_BUDGET, type AutopilotResult, type AutopilotSkip } from "./types";
@@ -73,7 +73,7 @@ async function decide(
   const entitlement = await getAccountEntitlementById(db, accountId);
   if (row.pausedAt !== null || !hasPaidAccess(entitlement)) return skipped("inactive");
 
-  const [cred] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, accountId));
+  const cred = await getActiveKey(db, accountId);
   if (!cred) return skipped("no_key");
   if (cred.cap !== null && (await monthlyTokensCommitted(db, accountId, now, { excludeRunId: runId })) + ARTICLE_TOKEN_BUDGET > cred.cap) {
     return skipped("token_cap");

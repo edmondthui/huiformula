@@ -192,7 +192,7 @@ describe("QueueItem", () => {
 });
 
 describe("ProposeButton", () => {
-  const state = { hasSource: true, recent: false, hasKey: true, tokens: 12345, costUsd: 0.4567 };
+  const state = { hasSource: true, recent: false, hasKey: true, houseKey: false, tokens: 12345, costUsd: 0.4567 };
 
   it("confirms with the token estimate before starting", () => {
     render(<ProposeButton siteId="s1" state={state} />);

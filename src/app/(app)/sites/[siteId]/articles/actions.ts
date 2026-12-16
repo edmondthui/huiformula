@@ -12,7 +12,7 @@ import { articleTopics, sites } from "@/lib/db/schema";
 import { voiceWait } from "@/lib/dashboard/article";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
 import { enqueueTopics } from "@/lib/topics/enqueue";
-import { getCredentialSummary } from "@/lib/ai/credentials";
+import { getActiveKey } from "@/lib/ai/credentials";
 import { addManualTopic, setTopicIntent, setTopicStatus, topicsRunsSince } from "@/lib/topics/items";
 import { TOPIC_PAGE, TOPIC_PAGE_MAX } from "@/lib/dashboard/topics";
 import { INTENTS, isIntent, TOPIC_KINDS, TOPIC_STATUSES, type Intent, type TopicStatus } from "@/lib/topics/types";
@@ -144,7 +144,7 @@ export async function addTopic(siteId: string, formData: FormData): Promise<void
 export async function suggestMore(siteId: string, filters?: ArticleFilters): Promise<void> {
   const { userId } = await requirePaidOwner(siteId);
   // A direct request without a key would enqueue a run that ends `no_key` and still use a daily slot.
-  if (!(await getCredentialSummary(db, userId))) back(siteId, filters, "no_key");
+  if (!(await getActiveKey(db, userId))) back(siteId, filters, "no_key");
   const runs = await topicsRunsSince(db, siteId, new Date(Date.now() - DAY_MS));
   if (runs.count >= SUGGEST_LIMIT) back(siteId, filters, "limit");
   // The tab shows "suggesting" from this time until a topics run reserved after it has finished.

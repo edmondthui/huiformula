@@ -19,6 +19,8 @@ export const WORKER_ENV = [
   "HUI_FREE_API_KEY",
   "HUI_FREE_BASE_URL",
   "HUI_FREE_DAILY_TOKEN_CAP",
+  // Per-account monthly token limit on HUI's key for paying accounts with no key of their own (src/lib/ai/credentials.ts).
+  "HUI_HOUSE_MONTHLY_TOKEN_CAP",
   // isSiteEntitled() (src/lib/daily/entitlement.ts) gates daily runs on this list in the dispatcher.
   "HUI_BETA_EMAILS",
   "PAGESPEED_API_KEY",

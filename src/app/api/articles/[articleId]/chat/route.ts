@@ -31,7 +31,7 @@ const REFUSAL_STATUS: Record<TurnRefusal, number> = {
 
 const error = (code: string, status: number) => Response.json({ error: code }, { status });
 
-/** The owner's writer model, on their own key (never HUI's). Null when none can be loaded. */
+/** The owner's writer model: their own key, or HUI's free key when a paying owner has none. Null when none can be loaded. */
 async function ownerWriterModel(accountId: string): Promise<LanguageModel | null> {
   try {
     const cfg = await loadProviderConfig(db, accountId, "writer");

@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_HOUSE_MONTHLY_TOKEN_CAP,
   deleteCredential,
+  getActiveKey,
   getCredentialSummary,
   loadProviderConfig,
   monthlyTokensUsed,
@@ -12,7 +14,7 @@ import {
 import type { ProviderConfig } from "@/lib/ai/providers";
 import { TESTED_MODELS } from "@/lib/ai/tested-models";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, runSteps, runs, sites } from "@/lib/db/schema";
+import { aiCredentials, runSteps, runs, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -301,5 +303,61 @@ describe("recentKeyRuns", () => {
     const s = await mkSite("acc1", "a.com");
     await mkRun(s.id, "paid", 5, new Date("2026-12-05T00:00:00Z"));
     expect((await recentKeyRuns(db, "acc1", 10))[0].estimatedCostUsd).toBeNull();
+  });
+});
+
+describe("HUI's key for a paying account with no key of its own", () => {
+  const HOUSE = { HUI_FREE_PROVIDER: "google", HUI_FREE_MODEL: "gemini-free", HUI_FREE_API_KEY: "AIza-house-key" };
+  const stubHouse = () => Object.entries(HOUSE).forEach(([k, v]) => vi.stubEnv(k, v));
+  const addPayer = async (id = "acc1") => {
+    vi.stubEnv("HUI_BETA_EMAILS", "payer@example.com");
+    await db.insert(user).values({ id, name: "Payer", email: "payer@example.com", emailVerified: true });
+  };
+
+  it("a paying account with no key runs on HUI's key, at HUI's monthly limit", async () => {
+    stubHouse();
+    await addPayer();
+    expect(await loadProviderConfig(db, "acc1", "writer")).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
+    expect(await getActiveKey(db, "acc1")).toEqual({ source: "house", model: "gemini-free", writerModel: null, cap: DEFAULT_HOUSE_MONTHLY_TOKEN_CAP });
+  });
+
+  it("never exposes or stores HUI's key: not in the active-key view, the summary or ai_credentials", async () => {
+    stubHouse();
+    await addPayer();
+    expect(JSON.stringify(await getActiveKey(db, "acc1"))).not.toContain("AIza-house-key");
+    expect(await getCredentialSummary(db, "acc1")).toBeNull();
+    expect(await db.select().from(aiCredentials)).toHaveLength(0);
+    // Saving without a key never borrows HUI's key.
+    expect(await saveCredential(db, "acc1", { ...input, apiKey: undefined }, ok)).toEqual({ ok: false, error: "Enter your API key." });
+  });
+
+  it("HUI_HOUSE_MONTHLY_TOKEN_CAP sets the limit", async () => {
+    stubHouse();
+    vi.stubEnv("HUI_HOUSE_MONTHLY_TOKEN_CAP", "250000");
+    await addPayer();
+    expect((await getActiveKey(db, "acc1"))?.cap).toBe(250_000);
+  });
+
+  it("the owner's own key always wins", async () => {
+    stubHouse();
+    await addPayer();
+    await saveCredential(db, "acc1", { ...input, monthlyTokenCap: 5000 }, ok);
+    expect(await loadProviderConfig(db, "acc1", "default")).toMatchObject({ apiKey: KEY, provider: "openai_compatible" });
+    expect(await getActiveKey(db, "acc1")).toMatchObject({ source: "own", cap: 5000 });
+  });
+
+  it("an account that doesn't pay gets no key", async () => {
+    stubHouse();
+    vi.stubEnv("HUI_BETA_EMAILS", "");
+    await db.insert(user).values({ id: "acc1", name: "Free", email: "free@example.com", emailVerified: true });
+    expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
+    expect(await getActiveKey(db, "acc1")).toBeNull();
+  });
+
+  it("without HUI's key configured, a paying account has no key", async () => {
+    vi.stubEnv("HUI_FREE_PROVIDER", "");
+    await addPayer();
+    expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
+    expect(await getActiveKey(db, "acc1")).toBeNull();
   });
 });

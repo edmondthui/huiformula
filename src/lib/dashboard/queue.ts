@@ -436,14 +436,16 @@ export interface ProposeState {
   hasSource: boolean;
   recent: boolean;
   hasKey: boolean;
+  /** The work runs on HUI's free key (the owner has none of their own). */
+  houseKey: boolean;
   /** Expected tokens on the owner's key; null without a key. */
   tokens: number | null;
   /** Estimated USD; null when the model's price is unknown (never 0 for unknown). */
   costUsd: number | null;
 }
 
-/** The owner's models, from `getCredentialSummary` (null: no key). */
-export type ProposeCredential = { model: string; writerModel: string | null } | null;
+/** The account's models, from `getActiveKey` (null: no key; `source` "house": HUI's free key). */
+export type ProposeCredential = { model: string; writerModel: string | null; source?: "own" | "house" } | null;
 
 /**
  * What the confirm step says before "Propose fixes now": the expected tokens of a run on the
@@ -453,12 +455,16 @@ export type ProposeCredential = { model: string; writerModel: string | null } | 
 export async function buildProposeState(db: Db, siteId: string, credential: ProposeCredential, siteUrl: string, now: Date): Promise<ProposeState> {
   const [run, recent] = await Promise.all([latestSourceRun(db, siteId), proposedRecently(db, siteId, now)]);
   const cred = credential;
-  const state: ProposeState = { hasSource: run !== null, recent, hasKey: cred !== null, tokens: null, costUsd: null };
+  const state: ProposeState = { hasSource: run !== null, recent, hasKey: cred !== null, houseKey: cred?.source === "house", tokens: null, costUsd: null };
   if (!run || !cred) return state;
   const [{ findings, snapshots }, settled] = await Promise.all([loadSource(db, run), loadSettledTargets(db, siteId)]);
   // The same filter the proposer uses: what already has an item costs nothing.
   const split = estimateProposalTokenSplit({ findings, snapshots, siteUrl, settled });
   state.tokens = split.input + split.output;
+  if (state.houseKey) {
+    state.costUsd = 0;
+    return state;
+  }
   // Priced at the dearer of the owner's two models; unknown price for either: no estimate.
   const models = [cred.model, ...(cred.writerModel && cred.writerModel !== cred.model ? [cred.writerModel] : [])];
   const costs = models.map((m) => estimateCostUsd(m, split.input, split.output));

@@ -19,7 +19,7 @@ import type { generateText, LanguageModel } from "ai";
 import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { TokenBudget } from "@/lib/ai/budget";
-import { monthlyTokensCommitted } from "@/lib/ai/credentials";
+import { getActiveKey, monthlyTokensCommitted } from "@/lib/ai/credentials";
 import { dbStepRecorder, fixedErrorRecorder, runAiStep } from "@/lib/ai/run-ai-step";
 import { sanitizePlainText } from "@/lib/connectors/sanitize";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
@@ -27,7 +27,7 @@ import { siteSitemapUrls } from "@/lib/crawl/sitemap-urls";
 import { SITEMAP_MAX_URLS } from "@/lib/crawl/sitemap";
 import { isSameSite } from "@/lib/crawl/url";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleTopics, auditReports, gscWindows, pageSnapshots, runs, sites } from "@/lib/db/schema";
+import { articleTopics, auditReports, gscWindows, pageSnapshots, runs, sites } from "@/lib/db/schema";
 import { topicsPrompt, TOPICS_SYSTEM } from "./prompts";
 import { BLOG_LIKE_SQL, IMPROVABLE, isUnderBase, pageKind, samePageKey, slugKey, type PageKind } from "./page-kind";
 import { INTENTS, queryKey, TOPIC_KINDS, TOPIC_LIMITS, type Intent, type TopicKind } from "./types";
@@ -411,7 +411,7 @@ export async function suggestTopics(db: Db, opts: SuggestTopicsOptions): Promise
   const now = opts.now ?? (() => new Date());
   const model = opts.model;
   if (!model) return none("no_key");
-  const [cred] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, opts.accountId));
+  const cred = await getActiveKey(db, opts.accountId);
   if (!cred) return none("no_key");
   // Other queued/running paid runs' unspent budgets count too (not this run's own: TOPICS_TOKEN_BUDGET stands for it).
   if (cred.cap !== null && (await monthlyTokensCommitted(db, opts.accountId, now(), { excludeRunId: opts.runId })) + TOPICS_TOKEN_BUDGET > cred.cap) {

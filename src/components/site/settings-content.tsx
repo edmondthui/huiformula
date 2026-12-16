@@ -11,7 +11,7 @@ import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { INACTIVE_COPY } from "@/lib/billing/copy";
 import Link from "next/link";
 import { Notice } from "@/components/app/ui";
-import { getCredentialSummary } from "@/lib/ai/credentials";
+import { getActiveKey, getCredentialSummary } from "@/lib/ai/credentials";
 import { getConnectionSummary } from "@/lib/connectors/connections";
 import { EXPIRED_MESSAGE, WP_ERROR_COOKIE } from "@/lib/connectors/wp-authorize";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
@@ -134,13 +134,14 @@ export async function SettingsContent({
   }
 
   // Paid-plan sections. Every value passed down is secret-free (summaries and masks only).
-  const [connection, credential, settings] = paid
+  const [connection, credential, settings, activeKey] = paid
     ? await Promise.all([
         getConnectionSummary(db, siteId),
         getCredentialSummary(db, user.id),
         db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId)),
+        getActiveKey(db, user.id),
       ])
-    : [null, null, []];
+    : [null, null, [], null];
   const [writing] = paid
     ? await db
         .select({ interviewsEnabled: sites.interviewsEnabled, articlePublishStatus: sites.articlePublishStatus, articleLanguage: sites.articleLanguage })
@@ -182,6 +183,7 @@ export async function SettingsContent({
           <Section title="AI key" description="HUI writes titles, descriptions and articles on your own key.">
             <AiKeySummary
               summary={credential ? { provider: credential.provider, model: credential.model, keyMask: credential.keyMask } : null}
+              houseKey={activeKey?.source === "house"}
             />
           </Section>
           <Section title="Automatic fixes" description="Fix types HUI may apply without asking you first.">

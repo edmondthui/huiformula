@@ -25,10 +25,11 @@ No real values belong in this file or in the repo. Set them in each platform's d
 | `EMAIL_FROM` | required | required | e.g. `HUI <hello@huiformula.com>`; domain verified in Resend. |
 | `EMAIL_REPLY_TO` | optional | optional | Reply-to address on every email (e.g. `hello@huiformula.com`); omitted when unset. |
 | `HUI_MASTER_KEY` | required | required (listed in `WORKER_ENV`) | base64 of 32 bytes. Vercel encrypts BYOK keys and Search Console refresh tokens (in `/api/gsc/callback`) with it; the worker decrypts them. The values **must be identical**: a mismatch makes every daily run report "Search Console was unavailable today". Generate once, never rotate casually. |
-| `HUI_FREE_PROVIDER` | not used | required | `anthropic`, `google`, `openai` or `openai_compatible`. |
-| `HUI_FREE_MODEL` | not used | required | HUI's cheap model id for free audits. |
-| `HUI_FREE_API_KEY` | not used | required | Provider key for free audits. Never logged; scrubbed from stored errors. |
-| `HUI_FREE_BASE_URL` | not used | only for `openai_compatible` | Provider base URL. |
+| `HUI_FREE_PROVIDER` | required | required | `anthropic`, `google`, `openai` or `openai_compatible`. |
+| `HUI_FREE_MODEL` | required | required | HUI's cheap model id for free audits, and for paying accounts with no AI key of their own. |
+| `HUI_FREE_API_KEY` | required | required | Provider key for free audits and the paying-account fallback. Never logged, never shown, never stored in `ai_credentials`; scrubbed from stored errors. Vercel needs it for the interview chat and to know the fallback exists (unset there = paying accounts without a key see "add your AI key"). |
+| `HUI_FREE_BASE_URL` | only for `openai_compatible` | only for `openai_compatible` | Provider base URL. |
+| `HUI_HOUSE_MONTHLY_TOKEN_CAP` | optional | optional | Per-account monthly token limit on HUI's key for paying accounts with no key of their own. Default 1,000,000. Set the same value in both. |
 | `HUI_FREE_DAILY_TOKEN_CAP` | required | required | Global daily token cap for free audits. Vercel: the gate reserves each new free run against it. Worker: the hourly release starts queued runs under it. Unset/invalid = cap 0: every free audit queues (fail closed; one warning per process). Each free run reserves `FREE_TOKEN_BUDGET` (80,178 tokens today, derived in `src/lib/audit/estimate.ts`), so cap / 80,178 = free audits started per day. |
 | `GSC_GOOGLE_CLIENT_ID` / `GSC_GOOGLE_CLIENT_SECRET` | required for GSC connect | required (token refresh) | Google OAuth client for Search Console (scopes `openid email webmasters.readonly`). Falls back to `GOOGLE_CLIENT_ID/SECRET` when unset. Redirect URI: `https://huiformula.com/api/gsc/callback`. |
 | `HUI_GSC_BETA_EMAILS` | required for GSC connect | not used | Comma-separated emails (case-insensitive) allowed to connect Search Console until Google verifies the app. Everyone else sees "coming soon". |
@@ -283,3 +284,15 @@ Do these in **live mode**, in this order, before the pricing page goes live (dep
 5. **Failed payments.** Dashboard → Settings → Billing → Subscriptions and emails → Manage failed payments: after all payment retries fail, **cancel the subscription** (not "mark as unpaid" or "leave past due"). The webhook mirrors `canceled`, which ends paid access and shows "Reactivate".
 6. **Stripe Tax (not enabled in code).** First register in Edmond's tax jurisdictions in Stripe Tax and wait for an active registration. Only then ship a follow-up change that turns on `automatic_tax` and `customer_update.address: "auto"` in Checkout. Until then no tax is collected, so do not advertise tax-inclusive prices.
 7. **Smoke test** with a real card on the cheapest plan, then refund it (the 14-day guarantee covers this).
+
+### House-key fallback deploy (paying accounts without an AI key)
+
+No migration. A paying account (subscription or beta) with no key in `ai_credentials` now runs
+its AI work on HUI's free-tier key (`HUI_FREE_*`), up to `HUI_HOUSE_MONTHLY_TOKEN_CAP` tokens a
+month, and the app tells them to add their own key for best results. Order:
+
+1. Set `HUI_FREE_PROVIDER`, `HUI_FREE_MODEL`, `HUI_FREE_API_KEY` (and `HUI_FREE_BASE_URL` if
+   `openai_compatible`) in Vercel Production, same values as the worker. Optional:
+   `HUI_HOUSE_MONTHLY_TOKEN_CAP` in both.
+2. Deploy the worker.
+3. Push to main (Vercel deploys).
