@@ -1,6 +1,6 @@
 # HUI — Shopify plans are HUI account plans — Design addendum
 
-Status: **draft, awaiting Edmond's confirmation of the decisions in §2** (2026-12-16). Addendum to `2026-12-15-shopify-connector-design.md` (the "connector spec"). Where the two disagree about billing, this document wins; everything else in the connector spec stands. Implementation plan: `docs/superpowers/plans/2026-12-16-hui-plan-11b-shopify-plan-sync.md`.
+Status: **decisions confirmed by Edmond on 2026-12-16** (D1–D3, D5–D10 as recommended; D4 and D11 changed, see each). Addendum to `2026-12-15-shopify-connector-design.md` (the "connector spec"). Where the two disagree about billing, this document wins; everything else in the connector spec stands. Implementation plan: `docs/superpowers/plans/2026-12-16-hui-plan-11b-shopify-plan-sync.md`.
 
 ## 1. Goal
 
@@ -15,7 +15,9 @@ This replaces the connector spec's Open decision 2 recommendation (one $49 plan 
 
 What is built today (and deployed): a store's Shopify plan pays for that one site at Starter limits; the account's Stripe plan is separate; Shopify-linked sites are left out of every site count. No Shopify plan exists yet in the Partner Dashboard, and one development store is installed, so nothing has to be migrated for customers.
 
-## 2. Decisions (each with a recommended default; Edmond confirms)
+## 2. Decisions (all confirmed by Edmond on 2026-12-16)
+
+D1, D2 (strict), D3, D5, D6, D7, D8, D9 and D10 were confirmed as recommended. **D4** was changed: the paid remainder is honoured after the billing store is uninstalled. **D11** was changed: no trial on the Shopify plans. "Recommended" below reads as "decided" except where a decision says otherwise.
 
 ### D1. Which store carries the plan, and double billing
 
@@ -55,9 +57,16 @@ HUI follows the Partner API's `activeSubscription`, as today:
 - **Downgrade:** Shopify applies a lower-priced plan at the end of the cycle; HUI sees the new tier then (webhook, Settings, daily sweep) and `enforceSiteLimit` pauses the newest sites over the new limit, exactly as a Stripe downgrade does. Nothing is deleted.
 - **Upgrade:** immediate; paused sites that fit again resume.
 - **Cancel:** Shopify keeps the subscription to the end of the cycle; then the account has no plan (or the next store's, or Stripe's). As with a cancelled Stripe plan, sites are not paused, they simply stop running; data is kept.
-- **Uninstall of the billing store:** **recommended:** the account's Shopify plan ends **at once** (today's behaviour: uninstall wipes the tokens, disconnects the site and records the plan as none), even though Shopify bills to the end of the cycle. Disconnect and uninstall copy says so: "Removing HUI from this store ends your HUI plan for all your sites."
+- **Uninstall of the billing store (Edmond's decision, replaces the first draft's "ends at once"):** the account **keeps its plan until the end of the cycle Shopify already billed, then drops.** Shopify itself schedules the subscription to end at the cycle's end on uninstall, so the merchant has paid for that time.
+  - **Where the end date comes from:** every successful Partner API check stores the current cycle's end (`activeSubscription.currentBillingCycle`) on the installation. At uninstall HUI asks the Partner API once more (best effort, no store token needed): "active" → that answer's cycle end; "no subscription" (Shopify ended it at once, for example with a refund) → no remainder; the API fails → the end date stored at the last check. No stored end date, or one in the past → no remainder.
+  - **Where it is kept:** a small account-level record ("plan remainder": account, tier, interval, end date, store name), because uninstall disconnects the site and `shop/redact` deletes the installation 48 hours later. `shop/redact` blanks the store's name and address on the record; the tier and end date (HUI's own billing fact) stay.
+  - **What the remainder gives:** the account's entitlement, exactly as if the store still paid: the tier's site limit and article allowance, daily checks, proposals, the AI key rule, and writes to the account's **other** Shopify stores and WordPress sites. The **uninstalled store's own site** carries on as a plain site (crawl, audits, daily checks, article drafts, fixes shown as manual steps); **nothing is written to that store**: HUI has no token and the connection is disconnected.
+  - **How it ends:** access is checked against the end date on every read, so it stops on time with no job. A daily sweep then deletes ended records and re-applies the site limit (which matters when a lower plan remains, from another store or Stripe).
+  - **One store, one account at a time:** linking that store to a *different* account (after a reinstall) deletes the first account's remainder; relinking it to the same account replaces the remainder with the live plan.
+- **Disconnect in HUI Settings** (the app stays installed and keeps billing): no remainder. The store still pays and can be relinked at any moment, and the Disconnect note says: "This store carries your HUI plan. Disconnecting it ends the plan for your other sites until you connect it again; cancel the store's plan in Shopify if you no longer want it."
+- **Cancel without uninstall:** already honoured: Shopify reports the plan active (with "ends at the end of the cycle") until the cycle ends.
 
-**Cost if wrong:** a merchant who removes the app from the billing store loses the paid remainder on their other sites; Edmond can credit it. Honouring the remainder needs a stored account-level plan with an end date (D7 alternative), roughly one more task.
+**Cost if wrong:** a yearly plan uninstalled in month one leaves the account on that plan for up to eleven more months with no store attached (it was paid for). If Shopify ended the subscription at once and the Partner API could not be asked, HUI may honour a cycle Shopify refunded; Edmond can end a remainder by deleting its record. A merchant who disconnects (not uninstalls) the billing store loses the plan on other sites until relinking.
 
 ### D5. Plan handles, one source of truth, consistency check
 
@@ -81,9 +90,9 @@ Later, without code: a **private** Shopify plan for a named store (for example `
 
 ### D7. Data model
 
-**Recommended:** no account-level billing column. The billing source is derived on every read from `subscriptions` (Stripe) and `shopify_installations` joined through the account's live Shopify links. Migration **0023 `shopify_plan_sync`** adds two columns to `shopify_installations`: `billing_interval` (`month` / `year`, from `billingPeriod`) and `billing_cancel_at_period_end` (boolean, default false). Plan 9's reserved migration moves from 0023 to **0024**.
+**Decided:** the billing source is still **derived** on every read, from `subscriptions` (Stripe), `shopify_installations` joined through the account's live Shopify links, and the new plan-remainder records (D4). There is no account-level "current plan" column to drift. Migration **0023 `shopify_plan_sync`** adds three columns to `shopify_installations` (`billing_interval`, `billing_cancel_at_period_end`, `billing_period_end`) and the table `shopify_plan_remainders`. Plan 9's reserved migration moves from 0023 to **0024**.
 
-**Cost if wrong:** one more join on entitlement reads (small), and no way to honour a paid remainder after uninstall (D4). The alternative is an `account_plans` table written by both the Stripe mirror and the Shopify check; more moving parts and a second place that can drift.
+**Cost if wrong:** one or two more joins on entitlement reads (small). The alternative, an `account_plans` table written by both the Stripe mirror and the Shopify check, is a second place that can drift.
 
 ### D8. The per-site entitlement, Option A, the free AI key
 
@@ -91,7 +100,7 @@ Later, without code: a **private** Shopify plan for a named store (for example `
 - **Option A is withdrawn.** Every site counts toward the account's one plan, Shopify-linked or not. The `shopifyLinkedSite` exclusion goes from `enforceSiteLimit`, "Add a site", the Stripe active-site count and the Agency extra-site quantity.
 - **`shopifyWriteAllowed`** becomes: the account's plan is billed by Shopify (any linked store active), or the owner is on the beta list (D2).
 - **House AI key:** unchanged in effect. An account with paid access from any source (Stripe, Shopify, beta) runs on its own key, or on HUI's free key while it has none, with the same monthly token cap. `hasAnyShopifyPaidSite` is deleted; the rule is now just "has paid access".
-- **Trial:** see D11. A Shopify trial counts as paid.
+- **Trial:** none (D11).
 
 **Cost if wrong:** a Stripe account that linked unbilled stores under Option A (none exist in production) would see those sites start counting.
 
@@ -116,21 +125,20 @@ An account with a Stripe subscription that links a store keeps its Stripe billin
 
 **Cost if wrong:** a Shopify merchant who also wants to pay by card for non-Shopify sites cannot while a store is linked. Leaving the links as they are risks a review rejection under 1.2.
 
-### D11. Free trial on the Shopify plans
+### D11. No free trial on the Shopify plans
 
-The website has **no trial**: the free audit is the trial, and paid plans carry a 14-day money-back promise (a manual Stripe refund). The connector spec recommended a 14-day free trial on Shopify instead, because a Shopify refund is a manual credit; the listing draft marks it "[confirm]".
+**Decided by Edmond (the first draft recommended a 14-day trial):** the Shopify plans have **no free trial**, the same terms as the website: the free audit is the trial, and a merchant who asks within 14 days is refunded **by hand from the Partner Dashboard**. This also supersedes the connector spec's Open decision 2 trial recommendation. Every plan's trial length in the Partner Dashboard is 0 days.
 
-**Recommended: a 14-day free trial on all three Shopify plans; the website stays as it is.** It is what Shopify's best-practice page recommends, it replaces the money-back promise (which cannot be advertised as a guarantee in the listing and would be a manual refund in the Partner Dashboard), and the cost is bounded: trial work runs on the merchant's own AI key, or on HUI's free key under the existing monthly token cap. Shopify remembers used trial days per store for 180 days, and reinstalling does not reset them.
+Consequences: Shopify and website terms are now identical (price, sites, articles, no trial). The listing's pricing section states no trial; it does not advertise the money-back promise as a guarantee (the listing rules forbid guarantees), so the promise lives on huiformula.com and in support replies. Reviewers and other partners still test for free because every public plan is "free for partners and developers" (D9).
 
-**The one place plans then differ between Shopify and the website** is this trial. If Edmond wants identical terms: no trial on Shopify, and refunds within 14 days issued by hand from the Partner Dashboard.
-
-**Cost if wrong:** with a trial, an Agency trial unlocks 10 sites (including non-Shopify sites) for 14 days at no charge, and an account with several stores could run trials one after another; if that is abused, shorten the trial or remove it in the Partner Dashboard (no code). Without a trial, fewer installs convert and Edmond handles refunds by hand.
+**Cost if wrong:** fewer installs convert than with a trial (Shopify's best-practice page suggests one), and each refund is manual. Adding a trial later is a Partner Dashboard change with no code: HUI already treats a Shopify trial as an active plan.
 
 ## 3. Data model
 
-- `shopify_installations`: `+ billing_interval text null` (`"month" | "year"`), `+ billing_cancel_at_period_end boolean not null default false`. `billing_plan` keeps the raw handle; `billing_status` unchanged.
+- `shopify_installations`: `+ billing_interval text null` (`"month" | "year"`), `+ billing_cancel_at_period_end boolean not null default false`, `+ billing_period_end timestamptz null` (end of the cycle Shopify has billed; null when unknown). `billing_plan` keeps the raw handle; `billing_status` unchanged.
+- New table `shopify_plan_remainders`: `id`, `account_id` (not null, indexed), `shop_domain` and `shop_name` (nullable; blanked by `shop/redact`), `plan` (tier), `interval`, `ends_at` (not null), `created_at`. At most one row per account and store. Deleted with the account.
 - No change to `subscriptions`, `sites`, `connections`, `user`.
-- Derived, in code (`src/lib/billing/shopify-account-plan.ts`): the account's Shopify plan = best active store among its live links (D1).
+- Derived, in code (`src/lib/billing/shopify-account-plan.ts`): the account's Shopify plan = the best of its active stores among live links (D1) and its remainders whose `ends_at` is in the future (D4).
 - Combined entitlement: Stripe subscription and Shopify plan both live → the higher tier; equal tiers → Shopify. Beta stays last, as today.
 
 ## 4. Flows
@@ -140,7 +148,7 @@ The website has **no trial**: the free audit is the trial, and paid plans carry 
 3. **Stripe customer links a store.** Link → site counts toward the Stripe plan → reads and proposals work → Apply says "Move your plan to Shopify" → owner picks the same tier in the store → HUI schedules the Stripe plan to end, alerts Edmond → writes work.
 4. **Shopify-plan account on the website.** Billing page shows "Billed by Shopify in <store>"; pricing "Subscribe" leads there, not to Stripe.
 5. **Upgrade / downgrade / cancel** on Shopify's plan page → webhook or welcome link → Partner API re-check → tier change → `enforceSiteLimit`.
-6. **Uninstall the billing store** → plan none at once → next-best store or Stripe plan takes over, else the account has no plan (data kept).
+6. **Uninstall the billing store** → HUI records the remainder (tier, end of the billed cycle) → the account keeps the plan until that date; the store's own site continues as a plain site with no writes → on the end date the next-best store or Stripe plan takes over, else the account has no plan (data kept).
 
 ## 5. Edge cases
 
@@ -152,6 +160,9 @@ The website has **no trial**: the free audit is the trial, and paid plans carry 
 - **Shopify Starter plus Stripe Agency:** the account has Agency (Stripe) and may write to Shopify (a Shopify plan is active). HUI does not auto-end Stripe here because the Shopify tier is lower; the billing page shows both and says which to cancel.
 - **Stripe Agency with 14 sites moves to Shopify Agency:** when Stripe ends, the 4 newest sites pause. The move screen warns before the owner leaves for Shopify.
 - **Linked store, no plan anywhere:** the site exists, nothing runs, Settings shows "Choose a plan in Shopify" (unchanged).
+- **Uninstall, then reinstall and relink before the cycle ends:** the live plan (if the store pays again) replaces the remainder; if the store has no plan yet, the remainder keeps the account's tier and, because it is a Shopify-billed plan, writes to the relinked store work until it ends.
+- **Uninstall with a remainder, then the same store is linked to another account:** the first account's remainder is deleted.
+- **A remainder and a Stripe plan, or another paying store:** the higher tier wins, as everywhere.
 - **Beta accounts:** unchanged (Agency limits, 10 sites, may write without a plan).
 - **Founding Agency discount (Stripe coupon):** not available through Shopify; the move screen says the discount is lost.
 
@@ -160,16 +171,17 @@ The website has **no trial**: the free audit is the trial, and paid plans carry 
 - **Revision table, "Access gate" row:** now "one plan per HUI account, billed by Shopify or Stripe; writes through the app need the plan to be billed by Shopify".
 - **Non-goals:** "mirroring HUI's Pro and Agency tiers inside Shopify" is removed (it is now the design). Usage-based Shopify charges stay a non-goal.
 - **§3 Billing:** "per store" becomes "per account, carried by one store" (D1); "What the plan unlocks" becomes the tier's limits for the whole account; the sentence "That site does not count against the account's Stripe site limit" is deleted.
-- **§9 Data model:** "Entitlement becomes per site" and "Sites paid for through Shopify are left out of the Stripe site count" are deleted; add the two new installation columns.
+- **§9 Data model:** "Entitlement becomes per site" and "Sites paid for through Shopify are left out of the Stripe site count" are deleted; add the three new installation columns and the plan-remainder table.
 - **§10 Settings UI:** the plan line has four states: billing store ("Pro, billed by Shopify" + "Change plan in Shopify"), covered by another store, covered by Stripe but writes locked ("Move your plan to Shopify"), no plan ("Choose a plan in Shopify").
-- **Open decision 2:** superseded by this document. **Open decision 3:** superseded by D2. The ledger's Option A ruling and the "Shopify-paid site gets Starter limits on a Pro account" note are closed by D8.
+- **§3 Billing, "Uninstalling ends the Shopify plan":** becomes "after an uninstall the account keeps its plan until the end of the billed cycle" (D4).
+- **Open decision 2:** superseded by this document, including its trial (D11: none). **Open decision 3:** superseded by D2. The ledger's Option A ruling and the "Shopify-paid site gets Starter limits on a Pro account" note are closed by D8.
 - **Plan 11** Global Constraint "Billing goes through Shopify" keeps its second half (writes need a Shopify-billed plan or beta); Review Focus 6's "a store's Shopify plan never makes another site of the account paid" is reversed.
 
 ## 7. App Store and listing impact
 
-- **Pricing section (4.2.1: "accurate and complete pricing information"):** three plans, monthly and yearly prices, the 14-day trial, and for each plan the site count and articles per site. State plainly: "One plan covers your whole HUI account: this store and your other sites, up to the plan's site count", and "AI work runs on your own AI provider key; your provider bills that usage separately" (already required by the connector spec).
+- **Pricing section (4.2.1: "accurate and complete pricing information"):** three plans, monthly and yearly prices, no free trial, and for each plan the site count and articles per site. State plainly: "One plan covers your whole HUI account: this store and your other sites, up to the plan's site count", and "AI work runs on your own AI provider key; your provider bills that usage separately" (already required by the connector spec).
 - No prices in screenshots, icon or description text (4.2.2, 4.2.3). The Agency "+$19 per extra site" line must **not** appear in the listing: it is not sold through Shopify.
-- **Reviewer path:** the test store picks any plan for free ("free for partners and developers"); the screencast shows Choose plan → back in HUI with the plan active → change plan.
+- **Reviewer path:** the test store picks any plan for free ("free for partners and developers"; there is no trial, D11); the screencast shows Choose plan → back in HUI with the plan active → change plan.
 - **1.2.3 (upgrade and downgrade without support):** met by Shopify's hosted plan page, linked from Settings, the link page and the billing page.
 
 ## 8. Partner Dashboard setup (Edmond)
@@ -178,15 +190,15 @@ App "HUI" (id `460680069121`) → Distribution / App Store listing → Pricing d
 
 | Plan name | Handle | Visibility | Monthly | Yearly | Free trial | Free for partners and developers | Welcome link |
 |---|---|---|---|---|---|---|---|
-| Starter | `starter` | Public | $49 | $490 | 14 days (D11) | Yes | `https://huiformula.com/api/shopify/billing/return` |
-| Pro | `pro` | Public | $129 | $1,290 | 14 days | Yes | `https://huiformula.com/api/shopify/billing/return` |
-| Agency | `agency` | Public | $279 | $2,790 | 14 days | Yes | `https://huiformula.com/api/shopify/billing/return` |
+| Starter | `starter` | Public | $49 | $490 | 0 days (none) | Yes | `https://huiformula.com/api/shopify/billing/return` |
+| Pro | `pro` | Public | $129 | $1,290 | 0 days (none) | Yes | `https://huiformula.com/api/shopify/billing/return` |
+| Agency | `agency` | Public | $279 | $2,790 | 0 days (none) | Yes | `https://huiformula.com/api/shopify/billing/return` |
 | Internal | `internal` | Private (stores Edmond names) | $0 | – | none | – | `https://huiformula.com/api/shopify/billing/return` |
 
 Steps:
 1. For each public plan choose "monthly with a yearly discount"; enter the yearly price above (2 months free); default billing frequency **Yearly** (matches the website's annual-first toggle); currency USD.
 2. Plan descriptions / feature lines (copy from `shopifyListingPlans()`): Starter "1 site, 8 articles per site per month"; Pro "5 sites, 20 articles per site per month"; Agency "10 sites, 30 articles per site per month" (the same numbers as `plans.ts` and the listing draft `docs/shopify/app-store-listing.md`). Add to each: "Covers your whole HUI account. AI usage is billed by your own AI provider."
-3. No usage charges on any plan.
+3. No usage charges and **no free trial (trial days = 0)** on any plan. A refund within 14 days is issued by hand from the Partner Dashboard.
 4. Check the handle Shopify shows for each plan after saving. If it differs from the table (for example a generated suffix), tell the builder before the code ships: the handle map is one constant.
 5. Confirm `SHOPIFY_APP_HANDLE` in Vercel and Trigger.dev matches the app handle in the plan page URL.
 6. On the development store open `https://admin.shopify.com/store/<store>/charges/<app handle>/pricing_plans`, choose Pro, and confirm HUI's billing page says "Pro, billed by Shopify in <store>" with 5 sites. Change to Starter and to Agency; cancel; compare every price with `https://huiformula.com/pricing`.
@@ -196,4 +208,4 @@ Steps:
 
 Delivered by plan 11b, deploy order migration → worker → web, before any public plan is saved in the Partner Dashboard (until then every store's answer is "none" and nothing changes for anyone).
 
-Done when, on the development store: buying Pro makes the account Pro with 5 sites; a second linked store needs no plan; a WordPress site added to the same account runs on that plan; Agency refuses an eleventh site with the D6 message; a downgrade pauses the newest sites and an upgrade resumes them; the website's billing page offers no Stripe checkout to that account, and no link in the signed-in app leads a Shopify-route account to `/pricing`; a Stripe-only account cannot apply to a store until its plan is moved; and `pnpm test` is green.
+Done when, on the development store: buying Pro makes the account Pro with 5 sites; a second linked store needs no plan; a WordPress site added to the same account runs on that plan; Agency refuses an eleventh site with the D6 message; a downgrade pauses the newest sites and an upgrade resumes them; uninstalling the billing store leaves the plan in place until the end of the billed cycle and then drops it; the website's billing page offers no Stripe checkout to that account, and no link in the signed-in app leads a Shopify-route account to `/pricing`; a Stripe-only account cannot apply to a store until its plan is moved; and `pnpm test` is green.

@@ -17,7 +17,7 @@ and the default this draft follows:
 | # | Decision | Used here |
 | --- | --- | --- |
 | 1 | Standalone or embedded | Recommended default: **standalone**. Risk noted under 2.2.2 below. |
-| 2 | Shopify plans and prices | **Overridden by Edmond on 2026-12-16:** Starter / Pro / Agency at website prices (see Pricing). Trial: the spec's recommended 14-day free trial, marked [confirm]. |
+| 2 | Shopify plans and prices | **Overridden by Edmond on 2026-12-16:** Starter / Pro / Agency at website prices (see Pricing). Trial: **none**, decided by Edmond on 2026-12-16 (same terms as the website; refunds by hand from the Partner Dashboard). |
 | 3 | Stores of accounts already paying through Stripe | Superseded by the new rule "a plan bought in a store is the account's plan"; details wait for the plan-sync design [confirm]. |
 | 4 | Reviewer test account and AI key | Recommended default: dedicated test account carrying an AI key paid by HUI with a low monthly cap. Note: the code already gives a paying account with no key HUI's free house model (see Pricing), so the key is a safety margin, not a necessity. |
 | 6 | Listing name | Recommended default: **"HUI: SEO Fixes & Blog Posts"** (27 characters), configuration name stays "HUI" (shares the word, 4.1.1). |
@@ -176,7 +176,7 @@ Shared text for every plan (the "additional charges" field):
 > Until you add a key, HUI runs your AI work on its own free AI model, up to a monthly limit, at no extra charge.
 
 Notes for Edmond, not for the listing:
-- **Free trial [confirm]:** the spec recommends a 14-day free trial on Shopify in place of the website's 14-day money-back promise (a Shopify refund is a manual credit). The website has no trial. Choose one; Shopify's best-practice page also recommends a 14-day trial.
+- **Free trial:** none (Edmond, 2026-12-16). Same terms as the website: no trial; a refund within 14 days is issued by hand from the Partner Dashboard. Do not word it as a guarantee in the listing. Set trial days to 0 on every plan.
 - **Agency capped at 10 sites through Shopify [confirm]:** on Stripe, Agency has no ceiling (+USD 19 per extra site). Through Shopify it is 10, per Edmond. Whether an Agency store can add extra sites via a usage charge is for the plan-sync design.
 - **"Sites of any kind" [confirm]:** today the code bills a Shopify-linked site per store and leaves it out of the Stripe count (`overview.tsx` ShopifyBilled: "Each store pays for its own site"). The account-wide rule needs the plan-sync design and code before the listing can say it. Until then, the honest line is "Your plan covers this store."
 - **Plan name "Agency" [Edmond]:** a plan name is not agency matching (1.1.14), but a reviewer reading "Agency" next to the website's done-for-you offer may ask. Keep it to match the website, or rename on Shopify only.
@@ -268,7 +268,7 @@ Avoid in every image: the Snack Plushies store, its numbers, any ranking or traf
 
 1. Run Shopify's AI self-review (Shopify AI Toolkit: "Review my app against the Shopify App Store requirements") and add its findings to Part 1.
 2. Decide the 1.2 fix: hide every Stripe "Choose a plan / Upgrade / See plans" link from accounts whose plan comes from Shopify (Part 1, row 1.2); this waits on the plan-sync design.
-3. Set up Shopify App Pricing: Starter, Pro, Agency, monthly and annual, each "Free for partners and developers"; choose trial or no trial; keep the private USD 0 plan for your own stores.
+3. Set up Shopify App Pricing: Starter, Pro, Agency, monthly and annual, each "Free for partners and developers"; no free trial (trial days = 0); keep the private USD 0 plan for your own stores.
 4. Create the test account (verified email, password sign-in, capped AI key); put the credentials only in the submission form; check it from a clean browser on submission day; note in the runbook that it must keep working after publication.
 5. Turn on IP allowlist enforcement and re-test against recent traffic.
 6. Set the emergency developer contact and the app submission email; add `noreply@shopify.com` to allowed senders; confirm the registration fee is paid and public distribution is active.
