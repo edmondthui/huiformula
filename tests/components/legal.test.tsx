@@ -39,6 +39,19 @@ describe("legal pages", () => {
     expect(screen.queryByText(/until you delete the site/)).toBeNull();
   });
 
+  it("the privacy page names Shopify: store address and name, encrypted access, no customer or order data, deletion after uninstall", () => {
+    render(<PrivacyPage />);
+    const stored = screen.getByText(/^Shopify connection:/).closest("li")!.textContent!;
+    expect(stored).toMatch(/store's address/);
+    expect(stored).toMatch(/name/);
+    expect(stored).toMatch(/access to the store, encrypted at rest/);
+    expect(stored).toMatch(/never reads customer or order data/);
+    expect(screen.getByText(/^Your Shopify store: if you connect it, we send it the changes and articles you approve/)).toBeTruthy();
+    const kept = screen.getByText(/When you remove HUI from your Shopify store/).textContent!;
+    expect(kept).toMatch(/delete HUI's access to it at once/);
+    expect(kept).toMatch(/48 hours later/);
+  });
+
   it("renders the terms of service", () => {
     render(<TermsPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Terms of Service" })).toBeTruthy();

@@ -1,6 +1,6 @@
 import { and, count, eq, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
-import { runs, sites } from "@/lib/db/schema";
+import { runs, shopifyInstallations, sites } from "@/lib/db/schema";
 import { getAccountEntitlement } from "@/lib/billing/entitlement";
 import { PLANS } from "@/lib/billing/plans";
 import { siteLockKey } from "@/lib/billing/site-limit";
@@ -15,6 +15,8 @@ export { BETA_MAX_SITES } from "@/lib/billing/plans";
 
 export type AddSiteDecision =
   | { kind: "started"; siteId: string; runId: string }
+  /** Added from a Shopify store pass for an account HUI doesn't pay an audit for: the site, no run. */
+  | { kind: "added"; siteId: string }
   | { kind: "queued"; siteId: string; runId: string }
   | { kind: "denied"; reason: "no_plan" | "email_unverified" | "invalid_url" | "already_added" | "confirm_extra_site"; siteId?: string }
   /** `limit` is the plan's site count, for "Your plan includes N sites." */
@@ -36,6 +38,14 @@ export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason
  * each site past the 10 included is billed: the owner must confirm (`confirmExtraSite`), and after
  * commit `syncExtraSites` updates the Stripe quantity. A failed sync is logged and the site stays;
  * the nightly sweep repairs the quantity.
+ *
+ * `viaShopify`: the store's own domain, added from the Shopify link page. The caller has checked
+ * the store pass; here the store must be installed and the address must be its primary domain or
+ * its myshopify address (else `invalid_url`). The account needs no plan for it and the site is
+ * outside the Stripe site count (it is billed by Shopify), so `no_plan`, `site_limit` and the
+ * Agency extra-site charge don't apply; the duplicate check under the lock still does. The first
+ * audit runs on HUI's key only for an account that has a plan or beta access; otherwise the site
+ * waits for its daily check.
  */
 export async function addSite(args: {
   db: Db;
@@ -48,10 +58,12 @@ export async function addSite(args: {
   confirmExtraSite?: boolean;
   /** Sets the Agency extra-site quantity in Stripe after a committed add. */
   syncExtraSites?: (accountId: string) => Promise<void>;
+  /** The store this site is added for, from a verified store pass (see above). */
+  viaShopify?: { shop: string };
 }): Promise<AddSiteDecision> {
-  const { db, user, rawUrl, now, dailyTokenCap, enqueue, confirmExtraSite = false, syncExtraSites } = args;
+  const { db, user, rawUrl, now, dailyTokenCap, enqueue, confirmExtraSite = false, syncExtraSites, viaShopify } = args;
   if (!user.emailVerified) return { kind: "denied", reason: "email_unverified" };
-  if ((await getAccountEntitlement(db, user)).source === "none") return { kind: "denied", reason: "no_plan" };
+  if (!viaShopify && (await getAccountEntitlement(db, user)).source === "none") return { kind: "denied", reason: "no_plan" };
 
   let target: ReturnType<typeof normalizeInputUrl>;
   try {
@@ -60,33 +72,39 @@ export async function addSite(args: {
     if (err instanceof InvalidUrlError) return { kind: "denied", reason: "invalid_url" };
     throw err;
   }
+  if (viaShopify && !(await isStoreDomain(db, viaShopify.shop, target.domain))) return { kind: "denied", reason: "invalid_url" };
 
   const day = utcDay(now);
   type TxResult =
     | { denied: Extract<AddSiteDecision, { kind: "denied" }> }
-    | { siteId: string; runId: string; reserved: boolean; billedExtra: boolean };
+    | { siteId: string; runId: string | null; reserved: boolean; billedExtra: boolean };
   const result = await db.transaction(async (tx): Promise<TxResult> => {
     // Serialise one account's adds (and enforceSiteLimit) so the limit and duplicate checks cannot be raced past.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${siteLockKey(user.id)}))`);
     // Re-read under the lock: a webhook may have changed the plan since the check above.
     const entitlement = await getAccountEntitlement(tx as unknown as Db, user);
-    if (entitlement.source === "none") return { denied: { kind: "denied", reason: "no_plan" } };
+    if (!viaShopify && entitlement.source === "none") return { denied: { kind: "denied", reason: "no_plan" } };
     const [existing] = await tx
       .select({ id: sites.id })
       .from(sites)
       .where(and(eq(sites.accountId, user.id), eq(sites.domain, target.domain)));
     if (existing) return { denied: { kind: "denied", reason: "already_added", siteId: existing.id } };
-    const [{ n }] = await tx.select({ n: count() }).from(sites).where(eq(sites.accountId, user.id));
-    if (entitlement.siteLimit !== null && n >= entitlement.siteLimit) {
-      return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit } };
+    let billedExtra = false;
+    if (!viaShopify) {
+      const [{ n }] = await tx.select({ n: count() }).from(sites).where(eq(sites.accountId, user.id));
+      if (entitlement.siteLimit !== null && n >= entitlement.siteLimit) {
+        return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit } };
+      }
+      billedExtra = entitlement.source === "subscription" && entitlement.siteLimit === null && n >= PLANS.agency.includedSites;
+      if (billedExtra && !confirmExtraSite) return { denied: { kind: "denied", reason: "confirm_extra_site" } };
     }
-    const billedExtra = entitlement.source === "subscription" && entitlement.siteLimit === null && n >= PLANS.agency.includedSites;
-    if (billedExtra && !confirmExtraSite) return { denied: { kind: "denied", reason: "confirm_extra_site" } };
 
     const [site] = await tx
       .insert(sites)
       .values({ accountId: user.id, url: target.startUrl, domain: target.domain, createdAt: now })
       .returning({ id: sites.id });
+    // No audit on HUI's own key for an account that pays HUI nothing (a Shopify-only merchant).
+    if (entitlement.source === "none") return { siteId: site.id, runId: null, reserved: false, billedExtra: false };
     const [run] = await tx
       .insert(runs)
       .values({ siteId: site.id, type: "audit", mode: "beta", status: "queued", tokenBudget: BETA_TOKEN_BUDGET })
@@ -98,6 +116,7 @@ export async function addSite(args: {
 
   if ("denied" in result) return result.denied;
   const { siteId, runId } = result;
+  if (runId === null) return { kind: "added", siteId };
   if (result.billedExtra && syncExtraSites) {
     try {
       await syncExtraSites(user.id);
@@ -117,4 +136,18 @@ export async function addSite(args: {
     return { kind: "queued", siteId, runId };
   }
   return { kind: "started", siteId, runId };
+}
+
+/** Same rule as `normalizeWpUrl`: lowercase, no trailing dot, no leading `www.`. */
+const bareHost = (host: string) => host.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+
+/** True when `domain` is the installed store's primary domain or its myshopify address. */
+async function isStoreDomain(db: Db, shop: string, domain: string): Promise<boolean> {
+  const [install] = await db
+    .select({ status: shopifyInstallations.status, shopDomain: shopifyInstallations.shopDomain, primaryHost: shopifyInstallations.shopPrimaryHost })
+    .from(shopifyInstallations)
+    .where(eq(shopifyInstallations.shopDomain, shop));
+  if (!install || install.status !== "active") return false;
+  const hosts = [install.shopDomain, install.primaryHost].filter((h): h is string => !!h).map(bareHost);
+  return hosts.includes(bareHost(domain));
 }

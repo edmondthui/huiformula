@@ -1,6 +1,7 @@
-import { disconnectWp } from "@/app/(app)/sites/[siteId]/settings/actions";
-import { Button } from "@/components/ui/button";
-import { PLUGIN_MISSING_MESSAGE, type ConnectionSummary, type WordPressSummary } from "@/lib/connectors/connections";
+import { checkShopifyAction, disconnectShopifyAction, disconnectWp } from "@/app/(app)/sites/[siteId]/settings/actions";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { PLUGIN_MISSING_MESSAGE, type ConnectionSummary, type ShopifySummary, type WordPressSummary } from "@/lib/connectors/connections";
+import { connectionStoppedMessage } from "@/lib/connectors/platform-copy";
 import type { SeoPlugin } from "@/lib/connectors/wordpress";
 import { CHANGE_TYPE_LABEL, CHANGE_TYPES, SITE_WIDE, type ChangeType } from "@/lib/queue/types";
 import { ConnectWpForm } from "./connect-wp-form";
@@ -22,6 +23,25 @@ export const PLUGIN_ZIP = "/downloads/hui-connector.zip";
  * (`siteTarget()` with a `fromPath`) rather than one post or page.
  */
 export const WHOLE_SITE_TYPES: ChangeType[] = [...SITE_WIDE, "redirect"];
+
+export const SHOPIFY_INSTALL_COPY =
+  "Run a Shopify store? Install HUI from the Shopify App Store. Shopify asks you to approve it, then brings you back here. Nothing changes in your store until you approve it.";
+export const SHOPIFY_NOT_LISTED_COPY = "HUI for Shopify isn't in the Shopify App Store yet.";
+export const SHOPIFY_DISCONNECT_NOTE =
+  "Disconnecting here doesn't remove the app or stop its Shopify charge. To do that, remove HUI under Apps in your Shopify admin.";
+/** What a Shopify connection's one-click types apply to, as the card groups them. */
+const SHOPIFY_GROUPS = ["Products", "Collections", "Pages", "Blog posts"] as const;
+
+/** The public App Store listing (`SHOPIFY_APP_LISTING_URL`); null when unset or not an https address. */
+function shopifyListingUrl(): string | null {
+  const raw = process.env.SHOPIFY_APP_LISTING_URL?.trim();
+  if (!raw) return null;
+  try {
+    return new URL(raw).protocol === "https:" ? raw : null;
+  } catch {
+    return null;
+  }
+}
 
 const SEO_PLUGIN_LABEL: Record<SeoPlugin, string> = {
   yoast: "Yoast SEO",
@@ -74,6 +94,77 @@ function TypeList({ label, types }: { label: string; types: ChangeType[] }) {
   );
 }
 
+/**
+ * How to connect a Shopify store: from the Shopify App Store only (install starts in Shopify, and
+ * HUI never asks for a store address).
+ */
+function ShopifyInstall() {
+  const listing = shopifyListingUrl();
+  return (
+    <div className="space-y-3 border-t border-ink-700/80 pt-5">
+      <h3 className="text-sm font-semibold text-fog-100">Connect Shopify</h3>
+      {listing ? (
+        <>
+          <p className="text-sm text-fog-300">{SHOPIFY_INSTALL_COPY}</p>
+          <a href={listing} rel="noopener" className={buttonVariants({ variant: "outline" })}>Install HUI from the Shopify App Store</a>
+        </>
+      ) : (
+        <p className="text-sm text-fog-400">{SHOPIFY_NOT_LISTED_COPY}</p>
+      )}
+    </div>
+  );
+}
+
+function StatusLine({ ok }: { ok: boolean }) {
+  return ok ? (
+    <span className="inline-flex items-center gap-1.5 text-emerald-300"><span aria-hidden className="size-1.5 rounded-full bg-emerald-400" />Connected</span>
+  ) : (
+    <span className="inline-flex items-center gap-1.5 text-rose-300"><span aria-hidden className="size-1.5 rounded-full bg-rose-400" />Not working</span>
+  );
+}
+
+/** A live Shopify link (working or broken). Takes only the secret-free summary. */
+function ShopifyConnected({ siteId, live }: { siteId: string; live: ShopifySummary }) {
+  const types = ordered(live.capabilities);
+  return (
+    <div className="space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm [&_dd]:text-fog-100">
+        <dt className="text-fog-400">Status</dt>
+        <dd><StatusLine ok={live.status === "active"} /></dd>
+        <dt className="text-fog-400">Shopify store</dt>
+        <dd>{live.shopName ?? live.shopDomain}</dd>
+        <dt className="text-fog-400">Store address</dt>
+        <dd className="break-all font-mono">{live.shopDomain}</dd>
+        <dt className="text-fog-400">Last checked</dt>
+        <dd>{formatDate(live.lastCheckedAt)}</dd>
+      </dl>
+      {live.status === "error" ? (
+        <p role="alert" className="text-sm text-rose-300">{live.lastError ?? connectionStoppedMessage("shopify")}</p>
+      ) : (
+        <div className="space-y-3">
+          <h3 className="text-sm font-semibold text-fog-100">One-click fixes</h3>
+          {types.length === 0 ? (
+            <p className="text-sm text-fog-400">{MANUAL_COPY}</p>
+          ) : (
+            SHOPIFY_GROUPS.map((g) => <TypeList key={g} label={g} types={types} />)
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {live.status === "active" ? (
+          <form action={checkShopifyAction.bind(null, siteId)}>
+            <Button type="submit" variant="outline" size="sm">Check now</Button>
+          </form>
+        ) : null}
+        <form action={disconnectShopifyAction.bind(null, siteId)}>
+          <Button type="submit" variant="outline" size="sm">Disconnect</Button>
+        </form>
+      </div>
+      <p className="text-sm text-fog-400">{SHOPIFY_DISCONNECT_NOTE}</p>
+    </div>
+  );
+}
+
 function DisconnectForm({ siteId }: { siteId: string }) {
   return (
     <form action={disconnectWp.bind(null, siteId)}>
@@ -83,22 +174,30 @@ function DisconnectForm({ siteId }: { siteId: string }) {
 }
 
 /**
- * Settings → Connection. Takes only the secret-free `ConnectionSummary`. Manual (or
- * disconnected): the connect form. Connected: what the connection can do. Broken: the error,
- * the form to connect again, and Disconnect.
+ * Settings → Connection. Takes only the secret-free `ConnectionSummary`. No live connection
+ * (manual, or disconnected): the WordPress form and the Shopify install block, with the reason a
+ * store link was cut. Connected: what the connection can do. Broken: the error, a way back, and
+ * Disconnect. A live Shopify link never shows the WordPress form.
  */
 export function ConnectionCard({ siteId, siteUrl, summary }: { siteId: string; siteUrl: string; summary: ConnectionSummary | null }) {
-  // Only a WordPress connection is shown here so far; the Shopify block comes with the link page.
+  if (summary?.platform === "shopify" && summary.status !== "disconnected") return <ShopifyConnected siteId={siteId} live={summary} />;
   const wp = summary?.platform === "wordpress" ? summary : null;
   const live = wp && wp.status !== "disconnected" ? wp : null;
 
   if (!live) {
+    const cut = summary?.platform === "shopify" ? summary : null;
     return (
       <div className="space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5">
+        {cut ? (
+          <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">
+            {cut.lastError ?? `Shopify store ${cut.shopDomain} is disconnected.`}
+          </p>
+        ) : null}
         <p className="text-sm">{MANUAL_COPY}</p>
         <h3 className="text-sm font-semibold text-fog-100">Connect WordPress</h3>
         <ConnectWpForm siteId={siteId} defaultUrl={wp?.wpUrl ?? siteUrl} defaultUser={wp?.wpUser ?? ""} />
         <PluginDownload />
+        <ShopifyInstall />
       </div>
     );
   }

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { WordPressSummary } from "@/lib/connectors/connections";
+import type { ConnectionSummary, ShopifySummary, WordPressSummary } from "@/lib/connectors/connections";
 import type { ChangeType } from "@/lib/queue/types";
 
 const connectWp = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; wpUrl?: string; wpUser?: string }> => ({})));
@@ -9,6 +9,8 @@ vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({
   connectWp,
   startWpConnect,
   disconnectWp: vi.fn(),
+  disconnectShopifyAction: vi.fn(),
+  checkShopifyAction: vi.fn(),
   saveAutoTypes: vi.fn(),
 }));
 
@@ -30,7 +32,7 @@ const connected = (over: Partial<WordPressSummary> = {}): WordPressSummary => ({
 });
 /** The one-click address field is first; the manual form's (inside "instead") second. */
 const addressFields = () => screen.getAllByLabelText("WordPress address") as HTMLInputElement[];
-const card = (summary: WordPressSummary | null) =>
+const card = (summary: ConnectionSummary | null) =>
   render(<ConnectionCard siteId="s1" siteUrl="https://shop.example/" summary={summary} />);
 
 describe("ConnectionCard", () => {
@@ -133,6 +135,90 @@ describe("ConnectionCard", () => {
     expect(screen.getByText("WordPress didn't accept that username and application password.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Connect WordPress" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+  });
+});
+
+describe("ConnectionCard (Shopify)", () => {
+  const LISTING = "https://apps.shopify.com/hui";
+  const SHOPIFY_TYPES: ChangeType[] = ["seo_title", "meta_description", "content_edit", "broken_link_fix", "internal_link", "image_alt"];
+  const store = (over: Partial<ShopifySummary> = {}): ShopifySummary => ({
+    platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", shopName: "HUI Dev Test",
+    capabilities: SHOPIFY_TYPES, lastCheckedAt: new Date("2026-12-14T09:00:00Z"), lastError: null, note: null,
+    ...over,
+  });
+
+  it("an unconnected site shows the App Store link and no store address field", () => {
+    vi.stubEnv("SHOPIFY_APP_LISTING_URL", LISTING);
+    card(null);
+    expect(
+      screen.getByText(
+        "Run a Shopify store? Install HUI from the Shopify App Store. Shopify asks you to approve it, then brings you back here. Nothing changes in your store until you approve it.",
+      ),
+    ).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Install HUI from the Shopify App Store" });
+    expect(link.getAttribute("href")).toBe(LISTING);
+    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(screen.queryByLabelText(/store/i)).toBeNull();
+    expect(screen.queryByPlaceholderText(/myshopify/i)).toBeNull();
+    // The WordPress form is still there.
+    expect(screen.getByRole("button", { name: "Connect WordPress" })).toBeTruthy();
+    vi.unstubAllEnvs();
+  });
+
+  it("shows the not-available line when the listing URL is unset", () => {
+    vi.stubEnv("SHOPIFY_APP_LISTING_URL", "");
+    card(null);
+    expect(screen.getByText("HUI for Shopify isn't in the Shopify App Store yet.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Install HUI from the Shopify App Store" })).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
+  it("a live WordPress connection shows no Shopify block", () => {
+    vi.stubEnv("SHOPIFY_APP_LISTING_URL", LISTING);
+    card(connected());
+    expect(screen.queryByRole("link", { name: "Install HUI from the Shopify App Store" })).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
+  it("a connected store shows no token and the four groups", () => {
+    const { container } = card(store());
+    expect(screen.getByText("HUI Dev Test")).toBeTruthy();
+    expect(screen.getByText("hui-dev-test.myshopify.com")).toBeTruthy();
+    expect(screen.getByText("Connected")).toBeTruthy();
+    for (const group of ["Products", "Collections", "Pages", "Blog posts"]) {
+      const items = within(screen.getByRole("list", { name: group })).getAllByRole("listitem").map((li) => li.textContent);
+      expect(items).toContain("SEO title");
+      expect(items).toContain("Image alt text");
+    }
+    expect(screen.getByText(/Dec 14, 2026/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check now" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Disconnecting here doesn't remove the app or stop its Shopify charge. To do that, remove HUI under Apps in your Shopify admin.",
+      ),
+    ).toBeTruthy();
+    // Never the WordPress form, never a token.
+    expect(screen.queryByRole("button", { name: "Connect WordPress" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Install HUI from the Shopify App Store" })).toBeNull();
+    expect(container.innerHTML).not.toMatch(/shpat_|shprt_/);
+  });
+
+  it("a broken store link shows its error and Disconnect, never the WordPress form", () => {
+    card(store({ status: "error", lastError: "Shopify didn't accept HUI's access. Open HUI from Apps in your Shopify admin to reconnect." }));
+    expect(screen.getByText("Not working")).toBeTruthy();
+    expect(screen.getByText("Shopify didn't accept HUI's access. Open HUI from Apps in your Shopify admin to reconnect.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect WordPress" })).toBeNull();
+  });
+
+  it("shows the removed-from-store message after an uninstall", () => {
+    vi.stubEnv("SHOPIFY_APP_LISTING_URL", LISTING);
+    card(store({ status: "disconnected", capabilities: [], lastError: "HUI was removed from this Shopify store." }));
+    expect(screen.getByText("HUI was removed from this Shopify store.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Install HUI from the Shopify App Store" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+    vi.unstubAllEnvs();
   });
 });
 

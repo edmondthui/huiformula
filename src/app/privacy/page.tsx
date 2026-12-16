@@ -40,6 +40,11 @@ export default function PrivacyPage() {
           encrypted at rest, plus the plugin version and which SEO plugin it runs.
         </li>
         <li>
+          <strong>Shopify connection:</strong> if you install HUI in your Shopify store, the store&apos;s address (its myshopify.com
+          address and main domain) and name, and HUI&apos;s access to the store, encrypted at rest. HUI reads and changes your products,
+          collections, pages, blog posts and their images only. It never reads customer or order data from Shopify.
+        </li>
+        <li>
           <strong>Site monitoring and changes:</strong> snapshots of your site&apos;s public pages from each daily check, a history of what
           changed between checks, and every change HUI proposes or makes, with the value before and after so it can be undone, who
           approved it and when, and which change types you let HUI apply automatically.
@@ -125,6 +130,7 @@ export default function PrivacyPage() {
         <li>Google PageSpeed Insights API: we send it public page URLs only.</li>
         <li>Google: only if you choose Google sign-in or connect Search Console.</li>
         <li>Your WordPress site: if you connect it, we send it the changes and articles you approve or set to apply automatically.</li>
+        <li>Your Shopify store: if you connect it, we send it the changes and articles you approve or set to apply automatically.</li>
       </ul>
       <p>
         Our data is stored and processed in the United States. If you use HUI from outside the United States, your data is transferred
@@ -149,6 +155,11 @@ export default function PrivacyPage() {
           Interview transcripts are deleted 90 days after the article is published or rejected, and unfinished interviews you leave
           untouched for 90 days are deleted. The article itself is kept while the site exists. Your voice file and story file are kept
           until you delete your account.
+        </li>
+        <li>
+          When you remove HUI from your Shopify store, we delete HUI&apos;s access to it at once and disconnect your site. 48 hours later,
+          when Shopify asks us to, we delete the store&apos;s record and its connection. Your site and HUI&apos;s articles stay with your
+          account.
         </li>
         <li>Free-audit limit records (domain and IP address) are kept for up to 12 months to enforce the limits.</li>
         <li>Session records, with their IP address and user agent, are kept for up to 12 months.</li>

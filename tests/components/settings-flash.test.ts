@@ -34,3 +34,13 @@ describe("settingsFlash (writing, voice and story)", () => {
     expect(settingsFlash({ voice: "nope" })).toBeNull();
   });
 });
+
+describe("settingsFlash (Shopify)", () => {
+  it("fixed copy per ?shopify= result, also without a paid plan", async () => {
+    const { shopifyFlash } = await import("@/components/site/settings-content");
+    expect(settingsFlash({ shopify: "connected" })).toEqual({ text: "Your Shopify store is connected." });
+    expect(shopifyFlash({ shopify: "disconnected" })?.text).toMatch(/^Shopify is disconnected\. .*remove it under Apps in your Shopify admin\.$/);
+    expect(shopifyFlash({ shopify: "checked" })).toEqual({ text: "HUI checked your Shopify store." });
+    expect(shopifyFlash({ shopify: "<script>" })).toBeNull();
+  });
+});

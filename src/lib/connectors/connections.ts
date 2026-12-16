@@ -3,7 +3,7 @@
  * reporting on either platform's without a secret. Shopify linking lives in
  * `shopify-installation.ts`.
  */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
@@ -26,6 +26,8 @@ export const PLUGIN_UPDATE_MESSAGE =
 const SITE_ENDPOINTS_SINCE = "1.1.0";
 export const SUBFOLDER_MESSAGE =
   "HUI can't connect to WordPress installed in a subfolder yet. Use a site where WordPress runs at the main address.";
+/** A site holds one connection: a live Shopify link (working or broken) is disconnected first. */
+export const SHOPIFY_FIRST_MESSAGE = "This site is connected to Shopify. Disconnect Shopify first.";
 export const wrongHostMessage = (domain: string) =>
   `That address isn't this site. Use the WordPress address for ${domain}.`;
 
@@ -265,6 +267,7 @@ export async function connectWordPress(
 ): Promise<ConnectResult> {
   const [site] = await db.select().from(sites).where(eq(sites.id, siteId));
   if (!site) return { ok: false, error: "Site not found." };
+  if (await hasLiveShopifyLink(db, siteId)) return { ok: false, error: SHOPIFY_FIRST_MESSAGE };
   const typed = normalizeWpUrl(input.wpUrl, site);
   if (!typed) return { ok: false, error: wrongHostMessage(site.domain) };
   if (typed === "subfolder") return { ok: false, error: SUBFOLDER_MESSAGE };
@@ -297,6 +300,8 @@ export async function connectWordPress(
   const values = {
     platform: "wordpress" as const,
     status: "active" as const,
+    // A site whose Shopify link was cut keeps no trace of the store on its WordPress row.
+    shopDomain: null,
     wpUrl,
     wpUser,
     secretEnc: encryptSecret(stored, SECRET_CONTEXT.wpPassword(siteId)),
@@ -368,12 +373,24 @@ export async function refreshConnection(
   return getConnectionSummary(db, siteId);
 }
 
-/** Keeps the row (so Settings can show it was connected) but destroys the stored password. */
+/** True when the site is linked to a Shopify store (working or broken, not disconnected). */
+export async function hasLiveShopifyLink(db: Db, siteId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ platform: connections.platform, status: connections.status })
+    .from(connections)
+    .where(eq(connections.siteId, siteId));
+  return row?.platform === "shopify" && row.status !== "disconnected";
+}
+
+/**
+ * Keeps the row (so Settings can show it was connected) but destroys the stored password.
+ * Only a WordPress row: a Shopify link is cut by `unlinkShopifyStore`.
+ */
 export async function disconnectWordPress(db: Db, siteId: string): Promise<void> {
   await db
     .update(connections)
     .set({ status: "disconnected", secretEnc: "", capabilities: [], lastError: null })
-    .where(eq(connections.siteId, siteId));
+    .where(and(eq(connections.siteId, siteId), eq(connections.platform, "wordpress")));
 }
 
 export async function getConnectionSummary(db: Db, siteId: string): Promise<ConnectionSummary | null> {

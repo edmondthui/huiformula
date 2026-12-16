@@ -9,7 +9,16 @@ import { getCredentialSummary } from "@/lib/ai/credentials";
 import { enqueueBuildVoice } from "@/lib/articles/enqueue";
 import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
 import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
-import { connectWordPress, disconnectWordPress, keepAllowedAutoTypes, resolveWpUrl, settleWpUrl } from "@/lib/connectors/connections";
+import {
+  connectWordPress,
+  disconnectWordPress,
+  hasLiveShopifyLink,
+  keepAllowedAutoTypes,
+  resolveWpUrl,
+  settleWpUrl,
+  SHOPIFY_FIRST_MESSAGE,
+} from "@/lib/connectors/connections";
+import { refreshShopifyConnection, unlinkShopifyStore } from "@/lib/connectors/shopify-installation";
 import {
   buildAuthorizeUrl,
   findAuthorizeEndpoint,
@@ -56,6 +65,16 @@ async function requirePaidOwner(siteId: string, pausedFlag: "wp" | "auto" | "voi
   return { id: user.id, paused: site.pausedAt !== null };
 }
 
+/**
+ * Session and owner only, for actions that only remove access or re-read a store: no paid check
+ * (a store without a plan must still be able to disconnect) and allowed while paused.
+ */
+async function requireOwner(siteId: string): Promise<void> {
+  const user = await getSessionUser(await headers());
+  if (!user) redirect(`/sign-in?next=${encodeURIComponent(settingsPath(siteId))}`);
+  if (!(await getOwnedSite(db, siteId, user.id))) notFound();
+}
+
 async function storedAutoTypes(siteId: string): Promise<ChangeType[]> {
   const [row] = await db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId));
   return row?.autoTypes ?? [];
@@ -89,6 +108,7 @@ function allowedAuto(types: readonly string[], allowed: readonly ChangeType[]): 
  */
 export async function connectWp(siteId: string, _prev: ConnectWpState, formData: FormData): Promise<ConnectWpState> {
   await requirePaidOwner(siteId, "wp");
+  if (await hasLiveShopifyLink(db, siteId)) return { error: SHOPIFY_FIRST_MESSAGE };
   const wpUrl = formData.get("wpUrl");
   const wpUser = formData.get("wpUser");
   const appPassword = formData.get("appPassword");
@@ -119,6 +139,8 @@ export interface StartWpState {
  */
 export async function startWpConnect(siteId: string, _prev: StartWpState, formData: FormData): Promise<StartWpState> {
   const user = await requirePaidOwner(siteId, "wp");
+  // Before the owner is sent to approve a password in WordPress that HUI would then refuse.
+  if (await hasLiveShopifyLink(db, siteId)) return { error: SHOPIFY_FIRST_MESSAGE };
   const input = formData.get("wpUrl");
   if (typeof input !== "string" || input.trim() === "") return { error: "Enter your WordPress address." };
   if (input.length > MAX_URL) return { error: "That WordPress address is too long." };
@@ -142,12 +164,35 @@ export async function startWpConnect(siteId: string, _prev: StartWpState, formDa
   redirect(buildAuthorizeUrl(endpoint.url, wpCallbackUrl(base, nonce)));
 }
 
-/** Destroys the stored password and turns every automatic fix off. */
+/** Destroys the stored password and turns every automatic fix off. A Shopify link is left alone. */
 export async function disconnectWp(siteId: string): Promise<void> {
   await requirePaidOwner(siteId, "wp", true);
+  const [row] = await db.select({ platform: connections.platform }).from(connections).where(eq(connections.siteId, siteId));
+  if (row?.platform === "shopify") redirect(settingsPath(siteId));
   await disconnectWordPress(db, siteId);
   await db.update(siteSettings).set({ autoTypes: [], updatedAt: new Date() }).where(eq(siteSettings.siteId, siteId));
   redirect(`${settingsPath(siteId)}?wp=disconnected`);
+}
+
+/**
+ * Disconnects the site from its Shopify store (automatic types cut). The app stays installed and
+ * the store keeps its Shopify charge until the merchant removes HUI in Shopify admin; nothing in
+ * the store is touched. Owner and session only: no paid check, allowed while paused.
+ */
+export async function disconnectShopifyAction(siteId: string): Promise<void> {
+  await requireOwner(siteId);
+  await unlinkShopifyStore(db, siteId);
+  redirect(`${settingsPath(siteId)}?shopify=disconnected`);
+}
+
+/**
+ * The Connection card's "Check now": re-reads the store's name and domain and the connection's
+ * types (one Admin API call). Owner and session only: no paid check, allowed while paused.
+ */
+export async function checkShopifyAction(siteId: string): Promise<void> {
+  await requireOwner(siteId);
+  await refreshShopifyConnection(db, siteId);
+  redirect(`${settingsPath(siteId)}?shopify=checked`);
 }
 
 /**

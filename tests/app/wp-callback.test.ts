@@ -6,6 +6,7 @@ import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, siteSettings, sites } from "@/lib/db/schema";
 import { EXPIRED_MESSAGE, sealWpAuthState, UNUSED_PASSWORD_NOTE, WP_AUTH_COOKIE, WP_ERROR_COOKIE } from "@/lib/connectors/wp-authorize";
+import { SHOPIFY_FIRST_MESSAGE } from "@/lib/connectors/connections";
 import { createTestDb } from "../helpers/db";
 import { fakeWordPress } from "../helpers/fake-wp";
 
@@ -185,5 +186,16 @@ describe("GET /api/wp/callback", () => {
     expect(flash(res)).toMatch(/^Paused: over your plan's site limit/);
     expect(wp.state.appPasswordRevoked).toBe(true);
     expect(await conn()).toBeUndefined();
+  });
+
+  it("does not replace a live Shopify link, and revokes the password", async () => {
+    await db.insert(connections).values({
+      siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", wpUrl: "", wpUser: "", capabilities: ["seo_title"],
+    });
+    const res = await call(approved());
+    expect(expectCleanRedirect(res)).toContain("?wp=failed");
+    expect(flash(res)).toBe(SHOPIFY_FIRST_MESSAGE);
+    expect(wp.state.appPasswordRevoked).toBe(true);
+    expect(await conn()).toMatchObject({ platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com" });
   });
 });

@@ -29,8 +29,23 @@ type Query = { [key: string]: string | string[] | undefined };
 
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
-/** One message per `?wp=` / `?auto=` result from the settings actions. */
+/** One message per `?shopify=` result (the link page and the Shopify actions); fixed copy only. */
+export function shopifyFlash(query: Query): { text: string; error?: boolean } | null {
+  switch (first(query.shopify)) {
+    case "connected":
+      return { text: "Your Shopify store is connected." };
+    case "disconnected":
+      return { text: "Shopify is disconnected. HUI turned automatic fixes off. HUI is still installed in your store until you remove it under Apps in your Shopify admin." };
+    case "checked":
+      return { text: "HUI checked your Shopify store." };
+  }
+  return null;
+}
+
+/** One message per `?wp=` / `?auto=` / `?shopify=` result from the settings actions. */
 export function settingsFlash(query: Query, wpError?: string): { text: string; error?: boolean } | null {
+  const shopify = shopifyFlash(query);
+  if (shopify) return shopify;
   switch (first(query.wp)) {
     case "connected":
       return { text: "WordPress is connected." };
@@ -159,7 +174,8 @@ export async function SettingsContent({
   const voiceBuilding = voiceRun?.status === "queued" || voiceRun?.status === "running";
   const detectedLanguage = paid && writing && !writing.articleLanguage ? await siteArticleLanguage(db, siteId) : "en";
   const capabilities = connection?.status === "active" ? connection.capabilities : [];
-  const flash = paid ? settingsFlash(query, ["failed", "expired"].includes(first(query.wp) ?? "") ? await readWpError() : undefined) : null;
+  // A Shopify result shows even without a paid plan: a store without a plan can still disconnect.
+  const flash = paid ? settingsFlash(query, ["failed", "expired"].includes(first(query.wp) ?? "") ? await readWpError() : undefined) : shopifyFlash(query);
 
   return (
     <div className="space-y-6">
@@ -176,7 +192,7 @@ export async function SettingsContent({
       </Section>
       {paid ? (
         <>
-          <Section title="Connection" description="Connect WordPress so HUI can apply the fixes you approve.">
+          <Section title="Connection" description="Connect WordPress or Shopify so HUI can apply the fixes you approve.">
             <ConnectionCard siteId={siteId} siteUrl={site.url} summary={connection} />
           </Section>
           <Section title="AI key" description="HUI writes titles, descriptions and articles on your own key.">

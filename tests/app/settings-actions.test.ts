@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, connections, runs, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
+import { aiCredentials, connections, runs, shopifyInstallations, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
 import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
 import { STORY_CAP, VOICE_CAP } from "@/lib/articles/types";
 import { createTestDb } from "../helpers/db";
@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   db: null as unknown,
   user: null as { id: string; email: string; emailVerified: boolean } | null,
   fetch: null as unknown,
+  shopFetch: null as unknown,
   cookies: new Map<string, { value: string; opts: Record<string, unknown> }>(),
 }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
@@ -25,6 +26,13 @@ vi.mock("next/headers", () => ({
 vi.mock("@/lib/connectors/wp-authorize", async (importOriginal) => {
   const orig = await importOriginal<typeof import("@/lib/connectors/wp-authorize")>();
   return { ...orig, findAuthorizeEndpoint: (wpUrl: string) => orig.findAuthorizeEndpoint(wpUrl, state.fetch as FetchLike) };
+});
+// Shopify requests go to the fake store; nothing else is routed there.
+vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@/lib/crawl/safe-fetch")>();
+  const safeFetch: FetchLike = (url, init) =>
+    new URL(url).hostname.endsWith(".myshopify.com") ? (state.shopFetch as FetchLike)(url, init) : orig.safeFetch(url, init);
+  return { ...orig, safeFetch };
 });
 const enqueue = vi.hoisted(() => ({ buildVoice: vi.fn(async () => {}) }));
 vi.mock("@/lib/articles/enqueue", () => ({ enqueueBuildVoice: enqueue.buildVoice }));
@@ -44,7 +52,21 @@ vi.mock("@/lib/connectors/connections", async (importOriginal) => {
   };
 });
 
-import { connectWp, disconnectWp, rebuildVoice, saveAutoTypes, saveVoiceStory, saveWritingSettings, startWpConnect } from "@/app/(app)/sites/[siteId]/settings/actions";
+import {
+  checkShopifyAction,
+  connectWp,
+  disconnectShopifyAction,
+  disconnectWp,
+  rebuildVoice,
+  saveAutoTypes,
+  saveVoiceStory,
+  saveWritingSettings,
+  startWpConnect,
+} from "@/app/(app)/sites/[siteId]/settings/actions";
+import { SHOPIFY_FIRST_MESSAGE } from "@/lib/connectors/connections";
+import { linkShopifyStore, saveInstallation } from "@/lib/connectors/shopify-installation";
+import type { ShopifyTokens } from "@/lib/connectors/shopify-oauth";
+import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
 import { openWpAuthState, WP_APP_ID, WP_AUTH_COOKIE } from "@/lib/connectors/wp-authorize";
 
 let db: Db;
@@ -496,5 +518,92 @@ describe("rebuildVoice", () => {
   it("a hand-off failure goes back with a failed flash", async () => {
     enqueue.buildVoice.mockRejectedValueOnce(new Error("trigger down: secret"));
     await expect(rebuildVoice(siteId)).rejects.toThrow(settings("voice=failed"));
+  });
+});
+
+describe("Shopify connection actions", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  let shop: FakeShopify;
+  const settingsOf = (q: string) => `REDIRECT:/sites/${siteId}/settings?${q}`;
+
+  beforeEach(async () => {
+    shop = fakeShopify();
+    shop.store.shopInfo.primaryHost = "shop.example";
+    state.shopFetch = shop.fetch;
+    vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
+    const tokens: ShopifyTokens = {
+      accessToken: shop.store.accessToken,
+      refreshToken: shop.store.refreshToken,
+      scope: shop.store.scope,
+      scopes: shop.store.scope.split(","),
+      accessExpiresAt: new Date(Date.now() + 3600_000),
+      refreshExpiresAt: new Date(Date.now() + 90 * 86400_000),
+    };
+    expect((await saveInstallation(db, { shop: SHOP, tokens, appId: shop.store.clientId }, shop.fetch)).ok).toBe(true);
+    expect(await linkShopifyStore(db, { accountId: "acct", siteId, shop: SHOP })).toEqual({ ok: true });
+    await db.insert(siteSettings).values({ siteId, autoTypes: ["seo_title"] });
+    shop.calls.length = 0;
+  });
+
+  it("disconnectShopifyAction rejects a non-owner (404)", async () => {
+    await expect(disconnectShopifyAction(otherSiteId)).rejects.toThrow("NOT_FOUND");
+    await expect(disconnectShopifyAction("not-a-uuid")).rejects.toThrow("NOT_FOUND");
+    state.user = { id: "intruder", email: "beta@example.com", emailVerified: true };
+    await expect(disconnectShopifyAction(siteId)).rejects.toThrow("NOT_FOUND");
+    expect((await conn()).status).toBe("active");
+    state.user = null;
+    await expect(disconnectShopifyAction(siteId)).rejects.toThrow(`REDIRECT:/sign-in?next=${encodeURIComponent(`/sites/${siteId}/settings`)}`);
+    expect((await conn()).status).toBe("active");
+  });
+
+  it("works on a paused site and for a store without a plan", async () => {
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+    await expect(disconnectShopifyAction(siteId)).rejects.toThrow(settingsOf("shopify=disconnected"));
+    const row = await conn();
+    expect(row).toMatchObject({ platform: "shopify", status: "disconnected", capabilities: [] });
+    expect(await autoTypes()).toEqual([]);
+    // The app stays installed: the installation and its tokens are untouched, and Shopify isn't called.
+    const [install] = await db.select().from(shopifyInstallations);
+    expect(install.status).toBe("active");
+    expect(install.accessEnc).not.toBe("");
+    expect(shop.calls).toHaveLength(0);
+  });
+
+  it("checkShopifyAction re-reads the store; owner only; allowed while paused and unpaid", async () => {
+    await expect(checkShopifyAction(otherSiteId)).rejects.toThrow("NOT_FOUND");
+    expect(shop.calls).toHaveLength(0);
+    await db.update(connections).set({ lastCheckedAt: new Date("2026-01-01T00:00:00Z") }).where(eq(connections.siteId, siteId));
+    shop.store.shopInfo.name = "Renamed Store";
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+    await expect(checkShopifyAction(siteId)).rejects.toThrow(settingsOf("shopify=checked"));
+    expect(shop.graphqlCalls().map((c) => c.operation)).toEqual(["HuiShopRefresh"]);
+    expect((await conn()).lastCheckedAt!.getTime()).toBeGreaterThan(new Date("2026-01-02T00:00:00Z").getTime());
+    const [install] = await db.select().from(shopifyInstallations);
+    expect(install.shopName).toBe("Renamed Store");
+  });
+
+  it("connectWp and startWpConnect refuse a site with a live Shopify link", async () => {
+    expect(await connectWp(siteId, {}, form())).toMatchObject({ error: SHOPIFY_FIRST_MESSAGE });
+    const fd = new FormData();
+    fd.set("wpUrl", wp.origin);
+    expect(await startWpConnect(siteId, {}, fd)).toMatchObject({ error: SHOPIFY_FIRST_MESSAGE });
+    expect(wp.calls).toHaveLength(0);
+    expect(state.cookies.size).toBe(0);
+    expect((await conn()).platform).toBe("shopify");
+  });
+
+  it("after Shopify is disconnected, WordPress can connect and the row keeps no store", async () => {
+    await expect(disconnectShopifyAction(siteId)).rejects.toThrow(settingsOf("shopify=disconnected"));
+    await expect(connectWp(siteId, {}, form())).rejects.toThrow(settingsOf("wp=connected"));
+    expect(await conn()).toMatchObject({ platform: "wordpress", status: "active", shopDomain: null });
+  });
+
+  it("disconnectWp leaves a Shopify connection alone", async () => {
+    await expect(disconnectWp(siteId)).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
+    expect(await conn()).toMatchObject({ platform: "shopify", status: "active" });
+    expect(await autoTypes()).toEqual(["seo_title"]);
   });
 });

@@ -38,5 +38,7 @@ export async function addSite(formData: FormData): Promise<void> {
     if (decision.reason === "confirm_extra_site") params.set("url", rawUrl);
     redirect(`/dashboard?${params.toString()}`);
   }
+  // Only a Shopify-linked add has no first audit; this form never makes one.
+  if (decision.kind === "added") redirect(`/sites/${decision.siteId}`);
   redirect(`/audits/${decision.runId}`);
 }

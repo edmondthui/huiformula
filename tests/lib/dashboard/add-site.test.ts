@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { eq, isNull } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
@@ -8,6 +9,9 @@ import { enforceSiteLimit, syncAgencyExtraSites } from "@/lib/billing/site-limit
 import { fakeStripeSubscription } from "../../helpers/fake-stripe";
 import { releaseQueuedFreeAudits } from "@/lib/free-audit/release";
 import { createTestDb } from "../../helpers/db";
+import { fakeShopify } from "../../helpers/fake-shopify";
+import { markUninstalled, saveInstallation } from "@/lib/connectors/shopify-installation";
+import type { ShopifyTokens } from "@/lib/connectors/shopify-oauth";
 
 const NOW = new Date("2026-12-12T10:00:00Z");
 const CAP = 10_000_000;
@@ -215,5 +219,70 @@ describe("addSite (paid plans)", () => {
   it("beta accounts at 10 get site_limit, never the paid confirmation", async () => {
     for (let i = 0; i < BETA_MAX_SITES; i++) await add({ rawUrl: `b${i}.com` });
     expect(await add({ rawUrl: "b-extra.com", confirmExtraSite: true })).toEqual({ kind: "denied", reason: "site_limit", limit: BETA_MAX_SITES });
+  });
+});
+
+describe("addSite (via a Shopify store pass)", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  const merchant = { id: "m1", email: "merchant@example.com", emailVerified: true };
+  const viaShopify = { shop: SHOP };
+  const addVia = (over: Partial<Parameters<typeof addSite>[0]> = {}) =>
+    add({ user: merchant, rawUrl: "https://hui-dev-test.com", viaShopify, ...over });
+
+  beforeEach(async () => {
+    vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
+    const shop = fakeShopify();
+    shop.store.shopInfo.primaryHost = "hui-dev-test.com";
+    const tokens: ShopifyTokens = {
+      accessToken: shop.store.accessToken,
+      refreshToken: shop.store.refreshToken,
+      scope: shop.store.scope,
+      scopes: shop.store.scope.split(","),
+      accessExpiresAt: new Date(Date.now() + 3600_000),
+      refreshExpiresAt: new Date(Date.now() + 90 * 86400_000),
+    };
+    const r = await saveInstallation(db, { shop: SHOP, tokens, appId: shop.store.clientId }, shop.fetch);
+    expect(r.ok).toBe(true);
+  });
+
+  it('"new" works for an account with no Stripe plan', async () => {
+    // The same account without the store is refused as before.
+    expect(await add({ user: merchant, rawUrl: "https://hui-dev-test.com" })).toEqual({ kind: "denied", reason: "no_plan" });
+    const d = await addVia();
+    expect(d.kind).toBe("added");
+    if (d.kind !== "added") return;
+    const [site] = await db.select().from(sites).where(eq(sites.id, d.siteId));
+    expect(site).toMatchObject({ accountId: "m1", domain: "hui-dev-test.com" });
+    // No audit on HUI's own key for an account that pays HUI nothing.
+    expect(await db.select().from(runs)).toHaveLength(0);
+    expect(await db.select().from(platformSpendDaily)).toHaveLength(0);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a Shopify-added site is not counted against the Stripe limit", async () => {
+    const payer = { ...merchant, id: "p1", email: "payer@example.com" };
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: payer.id, status: "active", plan: "starter", interval: "month" });
+    await db.insert(sites).values({ accountId: payer.id, url: "https://s0.com", domain: "s0.com" });
+    expect(await add({ user: payer, rawUrl: "s1.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 1 });
+    const d = await addVia({ user: payer });
+    expect(["started", "queued"]).toContain(d.kind);
+    expect((await db.select().from(sites).where(eq(sites.accountId, payer.id))).length).toBe(2);
+  });
+
+  it("still dedupes by domain, and needs a verified email", async () => {
+    const first = await addVia();
+    expect(first.kind).toBe("added");
+    if (first.kind !== "added") return;
+    expect(await addVia({ rawUrl: "https://www.hui-dev-test.com/" })).toEqual({ kind: "denied", reason: "already_added", siteId: first.siteId });
+    expect(await addVia({ user: { ...merchant, id: "m2", emailVerified: false } })).toEqual({ kind: "denied", reason: "email_unverified" });
+  });
+
+  it("only the store's own domain, and only while the store is installed", async () => {
+    expect(await addVia({ rawUrl: "https://someone-elses.example" })).toEqual({ kind: "denied", reason: "invalid_url" });
+    expect(await addVia({ viaShopify: { shop: "another-store.myshopify.com" } })).toEqual({ kind: "denied", reason: "invalid_url" });
+    expect(await addVia({ rawUrl: `https://${SHOP}` })).toMatchObject({ kind: "added" });
+    await markUninstalled(db, SHOP, new Date(Date.now() + 1000));
+    expect(await addVia()).toEqual({ kind: "denied", reason: "invalid_url" });
+    expect((await db.select().from(sites)).map((s) => s.domain)).toEqual([SHOP]);
   });
 });

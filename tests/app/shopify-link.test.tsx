@@ -1,0 +1,287 @@
+import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { FetchLike } from "@/lib/crawl/safe-fetch";
+import { linkShopifyStore, markUninstalled, saveInstallation, STORE_TAKEN_MESSAGE } from "@/lib/connectors/shopify-installation";
+import { sealStorePass, SHOPIFY_PASS_COOKIE, type ShopifyTokens } from "@/lib/connectors/shopify-oauth";
+import type { Db } from "@/lib/db/client";
+import { connections, runs, sites, subscriptions } from "@/lib/db/schema";
+import { createTestDb } from "../helpers/db";
+import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
+
+const state = vi.hoisted(() => ({
+  db: null as unknown,
+  fetch: null as unknown,
+  user: null as { id: string; email: string; emailVerified: boolean } | null,
+  cookies: new Map<string, string>(),
+  set: [] as { name: string; value: string; opts: Record<string, unknown> }[],
+  enqueue: null as unknown,
+}));
+vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
+vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+  cookies: async () => ({
+    get: (name: string) => (state.cookies.has(name) ? { name, value: state.cookies.get(name)! } : undefined),
+    set: (name: string, value: string, opts: Record<string, unknown> = {}) => {
+      state.set.push({ name, value, opts });
+      if (value === "" || opts.maxAge === 0) state.cookies.delete(name);
+      else state.cookies.set(name, value);
+    },
+    delete: (name: string) => {
+      state.set.push({ name, value: "", opts: { maxAge: 0 } });
+      state.cookies.delete(name);
+    },
+  }),
+}));
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
+  notFound: () => { throw new Error("NOT_FOUND"); },
+}));
+vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@/lib/crawl/safe-fetch")>();
+  return { ...orig, safeFetch: ((url, init) => (state.fetch as FetchLike)(url, init)) as FetchLike };
+});
+vi.mock("@/lib/free-audit/enqueue", () => ({
+  enqueueAuditRunFromWeb: (runId: string) => (state.enqueue as (id: string) => Promise<void>)(runId),
+  getDailyTokenCap: () => 10_000_000,
+}));
+
+import { linkShopifyStoreAction } from "@/app/(app)/shopify/link/actions";
+import { ShopifyLinkContent } from "@/components/site/shopify-link-content";
+
+const SHOP = "hui-dev-test.myshopify.com";
+let db: Db;
+let shop: FakeShopify;
+let installedAt: Date;
+/** The account's site on the store's primary domain. */
+let siteId: string;
+
+const NO_PASS = "Open HUI from Apps in your Shopify admin to connect your store.";
+
+async function install(now = new Date()): Promise<Date> {
+  const tokens: ShopifyTokens = {
+    accessToken: shop.store.accessToken,
+    refreshToken: shop.store.refreshToken,
+    scope: shop.store.scope,
+    scopes: shop.store.scope.split(","),
+    accessExpiresAt: new Date(now.getTime() + 3600_000),
+    refreshExpiresAt: new Date(now.getTime() + 90 * 86400_000),
+  };
+  const r = await saveInstallation(db, { shop: SHOP, tokens, appId: shop.store.clientId }, shop.fetch, now);
+  if (!r.ok) throw new Error(r.error);
+  return r.installedAt;
+}
+async function addSite(accountId: string, domain: string): Promise<string> {
+  const [s] = await db.insert(sites).values({ accountId, url: `https://${domain}/`, domain }).returning();
+  return s.id;
+}
+const givePass = (p: { shop?: string; installedAt?: number } = {}) =>
+  state.cookies.set(SHOPIFY_PASS_COOKIE, sealStorePass({ shop: p.shop ?? SHOP, installedAt: p.installedAt ?? installedAt.getTime() }));
+const content = async (query: Record<string, string> = {}) =>
+  render(await ShopifyLinkContent({ searchParams: Promise.resolve(query) }));
+const submit = (fields: Record<string, string>) => {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+  return linkShopifyStoreAction({}, fd);
+};
+const connectionOf = async (id: string) => (await db.select().from(connections).where(eq(connections.siteId, id)))[0];
+const passCleared = () =>
+  state.set.some((c) => c.name === SHOPIFY_PASS_COOKIE && c.value === "" && c.opts.maxAge === 0) && !state.cookies.has(SHOPIFY_PASS_COOKIE);
+
+beforeEach(async () => {
+  vi.unstubAllEnvs();
+  vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
+  vi.stubEnv("HUI_BETA_EMAILS", "beta@example.com");
+  db = await createTestDb();
+  state.db = db;
+  shop = fakeShopify();
+  // A public domain: "Add a site" refuses reserved names such as .example.
+  shop.store.shopInfo.primaryHost = "hui-dev-test.com";
+  state.fetch = shop.fetch;
+  vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
+  vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
+  state.cookies.clear();
+  state.set = [];
+  state.enqueue = vi.fn(async () => {});
+  // Not on the beta list and no Stripe plan: a merchant who came from Shopify.
+  state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+  installedAt = await install();
+  siteId = await addSite("acct", "hui-dev-test.com");
+});
+
+describe("/shopify/link page", () => {
+  it("a signed-out visitor is sent to sign-in and comes back", async () => {
+    state.user = null;
+    givePass();
+    await expect(content()).rejects.toThrow(`REDIRECT:/sign-in?next=${encodeURIComponent("/shopify/link")}`);
+  });
+
+  it("shows fixed copy for a problem flag, never text from the URL", async () => {
+    await content({ problem: "expired" });
+    expect(screen.getByText("That took too long. Open HUI from Apps in your Shopify admin to try again.")).toBeTruthy();
+    document.body.innerHTML = "";
+    await content({ problem: "failed" });
+    expect(screen.getByText("Shopify didn't finish connecting HUI. Open HUI from Apps in your Shopify admin to try again.")).toBeTruthy();
+    document.body.innerHTML = "";
+    givePass();
+    await content({ problem: "<b>pwned</b>" });
+    expect(document.body.textContent).not.toContain("pwned");
+  });
+
+  it("without a store pass, says where to start and shows nothing about any store", async () => {
+    await content();
+    expect(screen.getByText(NO_PASS)).toBeTruthy();
+    expect(document.body.textContent).not.toContain(SHOP);
+    expect(screen.queryByRole("button", { name: "Connect this store" })).toBeNull();
+  });
+
+  it("a pass older than the current installation shows nothing about the store", async () => {
+    givePass({ installedAt: installedAt.getTime() - 1000 });
+    await content();
+    expect(screen.getByText(NO_PASS)).toBeTruthy();
+    expect(document.body.textContent).not.toContain(SHOP);
+  });
+
+  it("offers the matching site and the store's name and address", async () => {
+    givePass();
+    await content();
+    expect(screen.getByText("HUI Dev Test")).toBeTruthy();
+    expect(screen.getByText(SHOP)).toBeTruthy();
+    const radio = screen.getByRole("radio", { name: "hui-dev-test.com" }) as HTMLInputElement;
+    expect(radio.value).toBe(siteId);
+    expect(screen.queryByText(/^Add .* to HUI$/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Connect this store" })).toBeTruthy();
+  });
+
+  it("offers to add the store's domain when no site matches", async () => {
+    await db.delete(sites).where(eq(sites.id, siteId));
+    givePass();
+    await content();
+    const radio = screen.getByRole("radio", { name: "Add hui-dev-test.com to HUI" }) as HTMLInputElement;
+    expect(radio.value).toBe("new");
+  });
+
+  it("a store already linked to this account goes to that site's Settings", async () => {
+    expect(await linkShopifyStore(db, { accountId: "acct", siteId, shop: SHOP })).toEqual({ ok: true });
+    givePass();
+    await expect(content()).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
+  });
+
+  it("a store taken by another account shows the taken message and no form", async () => {
+    const theirs = await addSite("someone-else", "hui-dev-test.com");
+    expect(await linkShopifyStore(db, { accountId: "someone-else", siteId: theirs, shop: SHOP })).toEqual({ ok: true });
+    givePass();
+    await content();
+    expect(screen.getByText(STORE_TAKEN_MESSAGE)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect this store" })).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+  });
+});
+
+describe("linkShopifyStoreAction", () => {
+  it("linking without a store pass is refused", async () => {
+    expect(await submit({ siteId })).toEqual({ error: NO_PASS });
+    expect(await connectionOf(siteId)).toBeUndefined();
+  });
+
+  it("an expired or forged pass is refused", async () => {
+    state.cookies.set(SHOPIFY_PASS_COOKIE, sealStorePass({ shop: SHOP, installedAt: installedAt.getTime() }, Date.now() - 2 * 3600_000));
+    expect(await submit({ siteId })).toEqual({ error: NO_PASS });
+    state.cookies.set(SHOPIFY_PASS_COOKIE, "garbage");
+    expect(await submit({ siteId })).toEqual({ error: NO_PASS });
+    expect(await connectionOf(siteId)).toBeUndefined();
+  });
+
+  it("a pass older than the current installation is refused", async () => {
+    givePass();
+    // The store was removed and installed again since this pass was issued.
+    await markUninstalled(db, SHOP, new Date(Date.now() + 1000));
+    await install(new Date(Date.now() + 2000));
+    expect(await submit({ siteId })).toEqual({ error: NO_PASS });
+    expect(await connectionOf(siteId)).toBeUndefined();
+  });
+
+  it("the shop comes from the pass, not from the form", async () => {
+    // A pass for a store that isn't installed; the form names the installed one.
+    givePass({ shop: "another-store.myshopify.com" });
+    expect(await submit({ siteId, shop: SHOP })).toEqual({ error: NO_PASS });
+    expect(await connectionOf(siteId)).toBeUndefined();
+    // With a valid pass, a forged shop field changes nothing about which store is linked.
+    givePass();
+    await expect(submit({ siteId, shop: "evil.myshopify.com" })).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?shopify=connected`);
+    expect((await connectionOf(siteId)).shopDomain).toBe(SHOP);
+  });
+
+  it("a site id that isn't one of the offered sites is refused", async () => {
+    givePass();
+    const other = await addSite("acct", "other.example");
+    const theirs = await addSite("someone-else", "hui-dev-test.com");
+    for (const id of [other, theirs, "not-a-uuid", ""]) {
+      expect(await submit({ siteId: id })).toEqual({ error: "Choose the site for this store." });
+    }
+    expect(await submit({})).toEqual({ error: "Choose the site for this store." });
+    // "new" is only offered when no site matches.
+    expect(await submit({ siteId: "new" })).toEqual({ error: "Choose the site for this store." });
+    expect(await db.select().from(connections)).toHaveLength(0);
+    expect(await db.select().from(sites)).toHaveLength(3);
+  });
+
+  it("links the matching site and clears the pass", async () => {
+    givePass();
+    await expect(submit({ siteId })).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?shopify=connected`);
+    const row = await connectionOf(siteId);
+    expect(row).toMatchObject({ platform: "shopify", status: "active", shopDomain: SHOP });
+    expect(passCleared()).toBe(true);
+    const cleared = state.set.find((c) => c.name === SHOPIFY_PASS_COOKIE)!;
+    expect(cleared.opts).toMatchObject({ path: "/", httpOnly: true, sameSite: "lax" });
+  });
+
+  it("relinks a site whose link was cut by an uninstall, with a fresh pass", async () => {
+    expect(await linkShopifyStore(db, { accountId: "acct", siteId, shop: SHOP })).toEqual({ ok: true });
+    await markUninstalled(db, SHOP, new Date(Date.now() + 1000));
+    installedAt = await install(new Date(Date.now() + 2000));
+    expect((await connectionOf(siteId)).status).toBe("disconnected");
+    givePass();
+    await expect(submit({ siteId })).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?shopify=connected`);
+    expect((await connectionOf(siteId)).status).toBe("active");
+  });
+
+  it('"new" adds the store\'s domain as a site and links it', async () => {
+    await db.delete(sites).where(eq(sites.id, siteId));
+    givePass();
+    let to = "";
+    await submit({ siteId: "new" }).catch((e: Error) => (to = e.message));
+    const [site] = await db.select().from(sites).where(eq(sites.accountId, "acct"));
+    expect(site.domain).toBe("hui-dev-test.com");
+    expect(to).toBe(`REDIRECT:/sites/${site.id}/settings?shopify=connected`);
+    expect(await connectionOf(site.id)).toMatchObject({ platform: "shopify", status: "active", shopDomain: SHOP });
+    expect(passCleared()).toBe(true);
+  });
+
+  it('"new" works for an account with no Stripe plan, and starts no audit on HUI\'s key', async () => {
+    await db.delete(sites).where(eq(sites.id, siteId));
+    expect(await db.select().from(subscriptions)).toHaveLength(0);
+    givePass();
+    await expect(submit({ siteId: "new" })).rejects.toThrow(/REDIRECT:\/sites\/.*\/settings\?shopify=connected/);
+    expect(await db.select().from(sites)).toHaveLength(1);
+    expect(await db.select().from(runs)).toHaveLength(0);
+    expect(state.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a store taken by another account is refused", async () => {
+    const theirs = await addSite("someone-else", "hui-dev-test.com");
+    expect(await linkShopifyStore(db, { accountId: "someone-else", siteId: theirs, shop: SHOP })).toEqual({ ok: true });
+    givePass();
+    expect(await submit({ siteId })).toEqual({ error: STORE_TAKEN_MESSAGE });
+    expect(await connectionOf(siteId)).toBeUndefined();
+  });
+
+  it("signed out: to sign-in, nothing linked", async () => {
+    state.user = null;
+    givePass();
+    await expect(submit({ siteId })).rejects.toThrow(`REDIRECT:/sign-in?next=${encodeURIComponent("/shopify/link")}`);
+    expect(await connectionOf(siteId)).toBeUndefined();
+  });
+});
