@@ -55,7 +55,8 @@ const LANGUAGES = new Set(
     .split(" "),
 );
 
-function isLocale(segment: string): boolean {
+/** Whether a path segment is a locale prefix (`fr`, `en-ca`, `zh-hans`). */
+export function isLocale(segment: string): boolean {
   const m = LOCALE_RE.exec(segment);
   return m !== null && LANGUAGES.has(m[1].toLowerCase());
 }

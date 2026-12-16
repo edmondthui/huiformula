@@ -2,9 +2,11 @@ import type { FetchLike } from "@/lib/crawl/safe-fetch";
 
 /**
  * An in-memory Shopify store behind a `FetchLike`: the OAuth token endpoint and the Admin
- * GraphQL endpoint. This file is the skeleton only. GraphQL operations are answered by
- * handlers registered by operation name (`on`); each task that adds a query or mutation
- * registers its own here.
+ * GraphQL endpoint. GraphQL operations are answered by handlers registered by operation name
+ * (`on`); each task that adds a query or mutation registers its own here.
+ *
+ * Built in: the connector's handle lookups, SEO metafield reads, `metafieldsSet` and
+ * `metafieldsDelete` (see `registerConnectorOperations`).
  */
 
 export const FAKE_SHOPIFY_API_VERSION = "2026-10";
@@ -40,6 +42,22 @@ export interface FakeThrottle {
   throttledTimes: number;
 }
 
+export type FakeObjectType = "product" | "collection" | "page" | "article";
+
+/** A product, collection, page or blog article. */
+export interface FakeObject {
+  gid: string;
+  type: FakeObjectType;
+  id: number;
+  handle: string;
+  /** Handle of the article's blog; null for the other three types. */
+  blog: string | null;
+  /** By `namespace.key` (`global.title_tag`). A key that isn't there is a metafield never set. */
+  metafields: Record<string, string>;
+}
+
+const GID_TYPE: Record<FakeObjectType, string> = { product: "Product", collection: "Collection", page: "Page", article: "Article" };
+
 export interface FakeStore {
   shop: string;
   clientId: string;
@@ -63,7 +81,9 @@ export interface FakeStore {
   throttle: FakeThrottle;
   /** `userErrors` a handler should return, by operation name. */
   userErrors: Record<string, FakeUserError[]>;
-  /** Free space for the objects later tasks keep (products, pages, articles, …). */
+  /** Products, collections, pages and articles, by gid. */
+  objects: Map<string, FakeObject>;
+  /** Free space for the objects later tasks keep. */
   data: Record<string, unknown>;
 }
 
@@ -117,6 +137,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
       throttledTimes: 0,
     },
     userErrors: {},
+    objects: new Map<string, FakeObject>(),
     data: {},
   };
   const calls: FakeShopifyCall[] = [];
@@ -249,11 +270,26 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     return json(404, { errors: "Not Found" });
   };
 
+  registerConnectorOperations(handlers);
+
   return {
     fetch,
     calls,
     store,
     json,
+    /** Adds a product, collection, page or article (an article needs its blog's handle). */
+    addObject: (o: { type: FakeObjectType; id: number; handle: string; blog?: string; metafields?: Record<string, string> }): FakeObject => {
+      const object: FakeObject = {
+        gid: `gid://shopify/${GID_TYPE[o.type]}/${o.id}`,
+        type: o.type,
+        id: o.id,
+        handle: o.handle,
+        blog: o.type === "article" ? (o.blog ?? "news") : null,
+        metafields: { ...o.metafields },
+      };
+      store.objects.set(object.gid, object);
+      return object;
+    },
     /** Registers (or replaces) the answer to one GraphQL operation, by its name. */
     on: (operation: string, handler: FakeOperationHandler) => {
       handlers.set(operation, handler);
@@ -276,6 +312,73 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     tokenCalls: () => calls.filter((c) => c.kind === "oauth"),
     graphqlCalls: () => calls.filter((c) => c.kind === "graphql"),
   };
+}
+
+/** `handle:<h>` as Shopify's search reads it: a prefix match on the handle, so `about` also finds `about-us`. */
+function byHandleQuery(store: FakeStore, type: FakeObjectType, query: unknown, first: number): FakeObject[] {
+  const m = typeof query === "string" ? /^handle:(.+)$/.exec(query) : null;
+  if (!m) return [];
+  return [...store.objects.values()].filter((o) => o.type === type && o.handle.startsWith(m[1])).slice(0, first);
+}
+
+function registerConnectorOperations(handlers: Map<string, FakeOperationHandler>): void {
+  const byHandle = (type: FakeObjectType) => (ctx: FakeOperationContext) =>
+    [...ctx.store.objects.values()].find((o) => o.type === type && o.handle === ctx.variables.handle) ?? null;
+  const idAndHandle = (o: FakeObject | null) => (o ? { id: o.gid, handle: o.handle } : null);
+
+  handlers.set("HuiProductByHandle", (ctx) => ({ productByIdentifier: idAndHandle(byHandle("product")(ctx)) }));
+  handlers.set("HuiCollectionByHandle", (ctx) => ({ collectionByIdentifier: idAndHandle(byHandle("collection")(ctx)) }));
+  handlers.set("HuiPagesByHandle", (ctx) => ({
+    pages: { nodes: byHandleQuery(ctx.store, "page", ctx.variables.query, 5).map(idAndHandle) },
+  }));
+  handlers.set("HuiArticlesByHandle", (ctx) => ({
+    articles: {
+      nodes: byHandleQuery(ctx.store, "article", ctx.variables.query, 10).map((o) => ({ id: o.gid, handle: o.handle, blog: { handle: o.blog } })),
+    },
+  }));
+
+  for (const type of ["product", "collection", "page", "article"] as const) {
+    // `product(id:)` given another type's gid finds nothing.
+    handlers.set(`Hui${GID_TYPE[type]}SeoField`, (ctx) => {
+      const o = ctx.store.objects.get(String(ctx.variables.id));
+      if (!o || o.type !== type) return { [type]: null };
+      const value = o.metafields[`global.${String(ctx.variables.key)}`];
+      return { [type]: { id: o.gid, metafield: value === undefined ? null : { value } } };
+    });
+  }
+
+  type MetafieldInput = { ownerId?: unknown; namespace?: unknown; key?: unknown; type?: unknown; value?: unknown };
+  const inputs = (ctx: FakeOperationContext) => (Array.isArray(ctx.variables.metafields) ? (ctx.variables.metafields as MetafieldInput[]) : []);
+
+  handlers.set("HuiMetafieldsSet", (ctx) => {
+    if (ctx.userErrors.length > 0) return { metafieldsSet: { metafields: [], userErrors: ctx.userErrors } };
+    const errors: FakeUserError[] = [];
+    inputs(ctx).forEach((m, i) => {
+      if (!ctx.store.objects.has(String(m.ownerId))) errors.push({ field: ["metafields", String(i), "ownerId"], message: "Owner does not exist." });
+      else if (typeof m.value !== "string" || m.value.trim() === "") errors.push({ field: ["metafields", String(i), "value"], message: "Value can't be blank." });
+      else if (m.type !== "single_line_text_field") errors.push({ field: ["metafields", String(i), "type"], message: "Type is invalid." });
+    });
+    // All or nothing, as Shopify does it.
+    if (errors.length > 0) return { metafieldsSet: { metafields: [], userErrors: errors } };
+    const metafields = inputs(ctx).map((m) => {
+      ctx.store.objects.get(String(m.ownerId))!.metafields[`${String(m.namespace)}.${String(m.key)}`] = String(m.value);
+      return { namespace: m.namespace, key: m.key, value: m.value };
+    });
+    return { metafieldsSet: { metafields, userErrors: [] } };
+  });
+
+  handlers.set("HuiMetafieldsDelete", (ctx) => {
+    if (ctx.userErrors.length > 0) return { metafieldsDelete: { deletedMetafields: [], userErrors: ctx.userErrors } };
+    // A metafield that isn't there is not an error: it comes back as null.
+    const deletedMetafields = inputs(ctx).map((m) => {
+      const o = ctx.store.objects.get(String(m.ownerId));
+      const key = `${String(m.namespace)}.${String(m.key)}`;
+      if (!o || !(key in o.metafields)) return null;
+      delete o.metafields[key];
+      return { ownerId: m.ownerId, namespace: m.namespace, key: m.key };
+    });
+    return { metafieldsDelete: { deletedMetafields, userErrors: [] } };
+  });
 }
 
 export type FakeShopify = ReturnType<typeof fakeShopify>;
