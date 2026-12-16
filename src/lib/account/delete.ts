@@ -4,9 +4,10 @@
  * 2. Cancels any live Stripe subscription immediately. This one does block: deleting the account
  *    while Stripe keeps charging would be worse than asking the user to try again.
  * 3. Deletes, in one transaction, every row the user owns: their sites and everything hanging off
- *    them, BYOK keys, WordPress, Shopify (installation and webhook ids) and Search Console connections, article data (with the monthly
- *    article cap's records), free audit claims, the waitlist row for their email, verification
- *    tokens, sessions, accounts and the user.
+ *    them, BYOK keys, WordPress and Search Console connections, Shopify connections with each
+ *    store's installation and webhook ids (see deleteShopifyInstallations), article data (with the
+ *    monthly article cap's records), free audit claims, the waitlist row for their email,
+ *    verification tokens, sessions, accounts and the user.
  *
  * Kept on purpose: the Stripe customer (with its invoices, needed for tax records) and HUI's
  * billing mirror (`billing_customers`, `subscriptions`), which holds only Stripe ids, plan and
@@ -185,17 +186,11 @@ async function deleteSiteRows(tx: Tx, siteIds: string[]): Promise<void> {
  * Account deletion only: drops the installation (its tokens) and webhook ids of each store the
  * account's sites link to. HUI cannot uninstall the app from the store itself. A shop another
  * account's live connection still holds keeps its installation (a disconnected row keeps its shop
- * domain, so the store may have been linked elsewhere since). Removing one site keeps the
- * installation: the app is still installed in Shopify, so the store can be linked again.
- * Run inside the transaction, before `deleteSiteRows` (it reads the sites' connections).
+ * domain, so the store may have been linked elsewhere since). Removing one site is stricter
+ * (`dropUnreferencedShopifyInstallations`). Run inside the transaction, before `deleteSiteRows` (it reads the sites' connections).
  */
 async function deleteShopifyInstallations(tx: Tx, siteIds: string[]): Promise<void> {
-  if (siteIds.length === 0) return;
-  const shops = (
-    await tx.select({ shop: connections.shopDomain }).from(connections).where(and(inArray(connections.siteId, siteIds), eq(connections.platform, "shopify")))
-  )
-    .map((c) => c.shop)
-    .filter((s): s is string => !!s);
+  const shops = await shopsOf(tx, siteIds);
   if (shops.length === 0) return;
   const held = (
     await tx
@@ -217,11 +212,44 @@ async function deleteShopifyInstallations(tx: Tx, siteIds: string[]): Promise<vo
   }
 }
 
+/** The shop domains of the Shopify connection rows (any status) on `siteIds`. */
+async function shopsOf(tx: Tx, siteIds: string[]): Promise<string[]> {
+  if (siteIds.length === 0) return [];
+  const rows = await tx
+    .select({ shop: connections.shopDomain })
+    .from(connections)
+    .where(and(inArray(connections.siteId, siteIds), eq(connections.platform, "shopify")));
+  return [...new Set(rows.map((c) => c.shop).filter((s): s is string => !!s))];
+}
+
+/**
+ * Site removal only: drops the installation (its tokens) and webhook ids of each of `shops` that
+ * no connection row names any more (any account, any status), so a store whose one link went with
+ * the site leaves no tokens behind. A shop still named elsewhere keeps its installation (that
+ * account's own deletion or the uninstall webhook handles it). HUI calls nothing in Shopify and
+ * never touches store content. Run inside the transaction, after `deleteSiteRows`.
+ */
+async function dropUnreferencedShopifyInstallations(tx: Tx, shops: string[]): Promise<void> {
+  if (shops.length === 0) return;
+  const named = (
+    await tx
+      .select({ shop: connections.shopDomain })
+      .from(connections)
+      .where(and(inArray(connections.shopDomain, shops), eq(connections.platform, "shopify")))
+  ).map((c) => c.shop);
+  const toDelete = shops.filter((shop) => !named.includes(shop));
+  if (toDelete.length === 0) return;
+  await tx.delete(shopifyWebhookEvents).where(inArray(shopifyWebhookEvents.shopDomain, toDelete));
+  await tx.delete(shopifyInstallations).where(inArray(shopifyInstallations.shopDomain, toDelete));
+}
+
 export type DeleteSiteResult = { deleted: true; gscTokensRevoked: number } | { deleted: false; reason: "not_found" | "busy" };
 
 /**
  * Removes one site from its owner's account: revokes its Search Console token at Google (unless
  * another site uses the same Google account) and deletes the site and everything hanging off it.
+ * A Shopify store whose only connection row was this site's loses its installation (tokens) and
+ * webhook ids too; nothing is sent to Shopify.
  * Refused while one of its runs is queued or running, so no worker writes to rows being deleted.
  *
  * Ownership: deletes `siteId` only when `userId` owns it. Callers must pass the signed-in user's own id.
@@ -244,7 +272,9 @@ export async function deleteSite(db: Db, userId: string, siteId: string, deps: P
       .where(and(eq(runs.siteId, siteId), inArray(runs.status, ["queued", "running"])))
       .limit(1);
     if (started) return false;
+    const shops = await shopsOf(tx, [siteId]);
     await deleteSiteRows(tx, [siteId]);
+    await dropUnreferencedShopifyInstallations(tx, shops);
     return true;
   });
   return deleted ? { deleted: true, gscTokensRevoked } : { deleted: false, reason: "busy" };

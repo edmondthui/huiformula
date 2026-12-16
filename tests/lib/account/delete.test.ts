@@ -262,4 +262,100 @@ describe("deleteSite", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(await db.select().from(gscConnections)).toHaveLength(1);
   });
+
+  describe("a Shopify store's installation", () => {
+    const SHOP = "hui-dev-test.myshopify.com";
+    const install = (shop = SHOP) =>
+      db.insert(shopifyInstallations).values({ shopDomain: shop, appId: "app", status: "active", installedAt: new Date(), accessEnc: "x", refreshEnc: "y" });
+    const linkShop = (siteId: string, status: "active" | "error" | "disconnected" = "active", shop = SHOP) =>
+      db.update(connections).set({ platform: "shopify", status, shopDomain: shop, secretEnc: "" }).where(eq(connections.siteId, siteId));
+
+    it("removing the site that held the store's only connection drops the installation and its webhook ids, and calls only Google", async () => {
+      const { site } = await seedUser("u1");
+      await finishRuns();
+      await install();
+      await install("other-store.myshopify.com");
+      await db.insert(shopifyWebhookEvents).values([
+        { id: "w1", topic: "app/uninstalled", shopDomain: SHOP },
+        { id: "w2", topic: "app/uninstalled", shopDomain: "other-store.myshopify.com" },
+      ]);
+      await linkShop(site.id);
+      const fetchImpl = google();
+
+      expect(await deleteSite(db, "u1", site.id, { fetch: fetchImpl })).toEqual({ deleted: true, gscTokensRevoked: 1 });
+
+      expect((await db.select().from(shopifyInstallations)).map((r) => r.shopDomain)).toEqual(["other-store.myshopify.com"]);
+      expect((await db.select().from(shopifyWebhookEvents)).map((r) => r.id)).toEqual(["w2"]);
+      // The one request is Search Console's revoke: nothing goes to Shopify.
+      expect(fetchImpl.mock.calls.map((c) => String(c[0]))).toEqual(["https://oauth2.googleapis.com/revoke"]);
+    });
+
+    it("a disconnected link on the removed site still counts: no connection left means no installation", async () => {
+      const { site } = await seedUser("u1");
+      await finishRuns();
+      await install();
+      await linkShop(site.id, "disconnected");
+      await deleteSite(db, "u1", site.id, { fetch: google() });
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(0);
+    });
+
+    it.each([
+      ["active", "disconnected"],
+      ["disconnected", "active"],
+      ["disconnected", "error"],
+      ["disconnected", "disconnected"],
+    ] as const)("keeps the installation while another account's connection row names the shop (removed %s, other %s)", async (mine, status) => {
+      const { site } = await seedUser("u1");
+      const { site: other } = await seedUser("u2");
+      await finishRuns();
+      await install();
+      await db.insert(shopifyWebhookEvents).values({ id: "w1", topic: "app/uninstalled", shopDomain: SHOP });
+      await linkShop(site.id, mine);
+      await linkShop(other.id, status);
+
+      await deleteSite(db, "u1", site.id, { fetch: google() });
+
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(1);
+      expect(await db.select().from(shopifyWebhookEvents)).toHaveLength(1);
+    });
+
+    it("leaves the installation alone when the removed site isn't linked to the store", async () => {
+      const { site } = await seedUser("u1");
+      await finishRuns();
+      await install();
+      await deleteSite(db, "u1", site.id, { fetch: google() });
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(1);
+    });
+
+    it("Remove site then Delete account leaves no installation row", async () => {
+      const { site } = await seedUser("u1");
+      await db.insert(sites).values({ accountId: "u1", url: "https://second.example/", domain: "second.example" });
+      await finishRuns();
+      await install();
+      await linkShop(site.id);
+
+      await deleteSite(db, "u1", site.id, { fetch: google() });
+      await deleteAccount(db, "u1", { fetch: google(), stripe: null });
+
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(0);
+      expect(await db.select().from(user)).toHaveLength(0);
+    });
+
+    it("Remove site then Delete account, when another site of the account names the store too", async () => {
+      const { site } = await seedUser("u1");
+      const [second] = await db.insert(sites).values({ accountId: "u1", url: "https://second.example/", domain: "second.example" }).returning();
+      await db.insert(connections).values({ siteId: second.id, platform: "shopify", status: "disconnected", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+      await finishRuns();
+      await install();
+      await linkShop(site.id);
+
+      await deleteSite(db, "u1", site.id, { fetch: google() });
+      // The account's other site still names the store, so the installation stays for now...
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(1);
+      await deleteAccount(db, "u1", { fetch: google(), stripe: null });
+      // ...and goes with the account.
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(0);
+      expect(await db.select().from(connections)).toHaveLength(0);
+    });
+  });
 });

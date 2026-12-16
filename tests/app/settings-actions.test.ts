@@ -652,20 +652,16 @@ describe("Shopify connection actions", () => {
       return fd;
     };
 
-    it("a merchant paying only through Shopify can remove the site; the store's content and the app are untouched", async () => {
+    it("a merchant paying only through Shopify can remove the site; the store's tokens go, its content is untouched", async () => {
       await db.update(shopifyInstallations).set({ billingStatus: "active", billingCheckedAt: new Date() });
       state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
       await expect(removeSite(siteId, {}, confirmShop())).rejects.toThrow("REDIRECT:/dashboard");
       expect(await db.select().from(sites).where(eq(sites.id, siteId))).toHaveLength(0);
       expect(await db.select().from(connections).where(eq(connections.shopDomain, SHOP))).toHaveLength(0);
-      // HUI asked Shopify nothing and the app stays installed: the installation and its tokens are kept.
+      // HUI asked Shopify nothing (no write, no uninstall). With no link left anywhere, the
+      // installation and its tokens go: opening the app from Shopify admin installs it afresh.
       expect(shop.calls).toHaveLength(0);
-      const [install] = await db.select().from(shopifyInstallations);
-      expect(install).toMatchObject({ status: "active", billingStatus: "active" });
-      expect(install.accessEnc).not.toBe("");
-      // The store is free to be linked again, to a new site of the account.
-      const [again] = await db.insert(sites).values({ accountId: "acct", url: "https://shop.example/", domain: "shop.example" }).returning();
-      expect(await linkShopifyStore(db, { accountId: "acct", siteId: again.id, shop: SHOP })).toEqual({ ok: true });
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(0);
     });
 
     it("a Shopify-only merchant whose store has no plan can't remove it", async () => {
