@@ -77,12 +77,13 @@ async function handleTopic(db: Db, d: ShopifyDelivery & { topic: ShopifyTopic },
         .select({ status: shopifyInstallations.status, installedAt: shopifyInstallations.installedAt })
         .from(shopifyInstallations)
         .where(eq(shopifyInstallations.shopDomain, d.shop));
-      if (!install || install.status === "uninstalled") return "ignored";
+      if (!install) return "ignored";
       // Removed before the current install: a late delivery from an earlier one.
       if (d.triggeredAt !== null && d.triggeredAt < install.installedAt) return "ignored";
       // Dated by Shopify's clock, so `markUninstalled` leaves alone a reinstall stored meanwhile.
-      await markUninstalled(db, d.shop, d.triggeredAt ?? now);
-      return "handled";
+      // Called for a store already uninstalled too: it finishes an uninstall that failed after
+      // wiping the tokens (the site still connected). "ignored" when nothing was left to do.
+      return (await markUninstalled(db, d.shop, d.triggeredAt ?? now)) ? "handled" : "ignored";
     }
     case "app_subscriptions/update":
       // Asks the Partner API; the answer doesn't change ours (the daily sweep catches up on a failure).

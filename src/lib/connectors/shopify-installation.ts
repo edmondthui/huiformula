@@ -288,11 +288,14 @@ export async function unlinkShopifyStore(db: Db, siteId: string, reason?: string
 
 /**
  * The app was removed in Shopify admin: both tokens wiped, plan cleared, the linked site
- * disconnected. A store already marked uninstalled, or installed again after `at`, is left alone.
+ * disconnected. A store installed again after `at` (or in any state but uninstalled) is left
+ * alone. For a store already marked uninstalled the installation row is not written again, but
+ * any of its connections still not disconnected are disconnected now: an earlier call that
+ * failed after wiping the tokens is finished by the next one. True when anything changed.
  */
-export async function markUninstalled(db: Db, shop: string, at: Date): Promise<void> {
+export async function markUninstalled(db: Db, shop: string, at: Date): Promise<boolean> {
   const domain = normalizeShop(shop);
-  if (!domain) return;
+  if (!domain) return false;
   // One conditional write: a reinstall stored a moment ago (installed after `at`) is not touched.
   const changed = await db
     .update(shopifyInstallations)
@@ -315,12 +318,19 @@ export async function markUninstalled(db: Db, shop: string, at: Date): Promise<v
       ),
     )
     .returning({ shopDomain: shopifyInstallations.shopDomain });
-  if (changed.length === 0) return;
+  // Whether or not this call wiped it: only a store that is uninstalled now has its links cut, so
+  // a reinstall (active or error) keeps its connection.
+  const [current] = await db
+    .select({ status: shopifyInstallations.status })
+    .from(shopifyInstallations)
+    .where(eq(shopifyInstallations.shopDomain, domain));
+  if (!current || current.status !== "uninstalled") return changed.length > 0;
   const linked = await db
     .select({ siteId: connections.siteId })
     .from(connections)
     .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, domain), ne(connections.status, "disconnected")));
   for (const { siteId } of linked) await unlinkShopifyStore(db, siteId, UNINSTALLED_MESSAGE);
+  return changed.length > 0 || linked.length > 0;
 }
 
 /**

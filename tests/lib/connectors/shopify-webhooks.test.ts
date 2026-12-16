@@ -55,8 +55,9 @@ const connectionOf = async (id: string) => (await db.select().from(connections).
 const pausedIds = async () => (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((s) => s.pausedAt !== null).map((s) => s.id);
 const accessToken = async () => decryptSecret((await installation()).accessEnc, SECRET_CONTEXT.shopifyAccessToken(SHOP));
 
-async function addSite(accountId: string, domain: string): Promise<string> {
-  const [s] = await db.insert(sites).values({ accountId, url: `https://${domain}/`, domain }).returning();
+/** Sites get distinct creation times, so "the newest site" (which the site limit pauses) is never a tie. */
+async function addSite(accountId: string, domain: string, createdAt: Date): Promise<string> {
+  const [s] = await db.insert(sites).values({ accountId, url: `https://${domain}/`, domain, createdAt }).returning();
   return s.id;
 }
 
@@ -103,8 +104,8 @@ beforeEach(async () => {
   // A Stripe Starter account: one site in the Stripe count.
   await db.insert(user).values({ id: "acc1", name: "A", email: "a@x.com", emailVerified: true });
   await db.insert(subscriptions).values({ id: "sub_1", accountId: "acc1", status: "active", plan: "starter", interval: "month" });
-  siteId = await addSite("acc1", "hui-dev-test.example");
-  otherSiteId = await addSite("acc1", "other.example");
+  siteId = await addSite("acc1", "hui-dev-test.example", new Date(INSTALLED.getTime() - 2 * HOUR));
+  otherSiteId = await addSite("acc1", "other.example", new Date(INSTALLED.getTime() - HOUR));
   await install(INSTALLED);
   await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
   await db.insert(siteSettings).values({ siteId, autoTypes: ["seo_title"] });
@@ -180,6 +181,46 @@ describe("app/uninstalled", () => {
     expect(await handle(delivery({ triggeredAt: t1 }), new Date(t2.getTime() + MINUTE))).toBe("ignored");
     expect(await installation()).toMatchObject({ status: "active", installedAt: t2, uninstalledAt: null });
     expect(await accessToken()).toBe(shop.store.accessToken);
+  });
+
+  it("a retry finishes an uninstall that failed after the installation was wiped", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const d = delivery();
+    const realUpdate = db.update.bind(db);
+    const down = Object.assign(new Error("connection reset"), { name: "DbDownError" });
+    // The installation write goes through; the site's unlink (the next write) fails.
+    vi.spyOn(db, "update")
+      .mockImplementationOnce(realUpdate)
+      .mockImplementationOnce((() => {
+        throw down;
+      }) as unknown as typeof db.update);
+    await expect(handle(d)).rejects.toBe(down);
+    expect(await installation()).toMatchObject({ status: "uninstalled", accessEnc: "" });
+    expect(await connectionOf(siteId)).toMatchObject({ status: "active" });
+    expect(await pausedIds()).toEqual([]);
+
+    expect(await handle(d)).toBe("handled");
+    expect(await connectionOf(siteId)).toMatchObject({ status: "disconnected", capabilities: [], lastError: UNINSTALLED_MESSAGE });
+    expect((await db.select().from(siteSettings).where(eq(siteSettings.siteId, siteId)))[0].autoTypes).toEqual([]);
+    expect(await pausedIds()).toEqual([otherSiteId]);
+  });
+
+  it("a second uninstall delivery for a fully uninstalled store changes nothing", async () => {
+    expect(await handle(delivery({ triggeredAt: new Date(NOW.getTime() - MINUTE) }))).toBe("handled");
+    const before = {
+      installation: await installation(),
+      connections: await db.select().from(connections),
+      settings: await db.select().from(siteSettings),
+      sites: await db.select().from(sites),
+    };
+    expect(await handle(delivery({ triggeredAt: NOW }), new Date(NOW.getTime() + HOUR))).toBe("ignored");
+    expect({
+      installation: await installation(),
+      connections: await db.select().from(connections),
+      settings: await db.select().from(siteSettings),
+      sites: await db.select().from(sites),
+    }).toEqual(before);
+    expect(shop.calls).toEqual([]);
   });
 
   it("uninstall for an unknown shop is ignored", async () => {
