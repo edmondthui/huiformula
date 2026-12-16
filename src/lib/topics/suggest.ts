@@ -28,7 +28,7 @@ import { isSameSite } from "@/lib/crawl/url";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, articleTopics, auditReports, gscWindows, pageSnapshots, runs, sites } from "@/lib/db/schema";
 import { topicsPrompt, TOPICS_SYSTEM } from "./prompts";
-import { BLOG_LIKE_SQL, IMPROVABLE, pageKind, samePageKey, slugKey, type PageKind } from "./page-kind";
+import { BLOG_LIKE_SQL, IMPROVABLE, isUnderBase, pageKind, samePageKey, slugKey, type PageKind } from "./page-kind";
 import { INTENTS, queryKey, TOPIC_KINDS, TOPIC_LIMITS, type Intent, type TopicKind } from "./types";
 
 export const TOPICS_TOKEN_BUDGET = 60_000;
@@ -130,10 +130,14 @@ interface KnownPage {
   slug: string;
 }
 
-/** Every page the site is known to have, by samePageKey: crawled first (their URL is canonical), then sitemap, then GSC. */
+/**
+ * Every page the site is known to have, by samePageKey: crawled first (their URL is canonical), then
+ * sitemap, then GSC. URLs outside the site's base path (another GitHub project site) are not its pages.
+ */
 function knownPages(ctx: TopicContext): Map<string, KnownPage> {
   const known = new Map<string, KnownPage>();
   const add = (url: string, title: string | null, h1: string | null) => {
+    if (!isUnderBase(url, ctx.siteUrl)) return;
     const key = samePageKey(url);
     if (known.has(key)) return;
     const textKeys = [title, h1].map((t) => (t ? queryKey(t) : "")).filter((k) => k !== "");
@@ -269,11 +273,11 @@ async function latestPages(db: Db, siteId: string, siteUrl: string): Promise<Top
   }));
 }
 
-/** An http(s) URL on the site's own host (www ignored). */
+/** An http(s) URL on the site's own host (www ignored), under its base path. */
 const isSitePage = (u: string, siteUrl: string) => {
   try {
     const p = new URL(u).protocol;
-    return (p === "http:" || p === "https:") && isSameSite(u, siteUrl);
+    return (p === "http:" || p === "https:") && isSameSite(u, siteUrl) && isUnderBase(u, siteUrl);
   } catch {
     return false;
   }
@@ -328,13 +332,18 @@ async function gscQueries(
   return { queries, ranking };
 }
 
+/** Sitemap URLs read per topics run, before ranking by kind and the sitemapOnly cap. */
+const SITEMAP_READ_MAX = 5_000;
+/** Which sitemap-only pages the prompt sees first, by kind. */
+const SITEMAP_KIND_ORDER: readonly PageKind[] = ["article", "page", "collection", "product", "home", "other"];
+
 export async function buildTopicContext(db: Db, siteId: string, opts: { fetchImpl?: FetchLike } = {}): Promise<TopicContext> {
   const [site] = await db.select({ url: sites.url }).from(sites).where(eq(sites.id, siteId));
   const siteUrl = site?.url ?? "";
   const [businessType, pages, sitemap, existing, taken] = await Promise.all([
     latestBusinessType(db, siteId),
     latestPages(db, siteId, siteUrl),
-    siteUrl ? siteSitemapUrls(siteUrl, opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) : Promise.resolve([]),
+    siteUrl ? siteSitemapUrls(siteUrl, { max: SITEMAP_READ_MAX, ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}) }) : Promise.resolve([]),
     // Newest first: the prompt shows only the first PROMPT_EXISTING_MAX; dedupe checks them all.
     db
       .select({ q: articleTopics.targetQuery })
@@ -351,14 +360,18 @@ export async function buildTopicContext(db: Db, siteId: string, opts: { fetchImp
   const crawled = new Map(pages.map((p) => [samePageKey(p.url), p.url]));
   const canonical = (url: string) => crawled.get(samePageKey(url)) ?? url;
   const seen = new Set(crawled.keys());
+  // Shopify lists products first: rank by kind (posts and pages first, stable) before the cap.
   const sitemapOnly: string[] = [];
   for (const url of sitemap) {
-    if (sitemapOnly.length >= TOPIC_CONTEXT_CAPS.sitemapOnly) break;
+    if (!isSitePage(url, siteUrl)) continue;
     const key = samePageKey(url);
     if (seen.has(key)) continue;
     seen.add(key);
     sitemapOnly.push(url);
   }
+  const rank = new Map(sitemapOnly.map((u) => [u, SITEMAP_KIND_ORDER.indexOf(pageKind(u, siteUrl))]));
+  sitemapOnly.sort((a, b) => rank.get(a)! - rank.get(b)!);
+  sitemapOnly.length = Math.min(sitemapOnly.length, TOPIC_CONTEXT_CAPS.sitemapOnly);
   const { queries, ranking } = await gscQueries(db, siteId, siteUrl, canonical);
   return {
     siteUrl,

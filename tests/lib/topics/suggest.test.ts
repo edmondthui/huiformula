@@ -486,6 +486,40 @@ describe("gap detection (plan 8)", () => {
     for (const row of rows) expect(row).toMatchObject({ kind: "new", targetUrl: null, targetKey: null, supportsUrl: null });
   });
 
+  it("keeps blog posts when a Shopify sitemap lists hundreds of products first", async () => {
+    const site = "https://brewco.com";
+    await db.update(sites).set({ url: `${site}/`, domain: "brewco.com" }).where(eq(sites.id, siteId));
+    const products = Array.from({ length: 600 }, (_, i) => `${site}/products/p-${i}`);
+    const posts = [`${site}/blogs/news/decaf-guide`, `${site}/blogs/news/cold-brew`];
+    const fetchImpl = sitemapFetch(site, [...products, ...posts]);
+    const c = await buildTopicContext(db, siteId, { fetchImpl });
+    expect(c.sitemapOnly).toHaveLength(300);
+    expect(c.sitemapOnly.slice(0, 2)).toEqual(posts);
+    const { generate } = fakeGenerate([topic("The decaf guide", "decaf guide"), topic("Cold brew", "cold brew")]);
+    expect(await suggest(generate, { fetchImpl })).toEqual({ outcome: "ran", inserted: 2 });
+    const rows = await db.select().from(articleTopics);
+    expect(rows.map((r) => r.targetUrl).sort()).toEqual([...posts].sort());
+  });
+
+  it("a GitHub project site ignores sitemap and GSC URLs outside its base path", async () => {
+    const site = "https://user.github.io/repo/";
+    await db.update(sites).set({ url: site, domain: "user.github.io" }).where(eq(sites.id, siteId));
+    const fetchImpl: FetchLike = async (url) =>
+      url === "https://user.github.io/sitemap.xml"
+        ? new Response(
+            `<urlset><url><loc>https://user.github.io/other/blog/x</loc></url><url><loc>https://user.github.io/repo/blog/y</loc></url></urlset>`,
+            { status: 200 },
+          )
+        : new Response("not found", { status: 404 });
+    await currentGsc([gscRow("other post", 100, 4, "https://user.github.io/other/blog/z")]);
+    const c = await buildTopicContext(db, siteId, { fetchImpl });
+    expect(c.sitemapOnly).toEqual(["https://user.github.io/repo/blog/y"]);
+    expect(c.ranking.has("other post")).toBe(false);
+    const { generate } = fakeGenerate([topic("X post", "x"), topic("Other post", "other post"), topic("Z", "z")]);
+    expect(await suggest(generate, { fetchImpl })).toEqual({ outcome: "ran", inserted: 3 });
+    for (const row of await db.select().from(articleTopics)) expect(row).toMatchObject({ kind: "new", targetUrl: null, supportsUrl: null });
+  });
+
   it("counts sitemap-only URLs as known pages", async () => {
     // The sitemap reader refuses reserved hosts such as *.example, so this site uses a public-looking one.
     const site = "https://brewco.com";
