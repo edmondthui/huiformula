@@ -164,15 +164,23 @@ export async function saveInstallation(
     .values({ shopDomain: shop, ...values })
     .onConflictDoUpdate({ target: shopifyInstallations.shopDomain, set: values });
 
-  if (previous && previous.status !== "uninstalled") {
-    const broken = await db
-      .update(connections)
-      .set({ status: "active", capabilities: shopifyCapabilities(tokens.scopes), lastError: null, lastCheckedAt: now })
-      .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, shop), eq(connections.status, "error")))
-      .returning({ siteId: connections.siteId });
-    for (const { siteId } of broken) await keepAllowedAutoTypes(db, siteId);
-  }
+  if (previous && previous.status !== "uninstalled") await healBrokenLinks(db, shop, tokens.scopes, now);
   return { ok: true, installedAt: now };
+}
+
+/**
+ * Puts the store's links that are in `error` back to `active` (capabilities from `scopes`, error
+ * cleared); a `disconnected` link is never touched. Only for a caller that has just seen the
+ * store's token work (a new grant, or `installationWorks`), for an installation that was never
+ * uninstalled: a link broken by a rejected token works again once the token does.
+ */
+async function healBrokenLinks(db: Db, shop: string, scopes: string[], now: Date): Promise<void> {
+  const broken = await db
+    .update(connections)
+    .set({ status: "active", capabilities: shopifyCapabilities(scopes), lastError: null, lastCheckedAt: now })
+    .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, shop), eq(connections.status, "error")))
+    .returning({ siteId: connections.siteId });
+  for (const { siteId } of broken) await keepAllowedAutoTypes(db, siteId);
 }
 
 /** What the link page offers a signed-in account for this store; null without an active installation. */
@@ -357,7 +365,7 @@ export async function markUninstalled(db: Db, shop: string, at: Date): Promise<b
 
 /**
  * Whether HUI can use the store's token now (one `shop { id }` query), and when the store was
- * installed. A rejected token doesn't work (the token store has already marked the
+ * installed. When it works, the store's links in `error` are healed (`healBrokenLinks`). A rejected token doesn't work (the token store has already marked the
  * installation); a Shopify hiccup still counts as working, so a merchant isn't sent through
  * OAuth again (a new grant retires the token a worker may be using).
  */
@@ -373,6 +381,10 @@ export async function installationWorks(
   if (install.status !== "active") return { works: false, installedAt: install.installedAt };
   try {
     await shopifyStoreClient(db, domain, { fetch }).query(SHOP_CHECK);
+    // The token works: a link left in `error` (a reinstall that died half way, or a rejection
+    // that raced a reinstall) works again too (M2). Only while the installation is still active.
+    const after = await getInstallationRow(db, domain);
+    if (after?.status === "active") await healBrokenLinks(db, domain, parseScopes(after.scopes ?? ""), new Date());
     return { works: true, installedAt: install.installedAt };
   } catch (err) {
     if (err instanceof ConnectorError && err.transient) return { works: true, installedAt: install.installedAt };

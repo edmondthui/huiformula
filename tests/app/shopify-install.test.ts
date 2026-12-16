@@ -11,7 +11,8 @@ import {
   type ShopifyTokens,
 } from "@/lib/connectors/shopify-oauth";
 import type { Db } from "@/lib/db/client";
-import { shopifyInstallations } from "@/lib/db/schema";
+import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
+import { SHOPIFY_TYPES } from "@/lib/connectors/shopify";
 import { createTestDb } from "../helpers/db";
 import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
 
@@ -151,6 +152,25 @@ describe("GET /api/shopify/install", () => {
     expect(cookieOf(res, SHOPIFY_STATE_COOKIE)).toBeNull();
     expect(shop.tokenCalls()).toHaveLength(0);
     expect(shop.graphqlCalls().map((c) => c.operation)).toEqual(["HuiShopCheck"]);
+  });
+
+  it("a link stuck in error while the installation works is healed when the store opens HUI (M2)", async () => {
+    await install();
+    const [site] = await db.insert(sites).values({ accountId: "acc1", url: "https://hui-dev-test.example/", domain: "hui-dev-test.example" }).returning();
+    await db.insert(connections).values({ siteId: site.id, platform: "shopify", status: "error", lastError: "Shopify didn't accept HUI's request.", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+    const res = await call(installQuery());
+    expect(res.headers.get("location")).toBe("https://huiformula.com/shopify/link");
+    const [conn] = await db.select().from(connections).where(eq(connections.siteId, site.id));
+    expect(conn).toMatchObject({ status: "active", lastError: null, capabilities: SHOPIFY_TYPES });
+  });
+
+  it("a disconnected link is not brought back by opening HUI (that needs a store pass and the link page)", async () => {
+    await install();
+    const [site] = await db.insert(sites).values({ accountId: "acc1", url: "https://hui-dev-test.example/", domain: "hui-dev-test.example" }).returning();
+    await db.insert(connections).values({ siteId: site.id, platform: "shopify", status: "disconnected", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+    await call(installQuery());
+    const [conn] = await db.select().from(connections).where(eq(connections.siteId, site.id));
+    expect(conn.status).toBe("disconnected");
   });
 
   it("install with a bad hmac is 400 and sets no cookie", async () => {
