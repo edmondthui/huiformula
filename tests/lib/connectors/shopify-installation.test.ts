@@ -54,8 +54,11 @@ const save = (over: Partial<ShopifyTokens> = {}) =>
 const installation = async () => (await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, SHOP)))[0];
 const connectionOf = async (id: string) => (await db.select().from(connections).where(eq(connections.siteId, id)))[0];
 
+/** Sites created in call order, one minute apart, so "the newest site" (which the site limit pauses) is never a uuid tie. */
+let sitesMade = 0;
 async function addSite(accountId: string, domain: string): Promise<string> {
-  const [s] = await db.insert(sites).values({ accountId, url: `https://${domain}/`, domain }).returning();
+  const createdAt = new Date(Date.UTC(2026, 0, 1) + sitesMade++ * 60_000);
+  const [s] = await db.insert(sites).values({ accountId, url: `https://${domain}/`, domain, createdAt }).returning();
   return s.id;
 }
 
@@ -67,6 +70,7 @@ beforeEach(async () => {
   vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
   vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
   now = new Date();
+  sitesMade = 0;
   siteId = await addSite("acc1", "www.hui-dev-test.example");
   otherSiteId = await addSite("acc1", "other.example");
 });
