@@ -1,0 +1,233 @@
+/**
+ * A store's Shopify tokens: reading the access token, refreshing it, and marking the store
+ * broken when Shopify stops accepting the refresh token.
+ *
+ * Access tokens last about an hour and refresh tokens rotate: each refresh retires the old
+ * pair. So a refresh always runs inside a transaction that holds `select … for update` on the
+ * installation row, and the new pair is stored in the same statement. Two tasks working on one
+ * store never refresh twice: the second waits for the lock and finds the new token.
+ *
+ * Tokens are never logged and never put in an error: the sweep logs an error's name and the
+ * shop domain only.
+ */
+import { and, eq, lt, ne } from "drizzle-orm";
+import { sanitizeError } from "@/lib/ai/providers";
+import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
+import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import type { Db } from "@/lib/db/client";
+import { connections, shopifyInstallations } from "@/lib/db/schema";
+import { markConnectionError } from "./connections";
+import { connectionStoppedMessage, notConnectedItemMessage, SHOPIFY_RECONNECT_MESSAGE } from "./platform-copy";
+import { isShopDomain, refreshShopifyTokens, shopifyApp } from "./shopify-oauth";
+import { ConnectorError } from "./types";
+
+export const REFRESH_MARGIN_MS = 5 * 60_000;
+export const KEEPALIVE_WINDOW_MS = 30 * 24 * 60 * 60_000;
+
+const MAX_ERROR_LENGTH = 300;
+const BAD_SHOP_MESSAGE = "HUI won't send a request to that store address.";
+/** HUI's own app credentials are missing: nothing about the store is wrong, so it is left as it is. */
+const NOT_CONFIGURED_MESSAGE = "HUI can't reach Shopify right now.";
+
+type Installation = typeof shopifyInstallations.$inferSelect;
+
+function open(enc: string | null, context: string): string | null {
+  if (!enc) return null;
+  try {
+    return decryptSecret(enc, context);
+  } catch {
+    return null;
+  }
+}
+
+const reconnect = () => new ConnectorError(SHOPIFY_RECONNECT_MESSAGE, { authFailed: true });
+
+/** A refresh that Shopify (or the stored row) rejected, with the refresh token it was tried with. */
+class RefreshRejected {
+  constructor(
+    readonly error: ConnectorError,
+    readonly refreshEnc: string | null,
+  ) {}
+}
+
+/**
+ * One transaction holding the installation row's lock. Returns the stored access token unless
+ * `mustRefresh` says otherwise or it has under five minutes left; then it refreshes and stores
+ * the rotated pair. Throws `RefreshRejected` when the store has to be reconnected.
+ */
+async function tokenUnderLock(
+  db: Db,
+  shopDomain: string,
+  mustRefresh: (row: Installation, access: string | null) => boolean,
+  fetch: FetchLike,
+  now: Date,
+): Promise<{ token: string; refreshed: boolean }> {
+  if (!isShopDomain(shopDomain)) throw new ConnectorError(BAD_SHOP_MESSAGE);
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(shopifyInstallations)
+      .where(eq(shopifyInstallations.shopDomain, shopDomain))
+      .for("update");
+    if (!row || row.status !== "active") throw new ConnectorError(notConnectedItemMessage("shopify"));
+
+    const access = open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain));
+    const expiring = !row.tokenExpiresAt || row.tokenExpiresAt.getTime() - now.getTime() <= REFRESH_MARGIN_MS;
+    if (access !== null && !expiring && !mustRefresh(row, access)) return { token: access, refreshed: false };
+
+    const app = shopifyApp();
+    if (!app) throw new ConnectorError(NOT_CONFIGURED_MESSAGE, { transient: true });
+    const refresh = open(row.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(shopDomain));
+    if (refresh === null || (row.refreshExpiresAt && row.refreshExpiresAt.getTime() <= now.getTime())) {
+      throw new RefreshRejected(reconnect(), row.refreshEnc);
+    }
+
+    let tokens: Awaited<ReturnType<typeof refreshShopifyTokens>>;
+    try {
+      tokens = await refreshShopifyTokens(shopDomain, refresh, app, fetch, now);
+    } catch (err) {
+      if (err instanceof ConnectorError && err.authFailed) throw new RefreshRejected(err, row.refreshEnc);
+      throw err;
+    }
+    // Both tokens in one statement: the old refresh token is dead the moment Shopify answered.
+    await tx
+      .update(shopifyInstallations)
+      .set({
+        accessEnc: encryptSecret(tokens.accessToken, SECRET_CONTEXT.shopifyAccessToken(shopDomain)),
+        refreshEnc: encryptSecret(tokens.refreshToken, SECRET_CONTEXT.shopifyRefreshToken(shopDomain)),
+        tokenExpiresAt: tokens.accessExpiresAt,
+        refreshExpiresAt: tokens.refreshExpiresAt,
+        ...(tokens.scope ? { scopes: tokens.scope } : {}),
+        lastError: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(shopifyInstallations.shopDomain, shopDomain));
+    return { token: tokens.accessToken, refreshed: true };
+  });
+}
+
+async function withRejection<T>(db: Db, shopDomain: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (!(err instanceof RefreshRejected)) throw err;
+    // After the transaction (its lock is released), and only if the row still holds the refresh
+    // token that was rejected: a reinstall in between has a new pair that works.
+    await markError(db, shopDomain, SHOPIFY_RECONNECT_MESSAGE, { refreshEnc: err.refreshEnc });
+    throw err.error;
+  }
+}
+
+/**
+ * The store's access token, refreshed first when it has under five minutes left.
+ *
+ * `rejected` is the token Shopify just answered 401 to: it is refreshed only if it is still the
+ * stored one. When another caller refreshed in the meantime, the stored token is returned and
+ * no request is made.
+ *
+ * Throws `ConnectorError`: the not-connected copy (not transient) when the store has no active
+ * installation; `authFailed` when Shopify rejects the refresh token, after the installation and
+ * its site's connection are marked broken (so it is not tried again); transient when Shopify
+ * couldn't be reached, with the row untouched.
+ */
+export async function getShopifyAccessToken(
+  db: Db,
+  shopDomain: string,
+  opts: { rejected?: string; fetch?: FetchLike; now?: Date } = {},
+): Promise<string> {
+  const { rejected } = opts;
+  const { token } = await withRejection(db, shopDomain, () =>
+    tokenUnderLock(
+      db,
+      shopDomain,
+      (_row, access) => rejected !== undefined && access === rejected,
+      opts.fetch ?? safeFetch,
+      opts.now ?? new Date(),
+    ),
+  );
+  return token;
+}
+
+async function markError(
+  db: Db,
+  shopDomain: string,
+  message: string,
+  only?: { refreshEnc: string | null },
+): Promise<void> {
+  const [row] = await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain));
+  if (!row || row.status === "uninstalled") return;
+  if (only && row.refreshEnc !== only.refreshEnc) return;
+  const secrets = [
+    open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain)),
+    open(row.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(shopDomain)),
+  ].filter((s): s is string => s !== null);
+  const lastError =
+    sanitizeError(message, secrets).replace(/\s+/g, " ").trim().slice(0, MAX_ERROR_LENGTH) || connectionStoppedMessage("shopify");
+  const marked = await db
+    .update(shopifyInstallations)
+    .set({ status: "error", lastError, updatedAt: new Date() })
+    .where(
+      and(
+        eq(shopifyInstallations.shopDomain, shopDomain),
+        ne(shopifyInstallations.status, "uninstalled"),
+        // Still the row that was read: not a reinstall that landed in between.
+        row.refreshEnc === null ? undefined : eq(shopifyInstallations.refreshEnc, row.refreshEnc),
+      ),
+    )
+    .returning({ shopDomain: shopifyInstallations.shopDomain });
+  if (marked.length === 0) return;
+  const linked = await db
+    .select({ siteId: connections.siteId })
+    .from(connections)
+    .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, shopDomain), ne(connections.status, "disconnected")));
+  // `markConnectionError` scrubs the message of the store's tokens itself.
+  for (const { siteId } of linked) await markConnectionError(db, siteId, lastError);
+}
+
+/**
+ * Marks a store's installation broken (`status: "error"`, `lastError`) and, through
+ * `markConnectionError`, the connection of the site linked to it, if any. The message is
+ * scrubbed of both tokens first. An uninstalled store is left as it is.
+ */
+export async function markInstallationError(db: Db, shopDomain: string, message: string): Promise<void> {
+  await markError(db, shopDomain, message);
+}
+
+/**
+ * A refresh token lasts 90 days and only a refresh renews it, so a store nobody touches for
+ * three months would have to be reconnected. This refreshes every active installation (linked
+ * to a site or not) whose refresh token ends within 30 days. Failures are counted and logged by
+ * error name and shop only; a rejected refresh marks that store broken as usual.
+ */
+export async function keepShopifyTokensFresh(
+  db: Db,
+  now: Date,
+  fetch: FetchLike = safeFetch,
+): Promise<{ refreshed: number; failed: number }> {
+  const deadline = new Date(now.getTime() + KEEPALIVE_WINDOW_MS);
+  const due = await db
+    .select({ shopDomain: shopifyInstallations.shopDomain })
+    .from(shopifyInstallations)
+    .where(and(eq(shopifyInstallations.status, "active"), lt(shopifyInstallations.refreshExpiresAt, deadline)));
+  let refreshed = 0;
+  let failed = 0;
+  for (const { shopDomain } of due) {
+    try {
+      const result = await withRejection(db, shopDomain, () =>
+        tokenUnderLock(
+          db,
+          shopDomain,
+          // Checked again under the lock: another caller may have refreshed since the list was read.
+          (row) => row.refreshExpiresAt !== null && row.refreshExpiresAt.getTime() < deadline.getTime(),
+          fetch,
+          now,
+        ),
+      );
+      if (result.refreshed) refreshed += 1;
+    } catch (err) {
+      failed += 1;
+      console.error(`shopify keepalive: ${err instanceof Error ? err.name : "unknown error"} for ${shopDomain}`);
+    }
+  }
+  return { refreshed, failed };
+}
