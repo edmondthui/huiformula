@@ -202,7 +202,7 @@ export function QueueItem({ siteId, item, filters }: { siteId: string; item: Que
 
       {showManual ? <p className="text-sm">{item.manualStep}</p> : null}
 
-      {status === "approved" && mode === "wordpress" ? (
+      {status === "approved" && mode !== "manual" ? (
         <p role="status" className="text-sm text-fog-400">
           Applying…
         </p>

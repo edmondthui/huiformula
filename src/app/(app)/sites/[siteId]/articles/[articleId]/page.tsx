@@ -93,7 +93,7 @@ async function ArticleContent({ params, searchParams }: { params: Promise<{ site
   if (!view) notFound();
   // The Edit form's category picker, streamed in its own boundary: WordPress can be slow, the article isn't.
   const categoryPicker =
-    view.status === "ready" && view.platform === "wordpress" ? (
+    view.status === "ready" && view.platform !== "manual" ? (
       <Suspense fallback={<CategoryFallback categoryId={view.categoryId} />}>
         <CategoryPicker siteId={siteId} categoryId={view.categoryId} />
       </Suspense>

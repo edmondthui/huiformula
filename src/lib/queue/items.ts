@@ -28,7 +28,7 @@ import { normalizeValue } from "@/lib/connectors/values";
 import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
 import type { Db } from "@/lib/db/client";
 import { changeItems } from "@/lib/db/schema";
-import { NEVER_AUTO, targetKey, type ChangeStatus, type ChangeTarget, type ChangeType, type ItemMode } from "./types";
+import { APPLY_MODES, NEVER_AUTO, targetKey, type ChangeStatus, type ChangeTarget, type ChangeType, type ItemMode } from "./types";
 
 export interface ProposalDraft {
   siteId: string;
@@ -41,7 +41,7 @@ export interface ProposalDraft {
   reason: string;
   findingCode?: string | null;
   sourceRunId?: string | null;
-  mode: "wordpress" | "manual";
+  mode: ItemMode;
 }
 
 export type UpsertResult = { id: string } | { skipped: "same_as_current" | "rejected_before" | "undone_before" | "in_flight" };
@@ -500,7 +500,7 @@ export async function requestUndo(db: Db, itemId: string): Promise<boolean> {
       and(
         byId(itemId),
         eq(changeItems.status, "applied"),
-        eq(changeItems.mode, "wordpress"),
+        inArray(changeItems.mode, [...APPLY_MODES]),
         sql`${changeItems.appliedAt} is not null`,
       ),
     )

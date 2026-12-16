@@ -59,7 +59,7 @@ export interface ArticleView {
   onWordPress: boolean;
   /** The category chosen in Edit; null = WordPress's default. */
   categoryId: number | null;
-  platform: "wordpress" | "manual";
+  platform: "wordpress" | "shopify" | "manual";
 }
 
 /** The steps every writing run takes; `voice_bootstrap` and `profile_update` show only when they ran. */
@@ -122,7 +122,7 @@ export async function buildArticleView(db: Db, siteId: string, articleId: string
       .orderBy(asc(interviewMessages.createdAt), asc(interviewMessages.id)),
     row.status === "interviewing" ? needsReply(db, articleId) : false,
     db.select({ voiceBuiltAt: siteWritingProfiles.voiceBuiltAt }).from(siteWritingProfiles).where(eq(siteWritingProfiles.siteId, siteId)),
-    db.select({ status: connections.status }).from(connections).where(eq(connections.siteId, siteId)),
+    db.select({ status: connections.status, platform: connections.platform }).from(connections).where(eq(connections.siteId, siteId)),
     progressFor(db, row.status, row.runId),
   ]);
 
@@ -146,7 +146,7 @@ export async function buildArticleView(db: Db, siteId: string, articleId: string
     wpPostUrl: httpUrl(row.wpPostUrl),
     onWordPress: row.wpPostId !== null,
     categoryId: row.categoryId,
-    platform: connection && connection.status !== "disconnected" ? "wordpress" : "manual",
+    platform: connection && connection.status !== "disconnected" ? connection.platform : "manual",
   };
 }
 
@@ -170,7 +170,7 @@ export async function articleCategories(
   try {
     const load = async () => {
       const connector = await connectorFor(db, siteId);
-      if (connector.platform !== "wordpress" || !connector.categoryOptions) return null;
+      if (!connector.categoryOptions) return null;
       return await connector.categoryOptions();
     };
     return await Promise.race([load(), timeout]);

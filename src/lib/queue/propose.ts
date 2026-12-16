@@ -19,14 +19,14 @@ import { linkedForm, NOT_READABLE_FROM_HTML } from "@/lib/connectors/html-fields
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import { normalizeValue } from "@/lib/connectors/values";
 import { sitemapLines } from "@/lib/connectors/wordpress";
-import { AUTH_MESSAGE } from "@/lib/connectors/wp-client";
+import { connectionAuthMessage, writePlatformOf } from "@/lib/connectors/platform-copy";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Db } from "@/lib/db/client";
 import { changeItems, dailyReadouts, findings as findingsTable, pageSnapshots, pageState, runs, siteSettings, sites } from "@/lib/db/schema";
 import { enqueueChangeItem } from "./enqueue";
 import { deterministicDrafts, type DraftSite, type SourceFinding } from "./from-findings";
 import { checkEditedValue, upsertProposal } from "./items";
-import { NEVER_AUTO, siteTarget, type ChangeTarget, type ChangeType } from "./types";
+import { APPLY_MODES, NEVER_AUTO, siteTarget, type ChangeTarget, type ChangeType, type ItemMode } from "./types";
 
 export const NOT_FOUND_YET = "Not found on the live page yet.";
 
@@ -110,7 +110,7 @@ export async function proposeChanges(
   }
   const connector = typeof deps.connector === "function" ? await deps.connector() : deps.connector;
   const reader = deps.pageReader ?? connector;
-  const onWordPress = (type: ChangeType, target: ChangeTarget) => connector.platform === "wordpress" && connector.supports(type, target);
+  const onPlatform = (type: ChangeType, target: ChangeTarget) => connector.platform !== "manual" && connector.supports(type, target);
 
   let stopped = false;
   /** Runs one step; a rejected WordPress login marks the connection and stops further steps. */
@@ -121,7 +121,7 @@ export async function proposeChanges(
     } catch (err) {
       if (err instanceof AuthStop || (err instanceof ConnectorError && err.authFailed)) {
         stopped = true;
-        await markConnectionError(db, siteId, AUTH_MESSAGE);
+        await markConnectionError(db, siteId, connectionAuthMessage(writePlatformOf(connector)));
         return null;
       }
       logName(what, err);
@@ -150,13 +150,13 @@ export async function proposeChanges(
 
   /** Reads the live value, decides the mode and stores the proposal (no item when the read fails). */
   async function store(type: ChangeType, target: ChangeTarget, proposed: (current: string | null) => { value: string; target?: Partial<ChangeTarget> } | null, meta: { reason: string; findingCode: string | null }): Promise<void> {
-    const wp = onWordPress(type, target);
+    const wp = onPlatform(type, target);
     const read = await (wp ? connector : reader).read(type, target);
     if (!read.ok) return;
     const built = proposed(read.value);
     if (!built) return;
     const finalTarget = built.target ? { ...target, ...built.target } : target;
-    const mode = wp && onWordPress(type, finalTarget) ? "wordpress" : "manual";
+    const mode: ItemMode = wp && connector.platform !== "manual" && onPlatform(type, finalTarget) ? connector.platform : "manual";
     const res = await upsertProposal(db, {
       siteId,
       type,
@@ -194,7 +194,7 @@ export async function proposeChanges(
       result.ai = "error";
       if (err instanceof ConnectorError && err.authFailed) {
         stopped = true;
-        await markConnectionError(db, siteId, AUTH_MESSAGE);
+        await markConnectionError(db, siteId, connectionAuthMessage(writePlatformOf(connector)));
       } else {
         logName("proposals: AI proposer failed", err);
       }
@@ -212,7 +212,7 @@ export async function proposeChanges(
         and(
           inArray(changeItems.id, result.created),
           eq(changeItems.status, "pending"),
-          eq(changeItems.mode, "wordpress"),
+          inArray(changeItems.mode, [...APPLY_MODES]),
           inArray(changeItems.type, autoTypes),
         ),
       );
@@ -305,7 +305,7 @@ async function siteContext(siteUrl: string, findings: SourceFinding[], connector
   }
 
   const titleUrls = [...new Set(findings.filter((f) => f.code === "TITLE_LENGTH" && f.url).map((f) => f.url!))];
-  if (titleUrls.length > 0 && connector.platform === "wordpress" && connector.supports("seo_template")) {
+  if (titleUrls.length > 0 && connector.platform !== "manual" && connector.supports("seo_template")) {
     const objectTypes = new Map<string, ChangeTarget["objectType"]>();
     for (const url of titleUrls.slice(0, MAX_TEMPLATE_LOOKUPS)) {
       try {
@@ -322,7 +322,7 @@ async function siteContext(siteUrl: string, findings: SourceFinding[], connector
 }
 
 async function robotsContext(siteUrl: string, connector: Connector, reader: Connector): Promise<{ served: string | null; sitemaps: string[] } | null> {
-  if (connector.platform === "wordpress" && connector.robotsTxt) {
+  if (connector.robotsTxt) {
     try {
       const info = await connector.robotsTxt();
       return { served: info.served, sitemaps: [...info.sitemaps] };
@@ -344,7 +344,7 @@ async function autoApprove(db: Db, itemId: string, accountId: string, enqueue: (
   const approved = await db
     .update(changeItems)
     .set({ status: "approved", auto: true, approvedBy: accountId, approvedAt: at, updatedAt: at, error: null })
-    .where(and(eq(changeItems.id, itemId), eq(changeItems.status, "pending"), eq(changeItems.mode, "wordpress")))
+    .where(and(eq(changeItems.id, itemId), eq(changeItems.status, "pending"), inArray(changeItems.mode, [...APPLY_MODES])))
     .returning({ id: changeItems.id });
   if (approved.length === 0) return false;
   try {

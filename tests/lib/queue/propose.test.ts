@@ -46,7 +46,7 @@ async function proposalRun(): Promise<string> {
 }
 
 interface FakeOpts {
-  platform?: "wordpress" | "manual";
+  platform?: "wordpress" | "shopify" | "manual";
   supports?: (type: ChangeType, target?: ChangeTarget) => boolean;
   read?: (type: ChangeType, target: ChangeTarget) => ReadResult;
 }
@@ -138,6 +138,21 @@ describe("proposeChanges: deterministic items", () => {
     const run = await auditRun([{ code: "MISSING_CANONICAL", url: `${ORIGIN}/p2/` }]);
     await propose(run, { connector: fake({ platform: "manual", supports: () => true }) });
     expect((await items())[0].mode).toBe("manual");
+  });
+
+  it("mode is shopify when the shopify connector supports the type, manual when it does not", async () => {
+    const run = await auditRun(
+      [
+        { code: "MISSING_CANONICAL", url: `${ORIGIN}/p2/` },
+        { code: "NOINDEX_HOME", url: `${ORIGIN}/` },
+      ],
+      [snap(`${ORIGIN}/`, { robotsMeta: "noindex" })],
+    );
+    const connector = fake({ platform: "shopify", supports: (type) => type !== "canonical", read: () => ({ ok: true, value: "noindex" }) });
+    const pageReader = fake({ platform: "manual", read: () => ({ ok: true, value: null }) });
+    await propose(run, { connector, pageReader });
+    const modes = Object.fromEntries((await items()).map((i) => [i.type, i.mode]));
+    expect(modes).toEqual({ canonical: "manual", noindex: "shopify" });
   });
 
   it("robots.txt proposals keep the Sitemap lines WordPress reports", async () => {

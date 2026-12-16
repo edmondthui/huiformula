@@ -13,9 +13,12 @@ import {
 } from "@/lib/articles/publish";
 import { PARTIAL_PUBLISH_COPY } from "@/lib/articles/types";
 import { manualConnector } from "@/lib/connectors/manual";
+import { publishCopy } from "@/lib/connectors/platform-copy";
+import type { Connector } from "@/lib/connectors/types";
 import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/connectors/wordpress";
 import { FORBIDDEN_MESSAGE } from "@/lib/connectors/wp-client";
 import type { Db } from "@/lib/db/client";
+import type { ChangeTarget } from "@/lib/queue/types";
 import { articleTopics, articles, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeWordPress } from "../../helpers/fake-wp";
@@ -44,11 +47,52 @@ async function addArticle(status: "ready" | "publishing" | "published", extra: P
 }
 const article = async (id: string) => (await db.select().from(articles).where(eq(articles.id, id)))[0];
 
+/** A scripted Shopify blog: createPost returns an article id; the meta write goes to an `article` target. */
+function shopify(over: Partial<Connector> = {}) {
+  const writes: { type: string; target: ChangeTarget; value: string | null }[] = [];
+  const c: Connector = {
+    platform: "shopify",
+    supports: () => true,
+    resolve: async (url) => ({ url, objectType: "article", objectId: 900 }),
+    read: async () => ({ ok: true, value: null }),
+    write: async (type, target, value) => {
+      writes.push({ type, target, value });
+    },
+    createPost: async () => ({ id: 900, link: "https://shop.example/blogs/news/wash-a-plush", status: "draft" }),
+    ...over,
+  };
+  return { c, writes };
+}
+
 beforeEach(async () => {
   db = await createTestDb();
   await db.insert(user).values({ id: "acct", name: "Owner", email: "owner@shop.example", emailVerified: true });
   const [s] = await db.insert(sites).values({ accountId: "acct", url: "https://shop.example/", domain: "shop.example" }).returning();
   siteId = s.id;
+});
+
+describe("publishArticle on Shopify", () => {
+  it("publishes through a shopify connector and writes the meta description to an article target", async () => {
+    const { c, writes } = shopify();
+    const id = await addArticle("publishing");
+    expect(await publishArticle(db, id, c)).toBe("published");
+    expect(await article(id)).toMatchObject({ status: "published", wpPostId: 900, wpPostUrl: "https://shop.example/blogs/news/wash-a-plush", publishNote: null });
+    expect(writes).toEqual([
+      {
+        type: "meta_description",
+        target: { url: "https://shop.example/blogs/news/wash-a-plush", objectType: "article", objectId: 900 },
+        value: "How to wash a plush.",
+      },
+    ]);
+  });
+
+  it("not-connected copy names Shopify", async () => {
+    const id = await addArticle("publishing");
+    const { c } = shopify({ createPost: undefined });
+    expect(await publishArticle(db, id, c)).toBe("failed");
+    expect((await article(id)).error).toBe(publishCopy("shopify").notConnected);
+    expect((await article(id)).error).toContain("Shopify");
+  });
 });
 
 describe("startPublishing", () => {

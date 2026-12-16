@@ -200,12 +200,13 @@ describe("applyItem", () => {
 
 /** A scripted connector for write outcomes the fake WordPress doesn't produce. */
 function scripted(opts: {
+  platform?: "wordpress" | "shopify";
   reads: (ReadResult | Error)[];
   write?: (value: string | null) => Promise<{ note: string | null } | void>;
 }): Connector & { writes: (string | null)[] } {
   const writes: (string | null)[] = [];
   return {
-    platform: "wordpress",
+    platform: opts.platform ?? "wordpress",
     writes,
     supports: () => true,
     resolve: async (url) => ({ url, objectType: null, objectId: null }),
@@ -222,6 +223,56 @@ function scripted(opts: {
   };
 }
 const ok = (value: string | null): ReadResult => ({ ok: true, value });
+
+describe("applyItem on Shopify", () => {
+  const shopifyTarget: ChangeTarget = { url: "https://shop.example/products/mug", objectType: "product", objectId: 5 };
+
+  it("applies a shopify-mode item through a shopify connector", async () => {
+    const id = await approved({ mode: "shopify", target: shopifyTarget });
+    const shopify = scripted({ platform: "shopify", reads: [ok("Old title"), ok("Best burr grinders for 2026")] });
+    expect(await applyItem(db, id, shopify, now)).toBe("applied");
+    expect(shopify.writes).toEqual(["Best burr grinders for 2026"]);
+    expect(await item(id)).toMatchObject({ status: "applied", mode: "shopify", preChangeValue: "Old title" });
+  });
+
+  it("a shopify-mode item is not applied by a wordpress connector", async () => {
+    const id = await approved({ mode: "shopify", target: shopifyTarget });
+    const wordpressConn = scripted({ platform: "wordpress", reads: [] });
+    expect(await applyItem(db, id, wordpressConn, now)).toBe("failed");
+    expect(wordpressConn.writes).toEqual([]);
+    expect((await item(id)).error).toBe("Shopify isn't connected any more. Open HUI from Apps in your Shopify admin to reconnect, then Refresh this item.");
+  });
+
+  it("a wordpress-mode item is not applied by a shopify connector", async () => {
+    const id = await approved();
+    const shopify = scripted({ platform: "shopify", reads: [] });
+    expect(await applyItem(db, id, shopify, now)).toBe("failed");
+    expect(shopify.writes).toEqual([]);
+  });
+
+  it("auth failure on a shopify item uses the Shopify reconnect copy", async () => {
+    await db.update(connections).set({ platform: "shopify", shopDomain: "hui-dev-test.myshopify.com" });
+    const id = await approved({ mode: "shopify", target: shopifyTarget });
+    const shopify = scripted({ platform: "shopify", reads: [new ConnectorError("denied", { authFailed: true })] });
+    expect(await applyItem(db, id, shopify, now)).toBe("failed");
+    expect((await item(id)).error).toBe(
+      "Shopify stopped accepting HUI's access. Open HUI from Apps in your Shopify admin to reconnect, then Refresh this item.",
+    );
+    expect(await connection()).toMatchObject({
+      status: "error",
+      lastError: "Shopify stopped accepting HUI's access. Open HUI from Apps in your Shopify admin to reconnect.",
+    });
+  });
+
+  it("undoes a shopify item through a shopify connector", async () => {
+    const id = await approved({ mode: "shopify", target: shopifyTarget });
+    await applyItem(db, id, scripted({ platform: "shopify", reads: [ok("Old title"), ok("Best burr grinders for 2026")] }), now);
+    expect(await requestUndo(db, id)).toBe(true);
+    const shopify = scripted({ platform: "shopify", reads: [ok("Best burr grinders for 2026"), ok("Old title")] });
+    expect(await undoItem(db, id, shopify, now)).toBe("rolled_back");
+    expect(shopify.writes).toEqual(["Old title"]);
+  });
+});
 
 describe("applyItem with scripted outcomes", () => {
   it("stores the connector's note on the applied item", async () => {

@@ -7,8 +7,8 @@ import { getSessionUser } from "@/lib/auth/auth";
 import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { markConnectionError } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
-import { ConnectorError } from "@/lib/connectors/types";
-import { AUTH_MESSAGE } from "@/lib/connectors/wp-client";
+import { ConnectorError, type Connector } from "@/lib/connectors/types";
+import { connectionAuthMessage, writePlatformOf } from "@/lib/connectors/platform-copy";
 import { db } from "@/lib/db/client";
 import { changeItems } from "@/lib/db/schema";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
@@ -25,7 +25,7 @@ import {
   editMatchesCurrent,
   unapproveItem,
 } from "@/lib/queue/items";
-import { CHANGE_STATUSES, CHANGE_TYPES, type ChangeType } from "@/lib/queue/types";
+import { CHANGE_STATUSES, CHANGE_TYPES, isApplyMode, type ChangeType } from "@/lib/queue/types";
 
 /** The queue's filters, kept across the redirect. Untrusted: unknown values are dropped. */
 export interface QueueFilters {
@@ -112,7 +112,7 @@ export async function approve(siteId: string, itemId: string, seen: number, edit
     const [now] = await db.select({ status: changeItems.status }).from(changeItems).where(eq(changeItems.id, item.id));
     back(siteId, filters, now?.status === "pending" ? "changed" : "not_allowed");
   }
-  if (item.mode !== "wordpress") back(siteId, filters, "approved");
+  if (!isApplyMode(item.mode)) back(siteId, filters, "approved");
   if (await handOff(item.id, "apply")) back(siteId, filters, "applying");
   // Nothing will apply it: put it back so the owner can approve it again.
   await unapproveItem(db, item.id);
@@ -143,7 +143,7 @@ export async function bulkApproveType(siteId: string, type: ChangeType, seen: { 
   const approved = await approvePendingOfType(db, siteId, type, userId, list);
   let notStarted = 0;
   for (const item of approved) {
-    if (item.mode !== "wordpress") continue;
+    if (!isApplyMode(item.mode)) continue;
     if (!(await handOff(item.id, "apply"))) {
       await unapproveItem(db, item.id);
       notStarted++;
@@ -166,11 +166,16 @@ export async function refresh(siteId: string, itemId: string, filters?: QueueFil
   await requirePaidOwner(siteId);
   const item = await requireItem(siteId, itemId);
   let result: Awaited<ReturnType<typeof refreshItem>>;
+  let connector: Connector | undefined;
   try {
-    result = await refreshItem(db, item.id, await connectorForSite(db, siteId));
+    connector = await connectorForSite(db, siteId);
+    result = await refreshItem(db, item.id, connector);
   } catch (err) {
-    if (err instanceof ConnectorError && err.authFailed) await markConnectionError(db, siteId, AUTH_MESSAGE);
-    else console.error("refresh failed:", err instanceof Error ? err.name : "unknown error");
+    if (err instanceof ConnectorError && err.authFailed) {
+      await markConnectionError(db, siteId, connectionAuthMessage(connector ? writePlatformOf(connector) : "wordpress"));
+    } else {
+      console.error("refresh failed:", err instanceof Error ? err.name : "unknown error");
+    }
     back(siteId, filters, "unreadable");
   }
   // "live": the proposal turned out to be on the site already (it is marked applied, Undo works).

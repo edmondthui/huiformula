@@ -28,7 +28,7 @@ import { estimateTokens } from "@/lib/ai/tokens";
 import { escapeHtml } from "@/lib/connectors/content";
 import { linkedForm } from "@/lib/connectors/html-fields";
 import { sanitizePlainText } from "@/lib/connectors/sanitize";
-import { ConnectorError } from "@/lib/connectors/types";
+import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import { normalizeValue, robotsHides } from "@/lib/connectors/values";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import type { Db } from "@/lib/db/client";
@@ -285,8 +285,15 @@ function findHome(siteUrl: string | undefined, pages: PageSnapshot[]): PageSnaps
   return pages.find((p) => isRoot(p.url) || p.redirectChain.some(isRoot)) ?? null;
 }
 
-/** A WordPress connector that can change this type (always true when no connector is given: an upper bound). */
-const canDo = (ctx: PlanContext, type: ChangeType) => !ctx.connector || (ctx.connector.platform === "wordpress" && ctx.connector.supports(type));
+/** Types only a WordPress site has the concept for: never proposed to a Shopify site. */
+const WORDPRESS_ONLY: ChangeType[] = ["post_terms", "site_tagline", "seo_template", "excerpt"];
+
+/** Whether a writing connector can change this type here (the platform's own scope; WordPress-only types stay off Shopify). */
+const supportsType = (connector: Pick<Connector, "platform" | "supports">, type: ChangeType, target?: ChangeTarget) =>
+  connector.platform !== "manual" && !(connector.platform === "shopify" && WORDPRESS_ONLY.includes(type)) && connector.supports(type, target);
+
+/** A writing connector that can change this type (always true when no connector is given: an upper bound). */
+const canDo = (ctx: PlanContext, type: ChangeType) => !ctx.connector || supportsType(ctx.connector, type);
 
 function plan(ctx: PlanContext): Plan {
   const settled = ctx.settled ?? NOTHING_SETTLED;
@@ -554,7 +561,7 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
         const r = await connector.read(type, target);
         return r.ok ? r.value : undefined;
       };
-      const wp = (type: ChangeType, target?: ChangeTarget) => connector.platform === "wordpress" && connector.supports(type, target);
+      const wp = (type: ChangeType, target?: ChangeTarget) => supportsType(connector, type, target);
       const add = (type: ChangeType, target: ChangeTarget, proposedValue: string, reason: string, findingCode: string | null = null) =>
         drafts.push({ type, target, proposedValue, reason, findingCode });
 

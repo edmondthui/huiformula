@@ -29,6 +29,7 @@ import {
   type ChangeTarget,
   type ChangeType,
   type ItemMode,
+  isApplyMode,
 } from "@/lib/queue/types";
 
 export const PAGE_SIZE = 50;
@@ -303,7 +304,7 @@ export function toItemView(row: Row): QueueItemView {
     doneNote: NOT_READABLE_FROM_HTML.includes(type) ? NOT_READABLE_REASON : CHECKED_NEXT_DAILY,
     markedDone: row.markedDoneAt !== null,
     selfReported,
-    canUndo: row.status === "applied" && row.mode === "wordpress" && row.appliedAt !== null,
+    canUndo: row.status === "applied" && isApplyMode(row.mode) && row.appliedAt !== null,
     error: row.error,
     createdAt: row.createdAt.toISOString(),
   };

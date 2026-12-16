@@ -7,8 +7,9 @@ import { sanitizeError } from "@/lib/ai/providers";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, siteSettings, sites } from "@/lib/db/schema";
+import { connections, shopifyInstallations, siteSettings, sites } from "@/lib/db/schema";
 import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
+import { connectionStoppedMessage, type WritePlatform } from "./platform-copy";
 import { ConnectorError } from "./types";
 import { rotateDeliveredPassword } from "./wp-app-password";
 import { capabilitiesFor, versionAtLeast, type ConnectionStatus, type SeoPlugin } from "./wordpress";
@@ -371,20 +372,48 @@ export async function getConnectionSummary(db: Db, siteId: string): Promise<Conn
   };
 }
 
-/** Marks an active connection as broken. The message is scrubbed of the password before it is stored. */
+/**
+ * What a site's stored errors must be scrubbed of: the WordPress password (and its Basic-auth form),
+ * or, for a Shopify site, the store's access and refresh tokens.
+ */
+export async function secretsFor(db: Db, siteId: string): Promise<string[]> {
+  const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
+  if (!row) return [];
+  if (row.platform === "shopify") {
+    if (!row.shopDomain) return [];
+    const [install] = await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, row.shopDomain));
+    if (!install) return [];
+    const out: string[] = [];
+    for (const [enc, context] of [
+      [install.accessEnc, SECRET_CONTEXT.shopifyAccessToken(install.shopDomain)],
+      [install.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(install.shopDomain)],
+    ] as const) {
+      if (!enc) continue;
+      try {
+        out.push(decryptSecret(enc, context));
+      } catch {
+        // Nothing to scrub against for this one.
+      }
+    }
+    return out;
+  }
+  if (!row.secretEnc) return [];
+  try {
+    const password = decryptSecret(row.secretEnc, SECRET_CONTEXT.wpPassword(siteId));
+    return [password, Buffer.from(`${row.wpUser}:${password}`, "utf8").toString("base64")];
+  } catch {
+    return [];
+  }
+}
+
+/** Marks an active connection as broken. The message is scrubbed of the site's secrets before it is stored. */
 export async function markConnectionError(db: Db, siteId: string, message: string): Promise<void> {
   const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
   if (!row || row.status === "disconnected") return;
-  const secrets: string[] = [];
-  try {
-    const password = decryptSecret(row.secretEnc, SECRET_CONTEXT.wpPassword(siteId));
-    secrets.push(password, Buffer.from(`${row.wpUser}:${password}`, "utf8").toString("base64"));
-  } catch {
-    // Nothing to scrub against; the message is still length-limited below.
-  }
-  const lastError = sanitizeError(message, secrets).replace(/\s+/g, " ").trim().slice(0, MAX_ERROR_LENGTH);
+  const platform: WritePlatform = row.platform === "shopify" ? "shopify" : "wordpress";
+  const lastError = sanitizeError(message, await secretsFor(db, siteId)).replace(/\s+/g, " ").trim().slice(0, MAX_ERROR_LENGTH);
   await db
     .update(connections)
-    .set({ status: "error", lastError: lastError || "The WordPress connection stopped working.", lastCheckedAt: new Date() })
+    .set({ status: "error", lastError: lastError || connectionStoppedMessage(platform), lastCheckedAt: new Date() })
     .where(eq(connections.siteId, siteId));
 }

@@ -179,7 +179,7 @@ export function ArticleReview({ siteId, view, categoryPicker }: { siteId: string
       {ready || failed ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            {ready && view.platform === "wordpress" ? <ActionButton action={approve.bind(null, siteId, view.id)} variant="default">Approve</ActionButton> : null}
+            {ready && view.platform !== "manual" ? <ActionButton action={approve.bind(null, siteId, view.id)} variant="default">Approve</ActionButton> : null}
             {ready && view.platform === "manual" ? (
               <ActionButton action={markPublished.bind(null, siteId, view.id)} variant="default">
                 Mark as published

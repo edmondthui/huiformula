@@ -11,15 +11,14 @@
  */
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
-import { markConnectionError } from "@/lib/connectors/connections";
+import { markConnectionError, secretsFor } from "@/lib/connectors/connections";
+import { connectionAuthMessage, publishCopy, writePlatformOf, type WritePlatform } from "@/lib/connectors/platform-copy";
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
-import { AUTH_MESSAGE } from "@/lib/connectors/wp-client";
 import type { Db } from "@/lib/db/client";
-import { articles, sites } from "@/lib/db/schema";
-import { secretsFor } from "@/lib/queue/apply";
+import { articles, connections, sites } from "@/lib/db/schema";
 import type { ChangeTarget } from "@/lib/queue/types";
-import { changedPostNote, PUBLISH_COPY } from "./copy";
+import { changedPostNote } from "./copy";
 import { PARTIAL_PUBLISH_COPY } from "./types";
 
 /** A `publishing` article untouched this long is given back to the owner (the task retries for a few minutes at most). */
@@ -42,8 +41,8 @@ export function httpUrl(link: string | null | undefined): string | null {
 }
 
 /** A refusal as the owner sees it: scrubbed of the site's password, one line, bounded. A rejected login marks the connection. */
-async function shownError(db: Db, siteId: string, err: ConnectorError, fallback: string): Promise<string> {
-  if (err.authFailed) await markConnectionError(db, siteId, AUTH_MESSAGE);
+async function shownError(db: Db, siteId: string, platform: WritePlatform, err: ConnectorError, fallback: string): Promise<string> {
+  if (err.authFailed) await markConnectionError(db, siteId, connectionAuthMessage(platform));
   const clean = sanitizeError(err.message, await secretsFor(db, siteId)).replace(/\s+/g, " ").trim().slice(0, MAX_ERROR);
   return clean || fallback;
 }
@@ -73,18 +72,19 @@ async function writeMeta(
   db: Db,
   siteId: string,
   connector: Connector,
+  platform: WritePlatform,
   post: { id: number; url: string },
   meta: string,
   retryTransient: boolean,
 ): Promise<MetaOutcome> {
-  const target: ChangeTarget = { url: post.url, objectType: "post", objectId: post.id };
+  const target: ChangeTarget = { url: post.url, objectType: platform === "shopify" ? "article" : "post", objectId: post.id };
   if (!connector.write || !connector.supports("meta_description", target)) return "written";
   try {
     await connector.write("meta_description", target, meta);
     return "written";
   } catch (err) {
     if (retryTransient && err instanceof ConnectorError && err.transient) throw err;
-    if (err instanceof ConnectorError && err.authFailed) await markConnectionError(db, siteId, AUTH_MESSAGE);
+    if (err instanceof ConnectorError && err.authFailed) await markConnectionError(db, siteId, connectionAuthMessage(platform));
     console.warn("publish: meta description not written", err instanceof Error ? err.name : "unknown");
     return "failed";
   }
@@ -155,9 +155,11 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
     return "failed" as const;
   };
 
-  if (connector.platform !== "wordpress" || !connector.createPost) return backToReady(PUBLISH_COPY.notConnected);
+  if (connector.platform === "manual" || !connector.createPost) return backToReady(publishCopy(writePlatformOf(connector)).notConnected);
+  const platform = writePlatformOf(connector);
+  const copy = publishCopy(platform);
   const html = row.html ? sanitizeSectionHtml(row.html) : "";
-  if (!row.title || !row.metaDescription || !row.slug || html.trim() === "") return backToReady(PUBLISH_COPY.incomplete);
+  if (!row.title || !row.metaDescription || !row.slug || html.trim() === "") return backToReady(copy.incomplete);
 
   const status = row.publishStatus === "publish" ? "publish" : "draft";
   let made: { id: number; link: string; status?: string };
@@ -173,7 +175,7 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
       categoryId: row.categoryId,
     }));
   } catch (err) {
-    if (err instanceof ConnectorError && !err.transient) return backToReady(await shownError(db, row.siteId, err, PUBLISH_COPY.failed));
+    if (err instanceof ConnectorError && !err.transient) return backToReady(await shownError(db, row.siteId, platform, err, copy.failed));
     throw err;
   }
 
@@ -202,7 +204,7 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
     return "failed";
   }
 
-  if ((await writeMeta(db, row.siteId, connector, { id: made.id, url: made.link }, row.metaDescription, false)) === "written") return "published";
+  if ((await writeMeta(db, row.siteId, connector, platform, { id: made.id, url: made.link }, row.metaDescription, false)) === "written") return "published";
   await markPartial(db, articleId);
   return "partial";
 }
@@ -219,7 +221,7 @@ export async function retryPublishMeta(db: Db, articleId: string, connector: Con
   if (!row || row.status !== "published" || row.wpPostId === null) return "failed";
   if (row.publishNote !== PARTIAL_PUBLISH_COPY) return "published";
   if (!row.wpPostUrl || !row.metaDescription) return "partial";
-  const outcome = await writeMeta(db, row.siteId, connector, { id: row.wpPostId, url: row.wpPostUrl }, row.metaDescription, true);
+  const outcome = await writeMeta(db, row.siteId, connector, writePlatformOf(connector), { id: row.wpPostId, url: row.wpPostUrl }, row.metaDescription, true);
   if (outcome === "failed") return "partial";
   await db
     .update(articles)
@@ -247,7 +249,9 @@ export async function unpublishArticle(db: Db, articleId: string, connector: Con
     return "failed" as const;
   };
 
-  if (connector.platform !== "wordpress" || !connector.trashPost) return keepPublished(PUBLISH_COPY.notConnected);
+  if (connector.platform === "manual" || !connector.trashPost) return keepPublished(publishCopy(writePlatformOf(connector)).notConnected);
+  const platform = writePlatformOf(connector);
+  const copy = publishCopy(platform);
   let outcome: "trashed" | "gone";
   /** The status the owner gave the post in WordPress, when it isn't the one HUI published it with. */
   let changedTo: string | null = null;
@@ -261,7 +265,7 @@ export async function unpublishArticle(db: Db, articleId: string, connector: Con
       if (outcome === "trashed" && live !== undefined && row.wpPostStatus !== null && live !== row.wpPostStatus) changedTo = live;
     }
   } catch (err) {
-    if (err instanceof ConnectorError && !err.transient) return keepPublished(await shownError(db, row.siteId, err, PUBLISH_COPY.unpublishFailed));
+    if (err instanceof ConnectorError && !err.transient) return keepPublished(await shownError(db, row.siteId, platform, err, copy.unpublishFailed));
     throw err;
   }
   await db
@@ -272,7 +276,7 @@ export async function unpublishArticle(db: Db, articleId: string, connector: Con
       wpPostUrl: null,
       wpPostStatus: null,
       error: null,
-      publishNote: outcome === "gone" ? PUBLISH_COPY.gone : changedTo !== null ? changedPostNote(changedTo) : null,
+      publishNote: outcome === "gone" ? copy.gone : changedTo !== null ? changedPostNote(changedTo) : null,
       updatedAt: new Date(),
     })
     .where(stillPublished);
@@ -285,31 +289,47 @@ export async function unpublishArticle(db: Db, articleId: string, connector: Con
  */
 export async function abandonPublish(db: Db, articleId: string, action: PublishAction): Promise<void> {
   const now = new Date();
-  if (action === "publish") {
-    await db
-      .update(articles)
-      .set({ status: "ready", error: PUBLISH_COPY.failed, updatedAt: now })
-      .where(and(eq(articles.id, articleId), eq(articles.status, "publishing")));
-  } else if (action === "unpublish") {
-    await db
-      .update(articles)
-      .set({ error: PUBLISH_COPY.unpublishFailed, updatedAt: now })
-      .where(and(eq(articles.id, articleId), eq(articles.status, "published")));
+  if (action === "publish" || action === "unpublish") {
+    const [row] = await db.select({ siteId: articles.siteId }).from(articles).where(eq(articles.id, articleId));
+    const copy = publishCopy(row ? await sitePlatform(db, row.siteId) : "wordpress");
+    if (action === "publish") {
+      await db
+        .update(articles)
+        .set({ status: "ready", error: copy.failed, updatedAt: now })
+        .where(and(eq(articles.id, articleId), eq(articles.status, "publishing")));
+    } else {
+      await db
+        .update(articles)
+        .set({ error: copy.unpublishFailed, updatedAt: now })
+        .where(and(eq(articles.id, articleId), eq(articles.status, "published")));
+    }
   }
+}
+
+/** The platform a site's articles publish to; WordPress when there is no live Shopify connection. */
+async function sitePlatform(db: Db, siteId: string): Promise<WritePlatform> {
+  const [row] = await db.select({ platform: connections.platform }).from(connections).where(eq(connections.siteId, siteId));
+  return row?.platform === "shopify" ? "shopify" : "wordpress";
 }
 
 /**
  * Articles left `publishing` for 30 minutes (the task never ran, or died without its failure
- * hook) go back to `ready`, with copy asking the owner to check WordPress first: the post may
+ * hook) go back to `ready`, with copy asking the owner to check the platform first: the post may
  * have been created before the run died. Returns the ids given back.
  */
 export async function reapStuckPublishing(db: Db, now: Date): Promise<string[]> {
-  const rows = await db
-    .update(articles)
-    .set({ status: "ready", error: PUBLISH_COPY.stuck, updatedAt: now })
-    .where(and(eq(articles.status, "publishing"), lt(articles.updatedAt, new Date(now.getTime() - PUBLISH_STUCK_AFTER_MS))))
-    .returning({ id: articles.id });
-  return rows.map((r) => r.id);
+  const onShopify = sql`exists (select 1 from ${connections} where ${connections.siteId} = ${articles.siteId} and ${connections.platform} = 'shopify')`;
+  const cutoff = lt(articles.updatedAt, new Date(now.getTime() - PUBLISH_STUCK_AFTER_MS));
+  const given: string[] = [];
+  for (const [platform, onPlatform] of [["shopify", onShopify], ["wordpress", sql`not ${onShopify}`]] as const) {
+    const rows = await db
+      .update(articles)
+      .set({ status: "ready", error: publishCopy(platform).stuck, updatedAt: now })
+      .where(and(eq(articles.status, "publishing"), cutoff, onPlatform))
+      .returning({ id: articles.id });
+    given.push(...rows.map((r) => r.id));
+  }
+  return given;
 }
 
 /** Mark as published (sites HUI can't publish to): `ready` → `published`, no WordPress post. */

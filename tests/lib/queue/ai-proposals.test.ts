@@ -35,7 +35,7 @@ function snap(path: string, over: Partial<PageSnapshot> = {}): PageSnapshot {
 const f = (code: string, path: string | null, evidence: Record<string, unknown> = {}) => ({ code, url: path === null ? null : `${ORIGIN}${path}`, evidence });
 
 interface FakeOpts {
-  platform?: "wordpress" | "manual";
+  platform?: "wordpress" | "shopify" | "manual";
   supports?: (type: ChangeType, target?: ChangeTarget) => boolean;
   read?: (type: ChangeType, target: ChangeTarget) => ReadResult;
   objectType?: (url: string) => "post" | "page";
@@ -718,6 +718,35 @@ describe("terms", () => {
     const status = { pluginVersion: "1.1.0", seoPlugin: "yoast" as const, canManageOptions: true };
     const real = wordpressConnector({ wpUrl: ORIGIN, wpUser: wp.user, password: wp.password, ...status, capabilities: capabilitiesFor(status) }, wp.fetch);
     expect(await real.categories!()).toEqual({ names: ["Uncategorized"], defaultName: "Uncategorized" });
+  });
+});
+
+describe("a Shopify site", () => {
+  it("does not propose categories, tagline, excerpt or title templates for a Shopify site", async () => {
+    const pages = [snap("/", { title: TITLE_OK }), snap("/post1/", { title: "Short" }), snap("/post2/")];
+    const read = (type: ChangeType): ReadResult => ({
+      ok: true,
+      value: type === "site_tagline" ? "Just another WordPress site" : type === "post_terms" ? JSON.stringify({ categories: ["Uncategorized"], tags: [] }) : null,
+    });
+    const shopify = fake({
+      platform: "shopify",
+      objectType: () => "post",
+      read,
+      categories: async () => ({ names: ["Uncategorized", "Brewing"], defaultName: "Uncategorized" }),
+    });
+    const reads: ChangeType[] = [];
+    const spy: Connector = { ...shopify, read: async (type, target) => (reads.push(type), shopify.read(type, target)) };
+    const { calls, generate } = fakeGenerate(() => ({ seoTitle: TITLE_OK, metaDescription: null, alts: null, excerpt: "An excerpt.", tagline: "A tagline", posts: [] }));
+    const res = await proposer(generate).propose(ctxFor([f("TITLE_LENGTH", "/post1/", { title: "Short" }), f("TITLE_LENGTH", "/", { title: "x" })], pages, spy));
+    expect(callsTo(calls, P.TERMS_SYSTEM)).toHaveLength(0);
+    expect(callsTo(calls, P.TAGLINE_SYSTEM)).toHaveLength(0);
+    for (const type of ["post_terms", "site_tagline", "seo_template", "excerpt"] as const) {
+      expect(byType(res.drafts, type)).toEqual([]);
+      expect(reads).not.toContain(type);
+    }
+    // The page-fix call still runs and does not ask for an excerpt.
+    expect(res.drafts.map((d) => d.type)).toContain("seo_title");
+    expect(calls.some((c) => c.prompt.includes("excerpt"))).toBe(false);
   });
 });
 
