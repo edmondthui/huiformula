@@ -434,6 +434,8 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
       throw new ConnectorError(OTHER_HOST);
     }
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new ConnectorError(OTHER_HOST);
+    // A port other than the scheme's default (which the parser drops) is another origin.
+    if (parsed.port !== "") throw new ConnectorError(OTHER_HOST);
     const host = parsed.hostname.toLowerCase();
     // The primary host, its www twin, or the store's own myshopify host; nothing else.
     if (bareHost(host) !== primaryHost && host !== shopDomain) throw new ConnectorError(OTHER_HOST);

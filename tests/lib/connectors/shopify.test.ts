@@ -234,6 +234,9 @@ describe("resolve", () => {
       `https://www.${SHOP}/products/bear`,
       `https://${SHOP}.attacker.example/products/bear`,
       `ftp://${HOST}/products/bear`,
+      // Another port is another origin, not the storefront.
+      `https://${HOST}:8443/products/bear`,
+      `https://${SHOP}:8080/products/bear`,
       "not a url",
     ]) {
       const err = await rejects(c.resolve(url));
