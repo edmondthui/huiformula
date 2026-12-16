@@ -82,7 +82,8 @@ const SHOPIFY_PUBLISH_COPY: PublishCopy = {
   failed: "HUI couldn't publish this article to Shopify. Approve it again to retry.",
   stuck: "Publishing didn't finish. Check your Shopify blog for this post before you approve it again.",
   unpublishFailed: "HUI couldn't hide this blog post in Shopify. Try again.",
-  hidden: "Saved as a hidden blog post. Find it in Shopify under Content → Blog posts.",
+  // Said as what HUI did, so it stays true after the owner makes the post visible in Shopify.
+  hidden: "HUI saved this as a hidden blog post. Shopify lists it under Content → Blog posts, where you can make it visible.",
   unpublished: "Hidden in Shopify. The hidden copy stays under Content → Blog posts; delete it there if you don't want it.",
   planNeeded: "This store has no HUI plan yet. Choose a plan in Shopify, then try again.",
 };

@@ -124,12 +124,26 @@ describe("Shopify blog articles", () => {
     expect(operations()).not.toContain("HuiArticleCreate");
   });
 
-  it("finds an article by exact handle only", async () => {
+  it("finds an article by its exact handle or Shopify's numbered one, exact first", async () => {
+    shop.addObject({ type: "article", id: 72, handle: "wash-a-plush-2", blog: "news", title: "Wash a plush", createdAt: "2026-12-15T11:00:00Z" });
     shop.addObject({ type: "article", id: 71, handle: "wash-a-plush", blog: "news", title: "Wash a plush", createdAt: "2026-12-15T10:00:00Z" });
-    shop.addObject({ type: "article", id: 72, handle: "wash-a-plush-2", blog: "news", title: "Wash a plush" });
+    // Not Shopify's numbering of this slug: another word, a number glued on, a zero, a leading zero.
+    for (const [id, handle] of [[73, "wash-a-plush-extra"], [74, "wash-a-plush-1x"], [75, "wash-a-plush-0"], [76, "wash-a-plush-01"], [77, "wash-a-plush2"]] as const) {
+      shop.addObject({ type: "article", id, handle, blog: "news", title: "Wash a plush" });
+    }
     expect(await c.findPostBySlug!("wash-a-plush")).toEqual([
       { id: 71, link: `https://${HOST}/blogs/news/wash-a-plush`, title: "Wash a plush", dateGmt: new Date("2026-12-15T10:00:00Z") },
+      { id: 72, link: `https://${HOST}/blogs/news/wash-a-plush-2`, title: "Wash a plush", dateGmt: new Date("2026-12-15T11:00:00Z") },
     ]);
+    // Each handle is quoted, so a prefix search can't push the exact one out of the page.
+    const query = String(shop.graphqlCalls().find((call) => call.operation === "HuiArticlesBySlug")!.variables!.query);
+    expect(query.startsWith('handle:"wash-a-plush" OR handle:"wash-a-plush-1" OR ')).toBe(true);
+  });
+
+  it("a slug that isn't a handle returns nothing and asks Shopify nothing", async () => {
+    shop.addObject({ type: "article", id: 71, handle: "a", blog: "news", title: "A" });
+    for (const slug of ["a OR x", 'a"b', "x:y", "a b", "", "a\\b", "(a)"]) expect(await c.findPostBySlug!(slug)).toEqual([]);
+    expect(shop.graphqlCalls()).toHaveLength(0);
   });
 
   it("postStatus reads visibility", async () => {
@@ -150,6 +164,18 @@ describe("Shopify blog articles", () => {
     const hide = shop.graphqlCalls().find((call) => call.operation === "HuiArticleHide")!;
     expect(hide.variables).toEqual({ id: "gid://shopify/Article/71", article: { isPublished: false, handle: "wash-a-plush-removed-71", redirectNewHandle: false } });
     expect(shop.graphqlCalls().some((call) => /articleDelete/.test(call.document ?? ""))).toBe(false);
+  });
+
+  it("a handle near Shopify's 255-character limit is cut so the hidden handle still fits", async () => {
+    const long = "w".repeat(250);
+    shop.addObject({ type: "article", id: 71, handle: long, blog: "news", isPublished: true });
+    expect(await c.trashPost!(71)).toBe("trashed");
+    const hidden = shop.store.objects.get("gid://shopify/Article/71")!.handle;
+    expect(hidden).toHaveLength(255);
+    expect(hidden).toBe(`${"w".repeat(255 - "-removed-71".length)}-removed-71`);
+    // A second Unpublish (its reply lost) recognises it.
+    expect(await c.trashPost!(71)).toBe("trashed");
+    expect(operations().filter((o) => o === "HuiArticleHide")).toHaveLength(1);
   });
 
   it("hiding an article already hidden by HUI changes nothing", async () => {

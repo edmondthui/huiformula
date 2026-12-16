@@ -136,7 +136,7 @@ describe("publishing to a Shopify blog", () => {
       wpPostId: made.id,
       wpPostUrl: "https://shop.example/blogs/news/wash-a-plush",
       wpPostStatus: "draft",
-      publishNote: "Saved as a hidden blog post. Find it in Shopify under Content → Blog posts.",
+      publishNote: "HUI saved this as a hidden blog post. Shopify lists it under Content → Blog posts, where you can make it visible.",
     });
   });
 
@@ -171,6 +171,23 @@ describe("publishing to a Shopify blog", () => {
     const [made] = shop.articles();
     expect(await article(id)).toMatchObject({ status: "published", wpPostId: made.id, wpPostUrl: "https://shop.example/blogs/news/wash-a-plush" });
     expect(made.metafields["global.description_tag"]).toBe("How to wash a plush.");
+  });
+
+  it("a retry adopts the article the first attempt created under Shopify's numbered handle", async () => {
+    // The merchant's own older article holds the slug, so Shopify gives HUI's article `-1`; the reply is lost.
+    shop.addObject({ type: "article", id: 71, handle: "wash-a-plush", blog: "news", title: "Wash a plush", createdAt: "2025-01-01T00:00:00Z" });
+    shop.store.lostReplies.HuiArticleCreate = 1;
+    const id = await addArticle("ready");
+    await startPublishing(db, siteId, id);
+    await expect(publishArticle(db, id, c)).rejects.toMatchObject({ transient: true });
+    expect(shop.articles()).toHaveLength(2);
+
+    expect(await publishArticle(db, id, c)).toBe("published");
+    expect(creates()).toHaveLength(1);
+    expect(shop.articles()).toHaveLength(2);
+    const made = shop.articles().find((a) => a.id !== 71)!;
+    expect(made.handle).toBe("wash-a-plush-1");
+    expect(await article(id)).toMatchObject({ wpPostId: made.id, wpPostUrl: "https://shop.example/blogs/news/wash-a-plush-1" });
   });
 
   it("a merchant's older article with the same handle is never adopted", async () => {

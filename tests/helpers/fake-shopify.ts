@@ -494,10 +494,16 @@ function registerShopOperations(handlers: Map<string, FakeOperationHandler>): vo
 }
 
 /** `handle:<h>` as Shopify's search reads it: a prefix match on the handle, so `about` also finds `about-us`. */
+/**
+ * Shopify's `handle:` search as the fake models it: `handle:<h>` matches by prefix, `handle:"<h>"`
+ * exactly, and terms may be joined with ` OR `. Anything else matches nothing.
+ */
 function byHandleQuery(store: FakeStore, type: FakeObjectType, query: unknown, first: number): FakeObject[] {
-  const m = typeof query === "string" ? /^handle:(.+)$/.exec(query) : null;
-  if (!m) return [];
-  return [...store.objects.values()].filter((o) => o.type === type && o.handle.startsWith(m[1])).slice(0, first);
+  if (typeof query !== "string") return [];
+  const terms = query.split(" OR ").map((t) => /^handle:(?:"([^"]+)"|([^\s"]+))$/.exec(t));
+  if (terms.some((m) => m === null)) return [];
+  const matches = (h: string) => terms.some((m) => (m![1] !== undefined ? h === m![1] : h.startsWith(m![2])));
+  return [...store.objects.values()].filter((o) => o.type === type && matches(o.handle)).slice(0, first);
 }
 
 function registerConnectorOperations(handlers: Map<string, FakeOperationHandler>): void {
@@ -719,6 +725,9 @@ function registerArticleOperations(handlers: Map<string, FakeOperationHandler>):
     }
     const o = articleIn(ctx.store, ctx.variables.id);
     if (!o) return refused([{ field: ["id"], message: "Article does not exist" }]);
+    if (typeof input.handle === "string" && input.handle.length > 255) {
+      return refused([{ field: ["article", "handle"], message: "Handle is too long (maximum is 255 characters)" }]);
+    }
     if (typeof input.handle === "string" && taken(ctx.store, o.blog ?? "", input.handle, o.gid)) {
       return refused([{ field: ["article", "handle"], message: "Handle has already been taken" }]);
     }

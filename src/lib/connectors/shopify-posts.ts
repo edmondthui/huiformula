@@ -27,9 +27,12 @@ export const ARTICLE_CREATE = `mutation HuiArticleCreate($article: ArticleCreate
   }
 }`;
 
-/** Articles whose handle starts with the slug (Shopify's `handle:` search); only exact handles are used. */
+/**
+ * Articles with one of the handles asked for (each quoted, so the search can't widen to a
+ * prefix); only the slug itself and Shopify's numbered `<slug>-<n>` are used.
+ */
 export const ARTICLES_BY_SLUG = `query HuiArticlesBySlug($query: String!) {
-  articles(first: 10, query: $query) { nodes { id handle title createdAt blog { handle } } }
+  articles(first: 50, query: $query) { nodes { id handle title createdAt blog { handle } } }
 }`;
 
 export const ARTICLE_STATE = `query HuiArticleState($id: ID!) {
@@ -52,6 +55,13 @@ const NO_BLOG = "This store has no blog yet. Add one in Shopify under Content â†
 const UNSAFE_ARTICLE = "HUI won't publish this title or slug because it would have to change it. Edit the article, then approve it again.";
 /** Shopify's limit on an article title. */
 const ARTICLE_TITLE_MAX = 255;
+/** Shopify's limit on a handle. */
+const HANDLE_MAX = 255;
+/**
+ * `articleCreate` with a handle already taken in the blog saves the article as `<slug>-1`,
+ * `<slug>-2`, â€¦: the numbered handles a lost-reply retry also looks for.
+ */
+const NUMBERED_HANDLES = 9;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const articleGid = (id: number) => `gid://shopify/Article/${id}`;
@@ -123,16 +133,25 @@ export function shopifyPosts(conn: Pick<ShopifyConn, "primaryHost" | "shopName">
   async function findPostBySlug(slug: string): Promise<{ id: number; link: string; title: string; dateGmt: Date | null }[]> {
     // A slug that isn't a handle could change the meaning of the search: nothing can match it.
     if (!HANDLE_RE.test(slug)) return [];
-    const data = await client.query<{ articles?: unknown }>(ARTICLES_BY_SLUG, { query: `handle:${slug}` });
+    // The slug, then the handles Shopify gives when it is taken. The title and creation time
+    // (checked by the caller) keep anyone else's article from being adopted.
+    const handles = [slug, ...Array.from({ length: NUMBERED_HANDLES }, (_, i) => `${slug}-${i + 1}`)];
+    const query = handles.map((h) => `handle:"${h}"`).join(" OR ");
+    const data = await client.query<{ articles?: unknown }>(ARTICLES_BY_SLUG, { query });
     if (!isRecord(data.articles) || !Array.isArray(data.articles.nodes)) throw new ConnectorError(UNEXPECTED);
-    return data.articles.nodes.flatMap((n) => {
-      if (!isRecord(n) || n.handle !== slug || typeof n.id !== "string" || typeof n.title !== "string") return [];
+    const found = data.articles.nodes.flatMap((n) => {
+      if (!isRecord(n) || typeof n.handle !== "string" || typeof n.id !== "string" || typeof n.title !== "string") return [];
+      const rank = handles.indexOf(n.handle);
+      if (rank < 0) return [];
       if (!isRecord(n.blog) || typeof n.blog.handle !== "string") return [];
       const id = gidTail(n.id);
       if (id === null || n.id !== articleGid(id)) return [];
       const created = typeof n.createdAt === "string" ? new Date(n.createdAt) : null;
-      return [{ id, link: articleLink(n.blog.handle, slug), title: n.title, dateGmt: created && !Number.isNaN(created.getTime()) ? created : null }];
+      const dateGmt = created && !Number.isNaN(created.getTime()) ? created : null;
+      return [{ rank, post: { id, link: articleLink(n.blog.handle, n.handle), title: n.title, dateGmt } }];
     });
+    // The exact handle first, then the lowest number.
+    return found.sort((a, b) => a.rank - b.rank).map((f) => f.post);
   }
 
   /** The article's handle and visibility; null when it no longer exists. */
@@ -151,9 +170,10 @@ export function shopifyPosts(conn: Pick<ShopifyConn, "primaryHost" | "shopName">
   }
 
   /**
-   * Hides HUI's article and moves its handle to `<handle>-removed-<id>`, so the slug is free for a
-   * new publish and the old address stops showing it. Never `articleDelete`: the hidden copy stays
-   * for the owner. A handle Shopify refuses fails with its message, once.
+   * Hides HUI's article and moves its handle to `<handle>-removed-<id>` (the handle cut to fit
+   * 255 characters), so the slug is free for a new publish and the old address stops showing it.
+   * Never `articleDelete`: the hidden copy stays for the owner. A handle Shopify refuses fails
+   * with its message, once.
    */
   async function trashPost(id: number): Promise<"trashed" | "gone"> {
     const state = await articleState(id);
@@ -161,7 +181,9 @@ export function shopifyPosts(conn: Pick<ShopifyConn, "primaryHost" | "shopName">
     const suffix = `-removed-${id}`;
     // Already hidden by an earlier attempt whose reply was lost.
     if (!state.isPublished && state.handle.endsWith(suffix)) return "trashed";
-    const handle = state.handle.endsWith(suffix) ? state.handle : `${state.handle}${suffix}`;
+    // Cut (by character) so the moved handle stays within Shopify's limit, or Unpublish would fail.
+    const kept = Array.from(state.handle).slice(0, HANDLE_MAX - suffix.length).join("");
+    const handle = state.handle.endsWith(suffix) ? state.handle : `${kept}${suffix}`;
     const data = await client.query<{ articleUpdate?: unknown }>(ARTICLE_HIDE, {
       id: state.gid,
       article: { isPublished: false, handle, redirectNewHandle: false },
