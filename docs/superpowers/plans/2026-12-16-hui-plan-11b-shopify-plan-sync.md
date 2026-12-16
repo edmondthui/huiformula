@@ -2,411 +2,364 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A plan chosen in a Shopify store (Starter, Pro or Agency, same prices as huiformula.com) becomes the HUI account's plan: its site limit and article allowance cover that store and the account's other sites, exactly as the same tier bought through Stripe. An account has one plan, billed by Shopify or by Stripe. Agency through Shopify stops at 10 sites with a clear message. The website's billing page shows "Billed by Shopify in <store>" instead of Stripe checkout, and upgrades, downgrades, cancellation and uninstall move the account's limits the way Stripe changes do.
+**Revised 2026-12-16** for Edmond's decision D12: HUI's `PLANS` are the only plan definition, and HUI creates the Shopify charge itself through the Billing API. Tasks 1–4 are done (built for the earlier Shopify App Pricing design); Task 5 adjusts them; Tasks 6–15 replace the old Tasks 5–12.
 
-**Architecture:** One small new table (plan remainders, for the paid time left after the billing store is uninstalled). `PLANS` in `src/lib/billing/plans.ts` stays the only definition of tier limits and gains the Shopify handle → tier map. The Partner API check (`refreshShopifyBilling`) additionally stores the billing interval and the scheduled-cancellation flag on the installation. A new module derives the **account's Shopify plan** from the account's live Shopify links and its unexpired plan remainders (highest tier wins) and `getAccountEntitlement` merges it with the Stripe mirror (higher tier wins; never a sum). `getSiteEntitlement*` keep their names and return the account's entitlement, so the per-site Shopify entitlement and every `shopifyLinkedSite` exclusion ("Option A") disappear. Writes through the Shopify app stay gated on a plan billed by Shopify (or beta). A small Stripe step schedules an overlapping Stripe subscription to end when the account's plan has moved to Shopify.
+**Goal:** A plan chosen in HUI's own plan picker (Starter, Pro or Agency at the prices in `PLANS`) and paid through a Shopify store becomes the HUI account's plan: its site limit and article allowance cover that store and the account's other sites, exactly as the same tier paid through Stripe. An account has one plan; Shopify or Stripe only collects the money. Agency through Shopify stops at 10 sites. Change, cancel and uninstall move the account's limits the way Stripe changes do.
 
-**Tech Stack:** Next.js 16.5 App Router (cacheComponents; read `node_modules/next/dist/docs/app/api-reference/file-conventions/route.md` and the server-actions guide before touching routes or actions), Drizzle + Postgres (PGlite in tests), Trigger.dev v4, Stripe SDK (already a dependency), vitest, pnpm. Shopify Partner API `2026-10`. No new dependency.
+**Architecture:** `PLANS` in `src/lib/billing/plans.ts` is the only place a price or limit is written. A new charge module turns a tier and interval into an Admin GraphQL `appSubscriptionCreate` call with the store's token, sends the owner to Shopify's `confirmationUrl`, and can cancel a charge. The stored billing state of a store (`shopify_installations.billing_*`) is what the **Admin API** (`currentAppInstallation.activeSubscriptions`) last said; the Partner API is a fallback only for an installed store whose token cannot be used. The account's Shopify plan is derived from its linked stores' active charges and its unexpired plan remainders (Task 3, done), merged with the Stripe mirror (Task 4, done). One HUI plan picker (`/dashboard/billing/plan`) routes to Stripe Checkout or to a Shopify charge by the account's route. A paid remainder keeps the plan to the end of the paid cycle after a cancel in HUI or an uninstall.
 
-**Spec:** `docs/superpowers/specs/2026-12-16-shopify-plan-sync-design.md` (decisions D1–D11, **all confirmed by Edmond on 2026-12-16**: D2 strict; D4 honours the paid remainder after uninstall; D11 no trial). It amends `docs/superpowers/specs/2026-12-15-shopify-connector-design.md` and follows plan 11 (`docs/superpowers/plans/2026-12-15-hui-plan-11-shopify-connector.md`, ledger `.superpowers/sdd/2026-12-15-hui-plan-11-shopify-connector/progress.md`).
+**Tech Stack:** Next.js 16.5 App Router (cacheComponents; read `node_modules/next/dist/docs/app/api-reference/file-conventions/route.md` and the server-actions guide before touching routes or actions), Drizzle + Postgres (PGlite in tests), Trigger.dev v4, Stripe SDK, vitest, pnpm. Shopify Admin GraphQL and Partner API `2026-10` (`SHOPIFY_API_VERSION`). No new dependency.
+
+**Spec:** `docs/superpowers/specs/2026-12-16-shopify-plan-sync-design.md` (second revision: D12 new; D1, D3, D4, D5, D7, D9, D10 changed). Ledger: `.superpowers/sdd/2026-12-16-hui-plan-11b-shopify-plan-sync/progress.md`.
 
 ## Before executing
 
-1. Edmond confirmed D1–D11 on 2026-12-16: D2 strict (Task 7 stays), D4 with the paid remainder (Task 10), D11 no trial (Partner Dashboard only; no code depends on it, and a trial, if ever added, already counts as active).
-2. Re-read `src/lib/billing/{plans,entitlement,site-limit,shopify-billing,checkout,sync}.ts`, `src/lib/dashboard/add-site.ts`, `src/lib/daily/entitlement.ts`, `src/lib/ai/credentials.ts`, `src/components/billing/overview.tsx`, `src/components/site/settings-content.tsx`, `src/app/(app)/shopify/link/actions.ts`, `src/app/billing/actions.ts` and adapt names to their current shape.
-3. Check `drizzle/meta/_journal.json`: the next free migration is expected to be `0023` (plan 9 now reserves `0024`). If another migration landed first, take the next free number and tell the controller.
-4. Confirm by introspection (or `shopify.dev/docs/api/partner/2026-10/objects/ActiveSubscription`) before Task 2: the field `billingPeriod` and the exact values of its enum `AppPricingInterval`; the field `currentBillingCycle` and the name of the `BillingCycle` field that holds the cycle's end; and that `activeSubscription` still answers for a store that has uninstalled the app (it takes only the app id and shop id). Record the three findings in the ledger. A mismatch is a plan bug to report, not to guess around.
-5. Ask the controller for the handles Shopify actually shows in the Partner Dashboard if Edmond has already created the plans; otherwise use the spec's (`starter`, `pro`, `agency`, `internal`).
+1. **Edmond, first (spec §8 step 1):** set the app's pricing method to "Manual pricing (legacy)" in the listing's Pricing details → Settings, and confirm it to the controller. Shopify's docs: once an app opts in to Shopify App Pricing it "can't create new recurring application charges using the Billing API". If manual pricing cannot be selected, stop: the fallback (spec D12) is the earlier design.
+2. **Confirm on the development store and record in the ledger** (one manual GraphQL session with the store's token; a mismatch is a plan bug to report, not to guess around):
+   - `appSubscriptionCreate` works with HUI's current scopes (`write_products`, `write_content`, `write_files`; the docs name no billing scope) and returns `confirmationUrl`.
+   - The exact selection for the price: `lineItems { plan { pricingDetails { __typename ... on AppRecurringPricing { interval price { amount currencyCode } } } } }`, and the string form of `amount` (`"129.0"` or `"129.00"`).
+   - What the return link receives (Shopify appends `charge_id`; HUI ignores it).
+   - `test: true` is accepted on the development store, and `shop { plan { partnerDevelopment } }` is `true` there.
+   - Annual → lower annual with `STANDARD`: `activeSubscriptions` keeps the old charge until the cycle end.
+   - Partner API `activeSubscription` for a store with a Billing API charge: non-null, with `currentBillingCycle.endTime` and `legacySubscriptionId` equal to the Admin API id. If null or without these, drop the fallback in Task 7 and say so.
+3. Re-read `src/lib/billing/{plans,entitlement,site-limit,shopify-billing,shopify-account-plan,checkout,sync,plan-change}.ts`, `src/lib/connectors/{shopify-client,shopify-installation,shopify-webhooks,shopify-links}.ts`, `src/app/api/shopify/billing/return/route.ts`, `src/app/billing/actions.ts`, `src/components/billing/overview.tsx` and adapt names to their current shape.
+4. Migration 0023 exists on HEAD and is **not applied to production**. Task 5 regenerates it. If any shared database has run it, tell the controller before Task 5.
 
 ## Global Constraints
 
 - **One plan per account; plans never add up.** Two paying stores, or a store plus Stripe, give the higher tier, not more sites.
-- **Tier limits come only from `PLANS`.** No site count, article count or price is written anywhere else (the one Shopify-only number is Agency's cap, which is `PLANS.agency.includedSites`).
-- **"Paying" is what the Partner API last said.** URL parameters and webhook payloads grant nothing; a Partner API failure never changes a stored answer, so a tier neither rises nor falls on an outage.
-- **Writes through the Shopify app** (`mode: "shopify"` apply, Shopify publish) run only while the account's plan is billed by Shopify, or the owner is on the beta list. A Stripe plan alone never unlocks them (App Store requirement 1.2).
-- **No Stripe checkout, portal or price is offered to an account whose plan is billed by Shopify**, and no Stripe checkout to an account whose only route to a plan is a linked store.
-- **Shopify route (spec D10):** an account billed by Shopify, or with a live Shopify-linked site and no Stripe access subscription, or whose browser holds an unexpired store pass, never gets a link to `/pricing` from the signed-in app. Every plan link for it is built by `planDestination` and points to Shopify's plan page (or `/dashboard/billing`).
-- **Nothing is deleted when limits drop:** sites over the limit are paused (newest first, `enforceSiteLimit`), never removed. HUI never deletes store content.
-- **Logs carry `err.name`, topic and shop domain only**: never a token, the Partner API token, a plan-page URL with parameters, a webhook body or an email address.
-- **Secrets** stay where plan 11 put them; nothing new is stored encrypted, and no token reaches client props.
-- **Migrations are generated with drizzle-kit** (`pnpm db:generate --name <name>`), never hand-written, so the journal `when` is later than `0022`'s. Read the generated SQL before committing.
-- **Paid remainder (spec D4):** after the billing store is uninstalled the account keeps its tier until the stored end of the billed cycle, never longer; the end date comes only from a Partner API answer HUI stored, never from a webhook payload or a URL. Nothing is ever written to an uninstalled store.
+- **Prices and limits come only from `PLANS`.** The Shopify charge input is built by one function from `PLANS`; no amount, site count or article count is written anywhere else.
+- **"Paying" is what Shopify's API last said** (Admin API with the store's token; Partner API only as the fallback). URL parameters (`charge_id`, anything else) and webhook payloads grant nothing; an API failure never changes a stored answer.
+- **Only HUI creates charges, and only one per account:** never a charge in a second store while another store of the account has an active one.
+- **A test charge** is created only when Shopify says the store is a development store, and counts only while Shopify still says so. `test` never comes from a form field, URL or environment variable.
+- **Writes through the Shopify app** run only while the account's plan is billed through Shopify (active charge or remainder), or the owner is on the beta list. A Stripe plan alone never unlocks them (App Store requirement 1.2).
+- **No Stripe checkout, portal or price is offered to an account on the Shopify route** (spec D10). Every plan link in the signed-in app is built by `planDestination`.
+- **Nothing is deleted when limits drop:** sites over the limit are paused (newest first, `enforceSiteLimit`). HUI never deletes store content.
+- **Paid remainder (spec D4):** after a cancel in HUI or an uninstall of the billing store the account keeps its tier until the **stored** cycle end, never longer, and never from a date in a webhook or URL. Nothing is written to an uninstalled store.
+- **Logs carry `err.name`, topic and shop domain only**: never a token, a `confirmationUrl`, a subscription id, a webhook body or an email address.
+- **No token reaches client props.** A `confirmationUrl` is used only as a server-side redirect target and is never stored or rendered.
+- **Migrations are generated with drizzle-kit** (`pnpm db:generate --name <name>`), never hand-written. Read the generated SQL before committing.
 - **Deploy order: migration → worker → web.**
-- Tests never touch the network: every fetch is an injected `FetchLike`, Stripe is a fake object; the Partner API fake is `tests/helpers/fake-shopify.ts`. Test shop domains look real (`hui-dev-test.myshopify.com`).
+- Tests never touch the network: every fetch is an injected `FetchLike`, Stripe is a fake object; Shopify's Admin and Partner APIs are faked in `tests/helpers/fake-shopify.ts`. Test shop domains look real (`hui-dev-test.myshopify.com`).
 - Route handlers export only HTTP method functions. Server actions re-check session and ownership.
 - Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Do not create git branches; do not push.
 
 ## Review Focus
 
-1. **Two paying stores on one account** (Starter in store A, Pro in store B) → the account is Pro with 5 sites, not 6; cancelling B drops it to Starter and pauses the 4 newest sites; nothing is deleted. Pinned in Task 3 (`the highest tier among paying stores wins`, `plans never add up`) and Task 5 (`a downgrade pauses the newest sites and an upgrade resumes them`).
-2. **A forged or stale "you paid" signal:** the welcome link with someone else's `shop` or an invented `plan_handle=agency`; a store that pays but is linked to no account; a store linked to another account → the caller's account gains nothing. Pinned in Task 3 (`a paying store linked to another account gives this account nothing`, `a paying store with a disconnected link gives nothing`) and Task 2 (`the stored handle is the Partner API's, not the URL's`).
-3. **A handle HUI does not know** (typo in the Partner Dashboard, a future private plan) → Starter limits, never Agency and never "no plan". Pinned in Task 1 (`an unknown handle is Starter`) and Task 3.
-4. **A Stripe-only account with a linked store** → reads and proposals run, the site counts toward the Stripe limit, and an approved Shopify item is not written and Shopify is never called. Pinned in Task 4 (`shopifyWriteAllowed is false for a Stripe-only account`) and Task 5 (`a Shopify-linked site counts toward the Stripe plan's site limit`).
-5. **Agency through Shopify at 10 sites** → the eleventh "Add a site" is refused with the Shopify copy and no Stripe quantity call is made; an eleventh store linked from Shopify is added paused. Pinned in Task 5 (`Agency billed by Shopify refuses an eleventh site and never asks to confirm an extra site`, `an eleventh linked store is added paused`).
-6. **An account on a Shopify plan posts the pricing form by hand** → no Stripe customer, no Checkout session. Pinned in Task 6 (`startCheckout makes no Stripe call for an account billed by Shopify`).
-7. **A tier change with no status change** (Starter → Pro, both active; or Pro → Starter at cycle end) re-applies the site limit. Pinned in Task 2 (`a handle change with the same status re-applies the site limit`).
-8. **The overlap step never ends a Stripe plan it should keep:** Shopify tier lower than Stripe's, Shopify plan gone again, subscription already ending, Stripe error → no update or a logged failure, never a cancelled higher plan. Pinned in Task 7.
-9. **A merchant who came from Shopify looks for a way to pay** from the billing page, the add-site form, an unpaid report, a skipped audit, a locked tab or unpaid Settings → every link leads to Shopify's plan page or `/dashboard/billing`; none leads to `/pricing`, and a hand-posted pricing form opens no Checkout. Pinned in Task 11 (`no signed-in component links to /pricing directly`, one test per surface) and Task 6.
-10. **The billing store is uninstalled mid-cycle** → the account keeps its tier until the stored cycle end and not a second longer; nothing is written to that store; one store never carries two accounts (relinking it elsewhere deletes the first account's remainder); a remainder cannot be minted from a forged webhook, an unknown end date or a store that was not paying; when it ends, sites over the next plan's limit pause and nothing is deleted. Pinned in Task 10.
+1. **A forged or stale "you paid" signal:** the return link with someone else's `shop` or an invented `charge_id`; a webhook body saying `ACTIVE`; a store that pays but is linked to no account or to another account → the caller's account gains nothing. Tasks 3 (done), 7.
+2. **The charge equals the website price:** for every tier and interval the `appSubscriptionCreate` variables carry exactly `PLANS`' cents as a decimal USD amount and the right interval. Tasks 5, 6.
+3. **No second charge:** an account with an active charge in store A cannot get one in store B (picker, hand-posted action, concurrent posts). Tasks 6, 9.
+4. **Test charges:** `test: true` only for a development store; a test charge on a store Shopify no longer calls a development store is not a plan. Tasks 6, 7.
+5. **A Stripe-only account with a linked store** → reads run, the site counts toward the Stripe limit, an approved Shopify item is not written. Tasks 4 (done), 8.
+6. **Agency and 10 sites:** an eleventh "Add a site" is refused; a Stripe Agency account with more than 10 sites cannot get a Shopify Agency charge without the confirmation, and keeps its sites until the Stripe subscription ends. Tasks 5, 8, 9.
+7. **A Shopify-route account never reaches Stripe:** every plan link, and a hand-posted pricing form. Tasks 9, 14.
+8. **The overlap step never ends a Stripe plan it should keep.** Task 11.
+9. **Cancel and uninstall:** the plan lasts to the stored cycle end and not a second longer; a remainder cannot be minted from a forged webhook, an unknown end date or a store that was not paying; nothing is written to an uninstalled store; one store never carries two accounts. Task 13.
+10. **A charge HUI does not recognise** (old name, price changed since) → price match, else Starter, never Agency and never "no plan". Task 5.
 
 ---
 
-### Task 1: Tier catalog for Shopify handles
+## Done (built before the D12 revision)
+
+- [x] **Task 1 — `04b5209`** `feat(billing): Shopify plan handles map to HUI tiers`. `plans.ts`: `SHOPIFY_PLAN_HANDLES`, `planFromShopifyHandle`, `isKnownShopifyHandle`, `PLAN_RANK`, `shopifySiteLimit`, `shopifyListingPlans`. *Kept:* `PLAN_RANK`, `shopifySiteLimit`, `shopifyListingPlans`. *Replaced in Task 5:* the handle map and its two functions.
+- [x] **Task 2 — `2ac8dfb`** `feat(shopify): keep the plan's interval, scheduled cancellation and cycle end; tier changes re-apply limits`. Migration 0023; `refreshShopifyBilling` stores interval, cancel flag and cycle end from the Partner API and re-applies limits on a tier change. *Kept:* the change rule, the attempt claim and gaps, `shopify_plan_remainders`, `billing_interval`, `billing_period_end`. *Changed in Tasks 5 and 7:* migration regenerated; the source becomes the Admin API.
+- [x] **Task 3 — `f4a166b`** `feat(billing): derive the account's plan from its paying Shopify stores`. `shopify-account-plan.ts`. *Kept as is,* except that the tier is read from the stored tier (Task 5) and remainders are added (Task 13).
+- [x] **Task 4 — `dc3d357`** `feat(billing): one plan per account, from Shopify or Stripe`. `entitlement.ts` merge, `shopifyWriteAllowed`, house key rule. *Changed in Task 5:* the tie rule.
+
+Open items carried from the ledger into the tasks below: the `it.todo` at `tests/lib/billing/shopify-billing.test.ts:307` and the one site-limit `it.todo` under ruling R1 (Task 8); parked minors (Task 5); `byBestPlan` live-before-remainder and the null-shop unique index (Task 13); `shopifyLinkedSites().planActive` (Task 10).
+
+---
+
+### Task 5: Follow-ups to Tasks 1–4: charge catalog, schema, tie rule
 
 **Files:**
-- Modify: `src/lib/billing/plans.ts`
-- Test: `tests/lib/billing/plans.test.ts` (extend)
+- Modify: `src/lib/billing/plans.ts`, `src/lib/db/schema.ts`, `src/lib/billing/shopify-account-plan.ts`, `src/lib/billing/entitlement.ts`, `src/lib/billing/shopify-billing.ts` (only what stops compiling; the source switch is Task 7)
+- Regenerate: `drizzle/0023_shopify_plan_sync.sql` and its snapshot and journal entry (delete the three, then `pnpm db:generate --name shopify_plan_sync`)
+- Test: `tests/lib/billing/{plans,shopify-account-plan,entitlement,shopify-billing}.test.ts` (extend or adjust)
 
 **Interfaces:**
 - Produces (`plans.ts`):
-  - `export const SHOPIFY_PLAN_HANDLES: Record<string, PlanId> = { starter: "starter", pro: "pro", agency: "agency", internal: "agency" };`
-  - `export function planFromShopifyHandle(handle: string | null | undefined): PlanId` — lowercases and trims; strips one trailing `-monthly`, `-annual` or `-yearly`; looks it up; **anything else, including empty or null, is `"starter"`** (a paying store is never locked out).
-  - `export function isKnownShopifyHandle(handle: string | null | undefined): boolean` (same normalisation; for the one log line in Task 2).
-  - `export const PLAN_RANK: Record<PlanId, number> = { starter: 1, pro: 2, agency: 3 };`
-  - `export function shopifySiteLimit(plan: PlanId): number` — `PLANS[plan].includedSites` (Agency is 10: no extra sites through Shopify).
-  - `export function shopifyListingPlans(): { name: string; handle: string; monthlyUsd: number; yearlyUsd: number; sites: number; articlesPerSite: number }[]` — the three public plans in order, every number read from `PLANS`.
-
-- [ ] **Step 1: Write failing tests** in `plans.test.ts`:
-  - `maps the three public handles and the internal plan` (`starter`→starter, `pro`→pro, `agency`→agency, `internal`→agency).
-  - `accepts an interval suffix and any case` (`Pro-Annual`, ` pro-monthly `, `agency-yearly`).
-  - `an unknown handle is Starter` (`"enterprise"`, `""`, `null`, `undefined`, `"pro-max"`), and `isKnownShopifyHandle` is false for each.
-  - `Agency through Shopify is limited to the included sites` (`shopifySiteLimit("agency") === 10`, `siteLimit("agency") === null` still).
-  - `the listing rows match PLANS` (for each row: `monthlyUsd * 100 === PLANS[id].monthlyCents`, `yearlyUsd * 100 === PLANS[id].annualCents`, `yearlyUsd === monthlyUsd * 10`, `sites === PLANS[id].includedSites`, handle maps back to the same id; exact expected array `[{Starter, starter, 49, 490, 1, 8}, {Pro, pro, 129, 1290, 5, 20}, {Agency, agency, 279, 2790, 10, 30}]`).
-- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing/plans.test.ts` — Expected: new tests FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same test and `pnpm typecheck` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(billing): Shopify plan handles map to HUI tiers`
-
-### Task 2: Schema; store the interval, scheduled cancellation and cycle end; react to tier changes
-
-**Files:**
-- Modify: `src/lib/db/schema.ts`, `src/lib/billing/shopify-billing.ts`, `src/lib/account/delete.ts`, `tests/helpers/fake-shopify.ts` (Partner API reply gains `billingPeriod` and `currentBillingCycle`)
-- Create: `drizzle/0023_shopify_plan_sync.sql` via `pnpm db:generate --name shopify_plan_sync`
-- Test: `tests/lib/billing/shopify-billing.test.ts` (extend)
-
-**Interfaces:**
-- Produces (schema, `shopifyInstallations`): `billingInterval: text("billing_interval").$type<Interval>()` (nullable); `billingCancelAtPeriodEnd: boolean("billing_cancel_at_period_end").notNull().default(false)`; `billingPeriodEnd: timestamp("billing_period_end", { withTimezone: true })` (nullable).
-- Produces (schema, new table `shopifyPlanRemainders` / `shopify_plan_remainders`, used from Task 10): `id` uuid primary key default random; `accountId` text not null; `shopDomain` text; `shopName` text; `plan` text not null `$type<PlanId>()`; `interval` text `$type<Interval>()`; `endsAt` timestamptz not null; `createdAt` timestamptz not null default now; `index("shopify_plan_remainders_account_idx").on(accountId)`; `uniqueIndex("shopify_plan_remainders_account_shop_uq").on(accountId, shopDomain)`.
-- Produces (`delete.ts`): `deleteAccount` deletes the account's `shopifyPlanRemainders` rows.
-- Produces (`shopify-billing.ts`):
-  - The `ACTIVE_SUBSCRIPTION` query also selects `billingPeriod` and `currentBillingCycle { <end field confirmed in Before executing 4> }`.
-  - `ShopifyPlan` gains `interval: Interval | null` (mapped from the confirmed `AppPricingInterval` values: the yearly value → `"year"`, the 30-day value → `"month"`, anything else → `null`) and `periodEnd: Date | null` (the cycle's end; null when absent or unparseable).
-  - `refreshShopifyBilling` writes `billingInterval`, `billingCancelAtPeriodEnd` and `billingPeriodEnd` with the answer (cleared to `null` / `false` / `null` when the answer is none). `markUninstalled` is not changed here: Task 10 owns what uninstall does with them.
-  - "Changed" now means status **or** `planFromShopifyHandle(handle)` differs from the stored row's; either runs `afterBillingChange`. An interval-only or flag-only change writes the row and runs nothing.
-  - An active answer whose handle is not `isKnownShopifyHandle` logs once per write: `shopify plan handle not recognised <shop>` (no handle text in the log).
-- Unchanged: the attempt claim, the gaps, "a failure keeps the stored answer", return type.
-
-- [ ] **Step 1: Write failing tests** in `shopify-billing.test.ts`:
-  - `stores the interval, the scheduled cancellation and the cycle end` (reply: handle `pro`, yearly, `cancelAtEndOfCycle: true`, cycle end `2027-12-01T00:00:00Z` → row `billingPlan "pro"`, `billingInterval "year"`, `billingCancelAtPeriodEnd true`, `billingPeriodEnd` that instant).
-  - `a reply without a billing cycle stores a null cycle end and the plan still counts as active`.
-  - `one remainder per account and store` (second insert with the same pair throws); `deleting the account deletes its remainders` (in `tests/lib/account/delete.test.ts`).
-  - `an unknown billing period is stored as null and the plan still counts as active`.
-  - `a handle change with the same status re-applies the site limit` (account with 3 sites linked through an active `pro` store; reply now `starter` → `billingPlan "starter"` and the 2 newest sites have `pausedAt` set).
-  - `an interval change alone does not touch sites` (no `pausedAt` change; row updated).
-  - `the stored handle is the Partner API's, not the URL's` (call the welcome route handler with `?shop=<shop>&plan_handle=agency` while the fake answers `starter` → stored `starter`).
-  - `none clears the interval, the cancellation flag and the cycle end`.
-  - `an unrecognised handle is logged with the shop only` (spy on `console.error`/`console.warn`: the message contains the shop and not the handle).
-- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing/shopify-billing.test.ts tests/lib/account/delete.test.ts` — Expected: new tests FAIL.
-- [ ] **Step 3: Add the columns and the table and generate the migration.** Read the SQL: exactly three `ADD COLUMN` statements on `shopify_installations`, one `CREATE TABLE "shopify_plan_remainders"` and its two indexes; the journal entry's `when` is later than `0022`'s.
-- [ ] **Step 4: Implement** the query, mapping and change rule. (Site pausing in the third test depends on Task 5's count change only for Shopify-linked sites; if it fails for that reason alone, mark it `it.todo` here with a note and enable it in Task 5.)
-- [ ] **Step 5: Run** the same test, `pnpm typecheck` — Expected: PASS.
-- [ ] **Step 6: Commit** `feat(shopify): keep the plan's interval, scheduled cancellation and cycle end; tier changes re-apply limits`
-
-### Task 3: The account's Shopify plan (model: most capable)
-
-**Files:**
-- Create: `src/lib/billing/shopify-account-plan.ts`
-- Test: `tests/lib/billing/shopify-account-plan.test.ts`
-
-**Interfaces:**
-- Consumes: `planFromShopifyHandle`, `PLAN_RANK`, `liveShopifyLink` (`src/lib/connectors/shopify-links.ts`).
-- Produces:
-  - `export interface ShopifyPayingStore { shopDomain: string; shopName: string | null; siteId: string; siteDomain: string; plan: PlanId; interval: Interval | null; cancelAtPeriodEnd: boolean; installedAt: Date }` (Task 10 widens this list with remainders; keep the ordering in one exported comparator `byBestPlan`).
-  - `export async function shopifyPayingStores(db: Db, accountId: string): Promise<ShopifyPayingStore[]>` — the account's sites joined to `connections` (live Shopify link) and `shopify_installations` with `status in ('active','error')` and `billingStatus = 'active'`; ordered best first: `PLAN_RANK` descending, then `installedAt` ascending, then `shopDomain`.
-  - `export async function getShopifyAccountPlan(db: Db, accountId: string): Promise<{ billing: ShopifyPayingStore; others: ShopifyPayingStore[] } | null>` — first of the list and the rest (the rest are duplicate subscriptions); null when none.
-  - `export function accountShopifyPaidSql(): SQL` — true (as SQL) when the account owning the row's site (`"sites"."account_id"`, so the query must select from `sites`) has any site with a live Shopify link to an installation whose `billing_status = 'active'`. Written out qualified, like `shopifyPlanActiveSql` today.
-
-- [ ] **Step 1: Write failing tests** (PGlite; seed accounts, sites, connections, installations):
-  - `no linked store gives null`; `a linked store without a plan gives null`.
-  - `one paying store is the billing store` (plan from its handle, interval, shop name, site id).
-  - `the highest tier among paying stores wins` (A `starter` installed first, B `pro` → billing B, others `[A]`).
-  - `equal tiers: the store installed first is the billing store`.
-  - `plans never add up` (two `starter` stores → plan `starter`).
-  - `an unknown handle counts as Starter`; `the internal plan counts as Agency`.
-  - `a paying store with a disconnected link gives nothing`.
-  - `a paying store linked to another account gives this account nothing`.
-  - `an uninstalled store gives nothing` (status `uninstalled`, even if `billingStatus` were left `active`).
-  - `accountShopifyPaidSql is true for every site of the account and false for another account's site` (select it over `sites`).
-- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing/shopify-account-plan.test.ts` — Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same test and `pnpm typecheck` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(billing): derive the account's plan from its paying Shopify stores`
-
-### Task 4: Account entitlement from Shopify or Stripe (model: most capable)
-
-**Files:**
-- Modify: `src/lib/billing/entitlement.ts`, `src/lib/daily/entitlement.ts`, `src/lib/ai/credentials.ts`, `src/lib/billing/shopify-billing.ts` (`afterShopifyLinkChange`, `afterBillingChange` use the account rule)
-- Test: `tests/lib/billing/entitlement.test.ts` (rewrite the Shopify cases), `tests/lib/daily/entitlement.test.ts` (extend; create beside the existing daily tests if absent), `tests/lib/ai/credentials.test.ts` (extend), `tests/lib/queue/apply.test.ts`, `tests/lib/articles/publish.test.ts` (adjust)
-
-**Interfaces:**
-- Produces (`entitlement.ts`):
-  - `Entitlement` gains `billedBy: { shopDomain: string; shopName: string | null } | null` (set only when `source === "shopify"`). `source: "shopify"` now means the account's plan is billed by Shopify.
-  - `getAccountEntitlement(db, u)`: reads the Stripe access subscription and `getShopifyAccountPlan`. Both → the higher `PLAN_RANK`; equal → Shopify. Shopify result: `{ source: "shopify", plan, status: "active", siteLimit: shopifySiteLimit(plan), articlesPerSite: PLANS[plan].articlesPerSite, canManageBilling: false, billedBy }`. Stripe result unchanged (`billedBy: null`). Neither → beta, else none, as today.
-  - `getSiteEntitlement(db, u, siteId)` and `getSiteEntitlementById(db, accountId, siteId)`: keep their signatures; return the account's entitlement (the per-site Shopify branch is deleted). Update their doc comments.
-  - `shopifyWriteAllowed(db, siteId)`: the site's owner has a paying Shopify store (`getShopifyAccountPlan` non-null), or is a verified beta user. A Stripe subscription alone is not enough.
-  - `aiKeyAllowed(db, u)`: `hasPaidAccess(await getAccountEntitlement(db, u))`.
-  - Delete `hasAnyShopifyPaidSite`, `shopifyPlanActiveSql`; keep `shopifyPlanActive(db, siteId)` only if still used (it should not be).
-  - `getPaidState`: unchanged shape; with or without `siteId` it is the account's state.
-- Produces (changed behaviour):
-  - `daily/entitlement.ts` `isSiteEntitled`: `shopifyPaid` uses `accountShopifyPaidSql()`.
-  - `credentials.ts` `usesHouseKey`: `hasPaidAccess(await getAccountEntitlementById(db, accountId))` only.
-  - `shopify-billing.ts`: `afterBillingChange` and `afterShopifyLinkChange` call `startFirstAuditOnce` for **every** unpaused site of the account that never had a page-reading run, when the account now has paid access from any source (a store linked before the plan, or a second store linked to an already-paying account).
+  - `export type ShopifyChargeInterval = "EVERY_30_DAYS" | "ANNUAL";`
+  - `export function shopifyChargeFor(plan: PlanId, interval: Interval): { name: string; amount: string; currencyCode: "USD"; interval: ShopifyChargeInterval }` — name `HUI <PLANS[plan].name>` plus ` (annual)` for `"year"`; `amount` = cents / 100 with two decimals (`"129.00"`, `"1290.00"`); month → `EVERY_30_DAYS`, year → `ANNUAL`.
+  - `export function planFromShopifyCharge(c: { name: string | null; amount: string | null; interval: string | null }): { plan: PlanId; interval: Interval | null; known: boolean }` — name match first (case and surrounding spaces ignored, with or without ` (annual)`); else amount (compared as a number of cents) and interval equal to a `PLANS` price; else `{ plan: "starter", known: false }`. Interval from `EVERY_30_DAYS` / `ANNUAL`, else null.
+  - Delete `SHOPIFY_PLAN_HANDLES`, `planFromShopifyHandle`, `isKnownShopifyHandle`. Keep `PLAN_RANK`, `shopifySiteLimit`, `shopifyListingPlans`.
+- Produces (schema, `shopifyInstallations`): `+ billingSubscriptionId: text("billing_subscription_id")` (nullable), `+ billingTest: boolean("billing_test").notNull().default(false)`; **remove** `billingCancelAtPeriodEnd`. `billingPlan` now stores a `PlanId`. `shopifyPlanRemainders` unchanged.
+- Produces (`shopify-account-plan.ts`): `plan` is the stored tier (`PLAN_RANK` lookup with an unknown value read as `"starter"`); `cancelAtPeriodEnd` is `false` for a live store (Task 13 sets it for remainders); `ShopifyPayingStore` gains `test: boolean` from `billingTest` (the paying condition is unchanged: Task 7 never stores a test charge as active for a store that is not a development store).
+- Produces (`entitlement.ts`, tie rule, spec D2): Stripe and Shopify of **equal tier** both live → `source: "shopify"`, `billedBy` set, but `siteLimit` = the Stripe plan's (`siteLimit(sub.plan)`, null for Agency) while the Stripe access subscription exists. Shopify tier higher → Shopify limits. Stripe tier higher → unchanged.
+- Parked minors from the ledger, done here: `plans.test.ts` cases for `constructor`, `__proto__`, `toString` as charge names; the duplicated status list in `shopify-account-plan.ts` becomes one constant; split the combined negative SQL test.
 
 - [ ] **Step 1: Write failing tests**
-  - `entitlement.test.ts`: `a Pro plan bought in a store makes the account Pro` (siteLimit 5, articlesPerSite 20, source shopify, `billedBy.shopDomain`, `canManageBilling` false); `every site of the account has that entitlement` (`getSiteEntitlement` for a WordPress site and a plain site of the same account → the same object); `Agency billed by Shopify has a site limit of 10`; `Stripe Agency has no site limit` (unchanged); `Stripe and Shopify together give the higher tier` (Stripe pro + Shopify starter → pro, source subscription; Stripe starter + Shopify pro → pro, source shopify); `equal tiers are billed by Shopify`; `shopifyWriteAllowed is false for a Stripe-only account, true once a linked store pays, true for a beta account`; `shopifyWriteAllowed is true for a second store covered by the first store's plan`; `losing the store's plan leaves the account with none` (and `getPaidState(...).inactive` stays false when there never was a Stripe plan).
-  - `daily/entitlement.test.ts`: `a WordPress site runs daily on a plan billed by Shopify`; `no site runs when the store's plan is none`.
-  - `credentials.test.ts`: `an account billed by Shopify with no key of its own gets the house key`; `an account with a linked store and no plan gets no key`.
-  - `shopify-billing.test.ts`: `when the plan becomes active every never-audited site of the account gets its first audit once`.
-- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing tests/lib/daily tests/lib/ai/credentials.test.ts` — Expected: new tests FAIL; delete or rewrite the old `a store's plan covers only its own site` and Starter-limits cases (they assert the withdrawn behaviour).
-- [ ] **Step 3: Implement.** Then `grep -rn "hasAnyShopifyPaidSite\|shopifyPlanActiveSql" src tests` → no hits.
-- [ ] **Step 4: Run** `pnpm typecheck && pnpm vitest run tests/lib` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(billing): one plan per account, from Shopify or Stripe`
+  - `plans.test.ts`: `the charge for each tier and interval comes from PLANS` (six cases; exact `{ name, amount, currencyCode, interval }`, and `Number(amount) * 100 === PLANS[id].monthlyCents | annualCents`); `a charge maps back to its tier and interval` (round trip for all six); `an old price still maps by name` (`HUI Pro`, amount `"99.00"` → pro, known); `an unknown name maps by price` (`"Legacy"`, `"279.00"`, `EVERY_30_DAYS` → agency); `an unknown charge is Starter and not known` (`"Enterprise"`, `"999.00"`; null name; `"constructor"`, `"__proto__"`, `"toString"`); `amount "129.0" and "129" equal "129.00"`.
+  - `entitlement.test.ts`: `equal tiers: billed by Shopify with the Stripe site limit while Stripe lives` (Stripe agency + Shopify agency → source shopify, `siteLimit` null); `after the Stripe subscription ends the limit is 10`; `Shopify Agency over Stripe Pro has a limit of 10`.
+  - `shopify-account-plan.test.ts`: fixtures store tiers, not handles; `an unknown stored tier counts as Starter`.
+- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing` — Expected: new tests FAIL.
+- [ ] **Step 3: Implement**, regenerate the migration. Read the SQL: `ADD COLUMN` for `billing_interval`, `billing_period_end`, `billing_subscription_id`, `billing_test` on `shopify_installations`; `CREATE TABLE "shopify_plan_remainders"` with its two indexes; no `billing_cancel_at_period_end`; the journal has one `0023` entry, later than `0022`'s.
+- [ ] **Step 4: Run** `pnpm typecheck && pnpm vitest run tests/lib` — Expected: PASS. `grep -rn "planFromShopifyHandle\|SHOPIFY_PLAN_HANDLES\|billingCancelAtPeriodEnd" src tests` → no hits.
+- [ ] **Step 5: Commit** `refactor(billing): Shopify charges are built from PLANS; schema for charge ids and test charges`
 
-### Task 5: Every site counts; Agency through Shopify stops at 10 (model: most capable)
+### Task 6: The Shopify charge module (model: most capable)
+
+**Files:**
+- Create: `src/lib/billing/shopify-charge.ts`
+- Modify: `tests/helpers/fake-shopify.ts` (Admin API fake: `appSubscriptionCreate`, `appSubscriptionCancel`, `currentAppInstallation`, `shop.plan`)
+- Test: `tests/lib/billing/shopify-charge.test.ts`
+
+**Interfaces:**
+- Consumes: `shopifyChargeFor`, `planFromShopifyCharge` (Task 5); the store client and token helpers of plan 11 (`shopifyClient`, the installation's token access in `shopify-installation.ts`); `getShopifyAccountPlan`; `liveShopifyLink`; `appBase`-style origin from `shopify-routes.ts`.
+- Produces:
+  - `export class ShopifyChargeError extends Error` (fixed copy only; `name = "ShopifyChargeError"`), with `code: "not_linked" | "not_installed" | "other_store_billed" | "confirm_pause_required" | "refused" | "unavailable"`.
+  - `export interface ShopifyCharge { id: string; plan: PlanId; interval: Interval | null; known: boolean; test: boolean; periodEnd: Date | null }`
+  - `export async function readShopifyCharge(db: Db, shopDomain: string, deps?: { fetch?: FetchLike }): Promise<{ charge: ShopifyCharge | null; developmentStore: boolean }>` — one Admin API request (the D12 query). `charge` = the first subscription with `status === "ACTIVE"` mapped by `planFromShopifyCharge`; a test charge on a store that is **not** a development store → `charge: null`. Any HTTP, GraphQL or shape error throws `ShopifyChargeError("unavailable")`; never returns null on an error.
+  - `export async function createShopifyCharge(db: Db, args: { accountId: string; shopDomain: string; plan: PlanId; interval: Interval; confirmPause?: boolean; origin: string }, deps?: { fetch?: FetchLike; now?: Date }): Promise<{ confirmationUrl: string }>` — in order: the store has a live link to a site of `accountId` and an installation in `active` (`not_linked` / `not_installed`); under the advisory lock `shopify-charge:<accountId>`: the account's billing store, if any, is this store (`other_store_billed`); when `plan === "agency"` and the account has more than `PLANS.agency.includedSites` unpaused sites, `confirmPause === true` (`confirm_pause_required`); read `shop.plan.partnerDevelopment`; call `appSubscriptionCreate` with `shopifyChargeFor(plan, interval)`, `returnUrl: <origin>/api/shopify/billing/return?shop=<shop>`, `replacementBehavior: "STANDARD"`, `test: <partnerDevelopment>`, no `trialDays`. `userErrors` non-empty or no `confirmationUrl` → `refused`. The URL must be `https:` on `admin.shopify.com` or the store's own myshopify host, else `refused`. Nothing is written to the database.
+  - `export async function cancelShopifyCharge(db: Db, shopDomain: string, opts: { prorate: boolean }, deps?): Promise<void>` — reads the stored `billingSubscriptionId`; `appSubscriptionCancel(id, prorate)`; `userErrors` → `refused`. Does not touch the stored state (the caller refreshes).
+
+- [ ] **Step 1: Write failing tests**
+  - `creates the charge with the PLANS price and returns Shopify's confirmation URL` (Pro, year → recorded variables `name "HUI Pro (annual)"`, amount `"1290.00"`, `USD`, `ANNUAL`, `returnUrl` ending `/api/shopify/billing/return?shop=hui-dev-test.myshopify.com`, `replacementBehavior "STANDARD"`, no `trialDays`).
+  - `a development store gets a test charge and a live store does not`.
+  - `refuses a store linked to another account`; `refuses an uninstalled store`; `refuses a store with a disconnected link` (no request in the fake's calls).
+  - `refuses a second store while another store of the account has an active charge`; `allows a new charge in the billing store itself (a change of plan)`; `two concurrent posts for two stores create one charge`.
+  - `Agency for an account with 12 active sites needs the confirmation` (without → `confirm_pause_required`, no request; with → created).
+  - `a userErrors reply is refused with fixed copy` (the Shopify message is not in the thrown text); `a confirmation URL on another host is refused`.
+  - `readShopifyCharge maps an active charge to its tier, interval, cycle end and id`; `PENDING, DECLINED, EXPIRED, CANCELLED and FROZEN are not a charge`; `a test charge on a store that is not a development store is not a charge`; `an HTTP error throws and is not read as no charge`.
+  - `cancel sends the stored subscription id and the prorate flag`.
+  - `no token, subscription id or confirmation URL appears in a thrown message or a log` (spy on `console.*`).
+- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing/shopify-charge.test.ts` — Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the same test and `pnpm typecheck` — Expected: PASS.
+- [ ] **Step 5: Commit** `feat(shopify): create, read and cancel a store's HUI charge through the Billing API`
+
+### Task 7: Stored state follows the Admin API; return link and webhook
+
+**Files:**
+- Modify: `src/lib/billing/shopify-billing.ts` (`refreshShopifyBilling`, the sweep, the header comment), `src/app/api/shopify/billing/return/route.ts`, `src/lib/connectors/shopify-webhooks.ts` (only if the `app_subscriptions/update` handler needs a change)
+- Test: `tests/lib/billing/shopify-billing.test.ts`, `tests/app/shopify-billing-return.test.ts`, `tests/lib/connectors/shopify-webhooks.test.ts` (extend; rewrite the Partner API cases)
+
+**Interfaces:**
+- Consumes: `readShopifyCharge` (Task 6); `fetchActiveSubscription` (existing, Partner API).
+- Produces (`refreshShopifyBilling`, same signature and return type):
+  - Installation `active`: `readShopifyCharge`. A charge → `billingStatus "active"`, `billingPlan` (tier), `billingInterval`, `billingPeriodEnd`, `billingSubscriptionId`, `billingTest`. No charge → `"none"` and the five fields cleared. `ShopifyChargeError` → the stored row stands (as a Partner API failure does today).
+  - Installation `error` (token not usable), only if Before executing 2 confirmed the fallback: `fetchActiveSubscription`; non-null → status stays `active`, `billingPeriodEnd` updated from `currentBillingCycle.endTime`, tier and interval untouched; null → `"none"`; a throw → stored row stands. If not confirmed: the stored row stands, no request.
+  - "Changed" = status or tier differs → `afterBillingChange` (Task 2's rule). `known: false` logs once per write `shopify charge not recognised <shop>` (no name, no amount).
+  - The attempt claim, the minimum gap, the stale age and the sweep limit are unchanged. `ShopifyPlan.planHandle` and the `items { handle }` selection are removed from the Partner query.
+- Produces (return route): unchanged contract. Reads only `shop`; ignores `charge_id` and everything else; refreshes with `maxAgeMs: 0`; then, when `isBillingConfigured()`, calls `settleBillingOverlap` best effort (Task 11 adds the function; here leave a `TODO(Task 11)` only if Task 11 has not run); redirects a signed-in owner to `/dashboard/billing?plan=checked`, anyone else to the link page as today. Update the doc comment ("return link", Admin API).
+- Produces (webhook): `app_subscriptions/update` → `refreshShopifyBilling(..., { planChanged: true })`; the payload's status is never read.
+
+- [ ] **Step 1: Write failing tests**
+  - `stores the tier, interval, cycle end, subscription id and test flag from the Admin API`.
+  - `no active charge clears them`; `an Admin API failure keeps the stored answer`.
+  - `a tier change with the same status re-applies the site limit` (enable in Task 8 if it depends on the count change; note it).
+  - `an unrecognised charge is Starter and is logged with the shop only`.
+  - `a store in error is checked through the Partner API and keeps its stored tier` (or `… keeps its stored answer and no request is made`, per Before executing 2).
+  - Return route: `charge_id and an invented plan change nothing: only the Admin API answer is stored`; `someone else's shop gives the caller nothing`; `an unknown or uninstalled shop goes to the dashboard without a request`; `two calls inside the gap make one request`.
+  - Webhook: `a body that says ACTIVE grants nothing when the Admin API says none`; `a bad signature is refused and no request is made`.
+- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing/shopify-billing.test.ts tests/app/shopify-billing-return.test.ts tests/lib/connectors/shopify-webhooks.test.ts` — Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** `pnpm typecheck && pnpm vitest run tests/lib tests/app` — Expected: PASS.
+- [ ] **Step 5: Commit** `feat(shopify): a store's plan is what the Admin API reports for the charge HUI created`
+
+### Task 8: Every site counts; Agency through Shopify stops at 10 (model: most capable)
 
 **Files:**
 - Modify: `src/lib/billing/site-limit.ts`, `src/lib/billing/checkout.ts` (`activeSiteCount`), `src/lib/dashboard/add-site.ts`, `src/app/(app)/dashboard/actions.ts`, `src/components/dashboard/add-site-form.tsx`, `src/app/(app)/shopify/link/actions.ts`
-- Test: `tests/lib/billing/site-limit.test.ts`, `tests/lib/billing/checkout.test.ts`, `tests/lib/dashboard/add-site.test.ts`, `tests/components/add-site-form.test.tsx` (all extend)
+- Test: `tests/lib/billing/site-limit.test.ts`, `tests/lib/billing/checkout.test.ts`, `tests/lib/dashboard/add-site.test.ts`, `tests/components/add-site-form.test.tsx`, `tests/lib/billing/shopify-billing.test.ts`
 
 **Interfaces:**
-- Produces (`site-limit.ts`):
-  - Delete `shopifyLinkedSite` and every use of it (`enforceSiteLimit`, `syncAgencyExtraSites`, `sweepAgencyExtraSites`, `activeSiteCount`, `addSite`). All of the account's sites are counted, oldest first; none is exempt or force-resumed.
-  - `enforceSiteLimit` otherwise unchanged (source none → left alone; `siteLimit === null` → resume all).
-  - `syncAgencyExtraSites` stays a no-op without a Stripe access subscription, so an Agency plan billed by Shopify never creates a Stripe item.
-- Produces (`add-site.ts`):
-  - `AddSiteDecision` denied `site_limit` gains `billedBy: "shopify" | "stripe"` (from the entitlement's source; beta counts as `"stripe"` for copy).
-  - `billedExtra` is true only for `source === "subscription"` with `siteLimit === null` (unchanged rule; a Shopify Agency entitlement has `siteLimit: 10`, so it is refused at 10 and never asked to confirm an extra site).
-  - `viaShopify`: no longer skips the count for billing, but a store's site is **always added** (an install must not dead-end): it skips only the `site_limit` refusal. The caller then runs `enforceSiteLimit`, which pauses it when the account is over its limit. `runId` stays null (first audit comes from Task 4's rule).
-- Produces (`add-site-form.tsx`): `site_limit` copy. Stripe (existing): unchanged. Shopify, Agency: `"Your Agency plan is billed by Shopify and covers 10 sites. Pause or remove a site to add another. Need more than 10? Email hello@huiformula.com."` Shopify, other tiers: `"Your plan includes N site(s). Upgrade in Shopify to add more."` with a link to the billing store's plan page (`shopifyPlanPageUrl`), passed down from the action as `planUrl`.
-- Produces (`shopify/link/actions.ts`): after linking, call `enforceSiteLimit`; the result of the action is one of: redirect to Settings (`?shopify=connected`) when `shopifyWriteAllowed`; `{ choosePlan: { siteId, planUrl, reason } }` with `reason: "no_plan" | "move_from_stripe"` otherwise (`move_from_stripe` when the account has a Stripe access subscription). A site that ended up paused redirects to Settings, which already shows the paused notice.
+- Produces (`site-limit.ts`): delete `shopifyLinkedSite` and every use (`enforceSiteLimit`, `syncAgencyExtraSites`, `sweepAgencyExtraSites`, `activeSiteCount`, `addSite`). All sites counted, oldest first. `syncAgencyExtraSites` stays a no-op without a Stripe access subscription.
+- Produces (`add-site.ts`): denied `site_limit` gains `billedBy: "shopify" | "stripe"`. `billedExtra` only for `source === "subscription"` with `siteLimit === null`; with the Task 5 tie rule a Stripe-Agency-plus-Shopify-Agency account has `siteLimit === null` and `source === "shopify"`: it adds the site without a confirm dialog and the Stripe extra-site sync still runs while the Stripe subscription lives. `viaShopify`: a store's site is always added; the caller runs `enforceSiteLimit`.
+- Produces (`add-site-form.tsx`): Shopify, Agency: `"Your Agency plan is billed through Shopify and covers 10 sites. Pause or remove a site to add another. Need more than 10? Email hello@huiformula.com."` Shopify, other tiers: `"Your plan includes N site(s). Upgrade to add more."` linking to `/dashboard/billing/plan`.
+- Produces (`shopify/link/actions.ts`): after linking, `enforceSiteLimit`; then redirect to Settings (`?shopify=connected`) when `shopifyWriteAllowed`; else `{ choosePlan: { siteId, reason: "no_plan" | "move_from_stripe" } }` (no URL: the page links to the picker).
+- Follow-up to Task 4 (review item 2): `afterShopifyLinkChange` starts first audits only when a link was **added**, not on unlink.
 
 - [ ] **Step 1: Write failing tests**
-  - `site-limit.test.ts`: `a Shopify-linked site counts toward the Stripe plan's site limit` (Stripe starter, 1 plain site + 1 linked store site added later → the store's site is paused); `a downgrade pauses the newest sites and an upgrade resumes them` (Shopify pro with 4 sites → handle starter → 3 paused, oldest active → handle agency → all resumed); `losing the Shopify plan pauses nothing` (source none: `pausedAt` untouched); `an account billed by Shopify Agency makes no Stripe call` (`syncAgencyExtraSites` with a throwing Stripe fake resolves).
+  - `site-limit.test.ts`: `a Shopify-linked site counts toward the Stripe plan's site limit`; `a downgrade pauses the newest sites and an upgrade resumes them`; `losing the Shopify plan pauses nothing`; `an account billed by Shopify Agency makes no Stripe call`. Rewrite or delete the `it.todo` left under ruling R1.
   - `checkout.test.ts`: `activeSiteCount counts Shopify-linked sites`.
-  - `add-site.test.ts`: `Agency billed by Shopify refuses an eleventh site and never asks to confirm an extra site` (10 sites → `{ kind: "denied", reason: "site_limit", limit: 10, billedBy: "shopify" }`, `syncExtraSites` not called); `Pro billed by Shopify adds a WordPress site as its second site and queues its audit`; `Stripe Agency still asks to confirm the eleventh site` (unchanged); `a store's site is added even at the limit` (viaShopify at the limit → `added`); `an eleventh linked store is added paused` (through the link action's `enforceSiteLimit` call).
-  - `add-site-form.test.tsx`: `shows the Shopify Agency limit message with the support address`; `shows the upgrade-in-Shopify link for Starter and Pro`.
-- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing tests/lib/dashboard/add-site.test.ts tests/components/add-site-form.test.tsx` — Expected: new tests FAIL; rewrite the old `a Shopify-billed site is not counted and not paused` cases (withdrawn behaviour). Enable any `it.todo` left by Task 2.
-- [ ] **Step 3: Implement.** Then `grep -rn "shopifyLinkedSite\b" src` → no hits (the unrelated `shopifyLinkedSites` / `shopifyLinkedSiteIds` helpers stay).
+  - `add-site.test.ts`: `Agency billed by Shopify refuses an eleventh site and never asks to confirm an extra site`; `Pro billed by Shopify adds a WordPress site as its second site and queues its audit`; `Stripe Agency still asks to confirm the eleventh site`; `a store's site is added even at the limit`; `an eleventh linked store is added paused`.
+  - `add-site-form.test.tsx`: `shows the Shopify Agency limit message with the support address`; `the upgrade link goes to the plan picker`.
+  - `shopify-billing.test.ts`: enable the `it.todo` at line ~307; `a Stripe-paying account linking its first store gets that site's first audit once` (review item 2); `unlinking a store starts no audit`.
+- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing tests/lib/dashboard/add-site.test.ts tests/components/add-site-form.test.tsx` — Expected: FAIL.
+- [ ] **Step 3: Implement.** `grep -rn "shopifyLinkedSite\b" src` → no hits; `grep -rn "it.todo" tests/lib/billing` → none left from this plan.
 - [ ] **Step 4: Run** `pnpm typecheck && pnpm test` — Expected: PASS.
 - [ ] **Step 5: Commit** `feat(billing): Shopify-linked sites count toward the plan; Agency through Shopify stops at 10 sites`
 
-### Task 6: The website never sells Stripe to a Shopify-billed account
+### Task 9: Choosing a plan routes to Stripe or to a Shopify charge (model: most capable)
 
 **Files:**
-- Modify: `src/app/billing/actions.ts` (`startCheckout`, `changePlan`, `openBillingPortal`), `src/components/billing/overview.tsx`, `src/components/site/shopify-plan.tsx` (copy constants)
-- Test: `tests/app/billing-actions.test.ts` (extend or create beside the existing billing action tests), `tests/components/billing-overview.test.tsx` (create; render the server component with seeded PGlite, as the other async component tests do)
+- Create: `src/lib/billing/plan-route.ts`
+- Modify: `src/app/billing/actions.ts` (`startCheckout`, `changePlan`, `openBillingPortal`; new `choosePlan`)
+- Test: `tests/lib/billing/plan-route.test.ts`, `tests/app/billing-actions.test.ts`
 
 **Interfaces:**
+- Consumes: `getShopifyAccountPlan`, `currentAccessSubscription`, `shopifyLinkedSites`, `createShopifyCharge`, `ShopifyChargeError`.
+- Produces (`plan-route.ts`):
+  - `export type PlanRoute = { via: "stripe" } | { via: "shopify"; stores: { shopDomain: string; shopName: string | null }[]; billingShop: string | null; hasStripe: boolean }`
+  - `export async function planRoute(db: Db, accountId: string): Promise<PlanRoute>` — Shopify when the account has a Shopify plan (charge or, from Task 13, remainder), or a live Shopify-linked site with an installed store and no Stripe access subscription, or (the move, spec D2) a Stripe access subscription **and** a live Shopify-linked site when the caller asks to move (`choosePlan` passes `move: true`). `stores` = installed, linked stores, the one linked first first; `billingShop` = the billing store if any. Otherwise Stripe.
 - Produces (`actions.ts`):
-  - `startCheckout`: after the session and verified-email checks and **before any Stripe call**: if `getShopifyAccountPlan(db, user.id)` is non-null → `redirect("/dashboard/billing")`. Else, if the account has no Stripe access subscription and has a live Shopify-linked site → `redirect(shopifyPlanPageUrl(shop) ?? "/dashboard/billing")` (oldest linked store).
-  - `changePlan`, `openBillingPortal`: unchanged for Stripe subscribers (an overlapping Stripe plan must stay manageable); for an account with no Stripe customer and a Shopify plan → `redirect("/dashboard/billing")` instead of `/pricing`.
-- Produces (`overview.tsx`): replaces the "Shopify stores" card (per-store billing) with:
-  - **Billed by Shopify** (entitlement source `shopify`): rows Plan (`PLANS[plan].name`), Billed (`Monthly` / `Annual`, omitted when the interval is unknown), `Billed by Shopify in <shop name or domain>`, Sites (`N of L sites`), `Ends at the end of the billing cycle` when `cancelAtPeriodEnd`; one button `Manage plan in Shopify` → that store's plan page; the line `Change or cancel your plan in Shopify. HUI has no separate charge.` No `ChangePlanForm`, no `Manage billing` form, no `/pricing` link.
-  - **More than one paying store** (`others.length > 0`): a notice `You are paying for HUI in more than one store. One plan covers your whole account.` and, per other store, its name and `Cancel this plan in Shopify` → its plan page.
-  - **Stripe subscription and a Shopify plan both live:** the Stripe card as today plus the notice `Your plan is also billed by Shopify in <store>. Your card plan ends on <date>.` (when `cancelAtPeriodEnd`) or `You have two plans. Keep one: cancel the Shopify plan in Shopify, or the card plan under Manage billing.`
-  - **No plan, but a linked store:** `Choose a plan in Shopify` → the store's plan page, instead of the `/pricing` button.
-- All plan-page links come from `shopifyPlanPageUrl` (null → the button is not rendered and the line says to open HUI from the Shopify admin's Apps list).
+  - `choosePlan(formData)`: fields `plan`, `interval`, optional `shop`, `confirmPause`, `move`. Session and verified-email checks first. Stripe route → the existing `startCheckout` / `changePlan` path. Shopify route → target store = `billingShop`, else `shop` if it is one of `stores`, else the only store, else a `needs_store` result; `createShopifyCharge` → `redirect(confirmationUrl)`. `ShopifyChargeError` → a result `{ error: code }` with fixed copy per code. A `shop` not in `stores` is ignored, never trusted.
+  - `startCheckout` (the public pricing form): **before any Stripe call**, when `planRoute` is Shopify → `redirect("/dashboard/billing/plan?plan=<plan>&interval=<interval>")` (both validated against `PLANS` and the two intervals; anything else dropped).
+  - `changePlan`, `openBillingPortal`: unchanged for an account with a Stripe customer; an account with no Stripe customer → `redirect("/dashboard/billing")`.
 
 - [ ] **Step 1: Write failing tests**
-  - `billing-actions.test.ts`: `startCheckout makes no Stripe call for an account billed by Shopify` (Stripe fake throws on any call; expects a redirect to `/dashboard/billing`); `an account with only a linked store is sent to the store's plan page`; `a Stripe subscriber with a linked store still reaches the portal`.
-  - `billing-overview.test.tsx`: `shows Billed by Shopify in the store with the manage link and no Stripe controls` (text `Pro`, `Annual`, `Billed by Shopify in Hui Dev Test`, link href = plan page; no `Manage billing`, no `Change plan`); `shows the scheduled end`; `lists a second paying store with a cancel link`; `shows both plans when Stripe and Shopify are live`; `a linked store without a plan links to Shopify, not to /pricing`; `no token or shop gid in the rendered output`.
-- [ ] **Step 2: Run** `pnpm vitest run tests/app tests/components/billing-overview.test.tsx` — Expected: FAIL.
+  - `plan-route.test.ts`: `no store: Stripe`; `a linked store and no Stripe plan: Shopify`; `an account billed through Shopify: Shopify with its billing store`; `a Stripe subscriber with a linked store: Stripe, and Shopify when moving`; `an uninstalled or unlinked store does not count`.
+  - `billing-actions.test.ts`: `a Shopify-route account choosing Pro is sent to Shopify's confirmation URL and Stripe is never called` (Stripe fake throws on any call); `a Stripe-route account reaches Checkout as before`; `a posted shop that is not the account's is ignored`; `with a billing store the charge goes to that store whatever shop is posted`; `two linked stores and no choice asks which store`; `Agency over 10 sites returns confirm_pause_required until confirmPause is posted`; `startCheckout makes no Stripe call for a Shopify-route account and redirects to the picker`; `a Stripe subscriber with a linked store still reaches the portal`; `an invalid plan or interval is rejected before any request`.
+- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing/plan-route.test.ts tests/app/billing-actions.test.ts` — Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `pnpm typecheck && pnpm test` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(billing): billing page for plans billed by Shopify; no Stripe checkout for those accounts`
+- [ ] **Step 5: Commit** `feat(billing): one choose-plan action routes to Stripe Checkout or a Shopify charge`
 
-### Task 7: End an overlapping Stripe plan when the plan moved to Shopify
+### Task 10: The plan picker and the billing page
 
-Skip this task if Edmond chose the lenient D2.
+**Files:**
+- Create: `src/app/(app)/dashboard/billing/plan/page.tsx`, `src/components/billing/plan-picker.tsx`
+- Modify: `src/components/billing/overview.tsx`, `src/lib/connectors/shopify-links.ts` (`planActive`), `src/components/site/shopify-plan.tsx` (copy constants; the Shopify plan-page link goes)
+- Test: `tests/components/plan-picker.test.tsx`, `tests/components/billing-overview.test.tsx`
+
+**Interfaces:**
+- Produces (picker page, signed-in): server component reads `planRoute`, the entitlement and the active site count; renders `PlanPicker` with props `{ route: "stripe" | "shopify"; plans: { id, name, monthlyUsd, yearlyUsd, sites, articlesPerSite }[] (from PLANS); current: { plan, interval } | null; stores: { shopDomain, shopName }[]; billingShopName: string | null; pauseWarning: { count: number; date: string | null } | null; preselect: { plan, interval } | null }`. No token, gid or subscription id in props.
+  - Stripe route: the same choices as `/pricing` for a signed-in account (Agency shows "+$19 per extra site").
+  - Shopify route: Agency shows "10 sites"; no extra-site line; no done-for-you offer; under the button: `You approve the charge in Shopify. It appears on your Shopify bill.`; with a billing store: `Billed through Shopify in <store>`; with several stores and none billing: a "Bill through" select; from an annual plan to a lower one: `A change from an annual plan starts when the year you paid for ends.`; during a remainder: `Your current plan runs until <date>. A new plan starts, and is charged, today.`; `pauseWarning` → the confirmation checkbox `I understand my N newest sites will pause when my card plan ends on <date>.`; moving from Stripe: `Your card plan then ends at the end of its period.` and, with the founding discount, `Your founding discount does not carry over.`
+  - An account with only a store pass (no linked store) is redirected to the link page.
+- Produces (`overview.tsx`), replacing the per-store "Shopify stores" card:
+  - **Billed through Shopify:** rows Plan, Billed (`Monthly` / `Annual`), `Billed through Shopify in <shop name or domain>`, Sites (`N of L`), `Renews <date>`; `Test charge: this development store is not billed.` when `billingTest`; buttons **Change plan** (→ picker) and **Cancel plan** (Task 13 wires the action; until then the button is absent). No Stripe controls, no `/pricing` link.
+  - **Another store with a charge** (`others.length > 0`): `You are paying for HUI in more than one store. One plan covers your whole account.` and per store **Cancel this store's charge** (Task 13).
+  - **Stripe subscription and a Shopify charge both live:** the Stripe card as today plus `Your plan is also billed through Shopify in <store>. Your card plan ends on <date>.` or, when the Stripe plan is higher, `You have two plans. Keep one.`
+  - **No plan, on the Shopify route:** `Choose a plan` → picker.
+- Follow-up to Task 4 (review item 3): `shopifyLinkedSites().planActive` requires an installation status of `active` or `error` and a counted charge (same rule as `shopifyPayingStores`); the billing page uses it for display only.
+
+- [ ] **Step 1: Write failing tests**
+  - `plan-picker.test.tsx`: `shows the three plans at PLANS prices for both intervals`; `Shopify route: Agency says 10 sites and there is no extra-site price and no done-for-you offer`; `Stripe route shows the extra-site price`; `asks which store only when there are several and none is billing`; `shows the pause confirmation for Agency over 10 sites`; `the serialized props contain no shpat_, no gid:// and no confirmation URL`.
+  - `billing-overview.test.tsx`: `shows Billed through Shopify in the store with Change plan and no Stripe controls`; `marks a test charge`; `lists a second store with a charge`; `shows both plans when Stripe and Shopify are live`; `a Shopify-route account without a plan links to the picker, not to /pricing`; `an uninstalled store's stale active status is not shown as a plan`.
+- [ ] **Step 2: Run** `pnpm vitest run tests/components/plan-picker.test.tsx tests/components/billing-overview.test.tsx` — Expected: FAIL.
+- [ ] **Step 3: Implement.** Copy in the plain voice of the WordPress card; no em dashes.
+- [ ] **Step 4: Run** `pnpm typecheck && pnpm lint && pnpm test` — Expected: PASS.
+- [ ] **Step 5: Commit** `feat(billing): HUI's plan picker and the billing page for plans billed through Shopify`
+
+### Task 11: End an overlapping Stripe plan when the plan moved to Shopify
 
 **Files:**
 - Create: `src/lib/billing/overlap.ts`
-- Modify: `src/trigger/daily-loop-dispatch.ts` (run the sweep next to `sweepExtraSites`), `src/app/api/shopify/billing/return/route.ts` (best-effort call after the plan check, only when `isBillingConfigured()`)
+- Modify: `src/trigger/daily-loop-dispatch.ts` (sweep next to `sweepExtraSites`), `src/app/api/shopify/billing/return/route.ts` (best-effort call after the refresh)
 - Test: `tests/lib/billing/overlap.test.ts`
 
 **Interfaces:**
-- Consumes: `currentAccessSubscription`, `getShopifyAccountPlan`, `PLAN_RANK`, `IN_LOCK_STRIPE_OPTIONS`, the operator-alert marker pattern in `src/lib/billing/sync.ts` / `notify.ts` (`hui_alert:` rows in `stripe_events`).
+- Consumes: `currentAccessSubscription`, `getShopifyAccountPlan`, `PLAN_RANK`, `IN_LOCK_STRIPE_OPTIONS`, the operator-alert marker pattern in `sync.ts` / `notify.ts`.
 - Produces:
-  - `export async function settleBillingOverlap(db: Db, accountId: string, deps: { stripe: Stripe; alert: (text: string) => Promise<void> }): Promise<"none" | "scheduled" | "kept">` — no Stripe access subscription or no Shopify plan → `"none"`. Shopify tier ≥ Stripe tier and the subscription is not already ending → `stripe.subscriptions.update(sub.id, { cancel_at_period_end: true }, IN_LOCK_STRIPE_OPTIONS)` under the per-account advisory lock `billing-overlap:<accountId>`, then one operator alert (marker `hui_alert:shopify_overlap:<subscription id>`, claimed first so it is sent once; text: account id, both tiers, Stripe period end; no email address) → `"scheduled"`. Shopify tier lower → `"kept"` and the same once-only alert. Never cancels immediately, never refunds, never touches the Shopify subscription.
-  - `export async function sweepBillingOverlaps(db: Db, deps): Promise<{ scheduled: number; kept: number; failed: number }>` — every account with a Stripe access subscription and at least one paying store; one account's failure is logged by name and never stops the rest.
-- The Stripe webhook mirror then records `cancelAtPeriodEnd` as for any scheduled cancellation; when the subscription ends, the existing `enforceSiteLimit` call settles the sites on the Shopify tier.
+  - `export async function settleBillingOverlap(db, accountId, deps: { stripe: Stripe; alert: (text: string) => Promise<void> }): Promise<"none" | "scheduled" | "kept">` — no Stripe access subscription, or no **live, non-test** Shopify charge (a remainder or a test charge never ends a Stripe plan) → `"none"`. Shopify tier ≥ Stripe tier and the subscription not already ending → `stripe.subscriptions.update(sub.id, { cancel_at_period_end: true }, IN_LOCK_STRIPE_OPTIONS)` under the advisory lock `billing-overlap:<accountId>`, then one operator alert (marker `hui_alert:shopify_overlap:<subscription id>`, claimed first; text: account id, both tiers, Stripe period end) → `"scheduled"`. Shopify tier lower → `"kept"` and the same once-only alert. Never cancels at once, never refunds, never touches the Shopify charge.
+  - `export async function sweepBillingOverlaps(db, deps): Promise<{ scheduled: number; kept: number; failed: number }>`.
 
-- [ ] **Step 1: Write failing tests** (Stripe fake recording calls):
-  - `schedules the Stripe plan to end when the Shopify tier is the same or higher` (one `subscriptions.update` with `cancel_at_period_end: true`; returns `scheduled`; one alert).
-  - `keeps a higher Stripe plan and alerts once` (Stripe agency, Shopify starter → no update, `kept`; a second call sends no second alert).
-  - `does nothing without a Shopify plan` and `does nothing without a Stripe subscription`.
-  - `does not update a subscription that is already ending`.
-  - `a Stripe error is not swallowed by the single call and is counted by the sweep` (update throws → `settleBillingOverlap` rejects; `sweepBillingOverlaps` returns `failed: 1` and continues to the next account).
-  - `the alert text has no email address and no token`.
+- [ ] **Step 1: Write failing tests:** `schedules the Stripe plan to end when the Shopify tier is the same or higher`; `keeps a higher Stripe plan and alerts once`; `does nothing without a Shopify charge`; `a test charge or a remainder does not end the Stripe plan`; `does nothing without a Stripe subscription`; `does not update a subscription that is already ending`; `a Stripe error is not swallowed by the single call and is counted by the sweep`; `the alert text has no email address and no token`.
 - [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing/overlap.test.ts` — Expected: FAIL.
-- [ ] **Step 3: Implement**; wire the sweep into the dispatch task and the best-effort call into the welcome route (wrapped in try/catch, logging `err.name` and the shop only; the redirect never depends on it).
-- [ ] **Step 4: Run** `pnpm typecheck && pnpm test` — Expected: PASS (including `tests/trigger-config.test.ts`).
-- [ ] **Step 5: Commit** `feat(billing): an overlapping Stripe plan ends at period end once the plan is billed by Shopify`
+- [ ] **Step 3: Implement**; wire the sweep and the return-route call (try/catch, `err.name` and shop only; the redirect never depends on it).
+- [ ] **Step 4: Run** `pnpm typecheck && pnpm test` (including `tests/trigger-config.test.ts`) — Expected: PASS.
+- [ ] **Step 5: Commit** `feat(billing): an overlapping Stripe plan ends at period end once the plan is billed through Shopify`
 
-### Task 8: Settings, link page and queue copy for the four plan states
+### Task 12: Settings, link page and queue copy for the four plan states
 
 **Files:**
-- Modify: `src/components/site/settings-content.tsx`, `src/components/site/shopify-plan.tsx`, the connection card that renders the Shopify plan line (`src/components/site/connection-card.tsx` or its current name), `src/components/site/shopify-link-content.tsx`, `src/lib/connectors/platform-copy.ts`, `src/lib/connectors/connections.ts` (`ConnectionSummary` plan fields)
-- Test: `tests/components/connection-card.test.tsx`, `tests/components/settings-flash.test.ts` (extend), `tests/lib/connectors/` test for the summary (extend), a link-page test beside the existing one
+- Modify: `src/components/site/settings-content.tsx`, `src/components/site/shopify-plan.tsx`, the connection card that renders the Shopify plan line, `src/components/site/shopify-link-content.tsx`, `src/lib/connectors/platform-copy.ts`, `src/lib/connectors/connections.ts`, `src/lib/billing/entitlement.ts` (`shopifyWriteBlockedMessage`), `src/lib/queue/apply.ts` and the article publish module (ledger ruling R2)
+- Test: `tests/components/connection-card.test.tsx`, `tests/lib/connectors/` summary test, the link-page test, `tests/lib/queue/apply.test.ts`
 
 **Interfaces:**
-- Produces (`connections.ts`): the Shopify part of `ConnectionSummary` gains `plan: { state: "billing" | "covered" | "move_from_stripe" | "none"; tier: PlanId | null; interval: Interval | null; billingShopName: string | null; planUrl: string | null }` computed from `getShopifyAccountPlan`, `currentAccessSubscription` and the site's own shop:
-  - `billing`: this store is the billing store → `"<Tier> plan, billed by Shopify"` + `Change plan in Shopify`.
-  - `covered`: another store pays → `"Covered by your <Tier> plan, billed in <store>"`; no plan button for this store.
-  - `move_from_stripe`: no paying store, the account has a Stripe access subscription → `"Your <Tier> plan is billed by card. To apply fixes to this store, move your plan to Shopify: choose <Tier> there. Your card plan then ends at the end of its period."` + `Move your plan to Shopify` (this store's plan page). When the Stripe plan is Agency with more than 10 sites, add `"Agency through Shopify covers 10 sites; your newest sites over 10 will pause."` When the subscription has the founding discount, add `"Your founding discount does not carry over."`
-  - `none`: `"Choose a plan in Shopify"` (existing).
-- Produces (`platform-copy.ts`): `SHOPIFY_PLAN_NEEDED_MESSAGE` stays for `none`; new `SHOPIFY_MOVE_PLAN_MESSAGE = "Your plan is billed by card. Move it to Shopify in Settings to apply this, then Refresh this item."`; `apply.ts` / `publish.ts` pick the message by whether the owner has a Stripe access subscription (one helper `shopifyWriteBlockedMessage(db, siteId)` in `entitlement.ts`).
-- Produces (Settings): a Shopify site of a paying account shows the full paid Settings (it already does through `getPaidState`); the Disconnect note gains, for the billing store only, `"This store carries your HUI plan. Disconnecting it ends the plan for your other sites until you connect it again; cancel the store's plan in Shopify if you no longer want it. If you remove HUI from the store in Shopify, your plan stays until the end of the cycle Shopify already billed."`
-- Produces (link page): the choose-plan step uses the action's `reason` (Task 5): `no_plan` → existing copy; `move_from_stripe` → the move copy above. A store linked to an account that already has a Shopify plan skips the step (redirect to Settings).
+- Produces (`connections.ts`): the Shopify part of `ConnectionSummary` gains `plan: { state: "billing" | "covered" | "move_from_stripe" | "none"; tier: PlanId | null; interval: Interval | null; billingShopName: string | null; test: boolean }`. Every button goes to `/dashboard/billing/plan` (with `?move=1&plan=<tier>&interval=<interval>` for the move); there is no per-store URL.
+  - `billing`: `"<Tier> plan, billed through Shopify"` + `Change plan`.
+  - `covered`: `"Covered by your <Tier> plan, billed in <store>"`; no button.
+  - `move_from_stripe`: `"Your <Tier> plan is billed by card. To apply fixes to this store, move your plan to Shopify. Your card plan then ends at the end of its period."` + `Move your plan to Shopify`.
+  - `none`: `"Choose a plan"`.
+- Produces (`platform-copy.ts`): `SHOPIFY_PLAN_NEEDED_MESSAGE` for `none`; `SHOPIFY_MOVE_PLAN_MESSAGE = "Your plan is billed by card. Move it to Shopify in Settings to apply this, then Refresh this item."`; `shopifyWriteBlockedMessage(db, siteId)` picks one.
+- Produces (Settings): the billing store's Disconnect note: `"This store carries your HUI plan. Disconnecting it ends the plan for your other sites until you connect it again. To stop paying, cancel the plan on the Billing page. If you remove HUI from the store in Shopify, your plan stays until the end of the cycle you paid for."`
+- Produces (link page): `no_plan` → "Last step: choose your HUI plan" + `Choose a plan` (picker); `move_from_stripe` → the move copy. A store linked to an account that already has a Shopify plan goes straight to Settings.
 
-- [ ] **Step 1: Write failing tests**
-  - connection summary: one test per state (`billing`, `covered`, `move_from_stripe`, `none`) asserting `state`, `tier`, `billingShopName`, and that `planUrl` is this store's page for `billing` / `move_from_stripe` / `none` and null for `covered`.
-  - `connection-card.test.tsx`: `a covered store shows which store bills the plan and no plan button`; `the billing store's disconnect note says what disconnecting and removing the app each do to the plan`; `a card-billed account sees Move your plan to Shopify`; `the over-10-sites warning shows only for Agency with more than 10 sites`.
-  - `apply.test.ts`: `a card-billed account's Shopify item fails with the move-plan copy and Shopify is never called`.
-  - link page: `a second store on a paying account goes straight to Settings`.
+- [ ] **Step 1: Write failing tests:** one summary test per state; `a covered store shows which store bills the plan and no button`; `the billing store's disconnect note says what disconnecting and removing the app each do`; `a card-billed account sees Move your plan to Shopify linking to the picker with its tier preselected`; `a card-billed account's Shopify item fails with the move-plan copy and Shopify is never called`; `a second store on a paying account goes straight to Settings`; `the serialized card props contain neither shpat_ nor gid://`.
 - [ ] **Step 2: Run** `pnpm vitest run tests/components tests/lib/connectors tests/lib/queue/apply.test.ts` — Expected: FAIL.
-- [ ] **Step 3: Implement.** Copy in the plain voice of the WordPress card; no em dashes; no token or gid in props (assert in the card test that the serialized props contain neither `shpat_` nor `gid://`).
+- [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `pnpm typecheck && pnpm lint && pnpm test` — Expected: PASS.
 - [ ] **Step 5: Commit** `feat(shopify): plan line and choose-plan step for account-level plans`
 
-### Task 9: Uninstall, cancellation and reinstall at the account level
+### Task 13: Cancel, uninstall and the paid remainder (model: most capable)
 
-**Files:**
-- Modify: `src/lib/connectors/shopify-installation.ts` (`markUninstalled` follow-up), `src/lib/connectors/shopify-webhooks.ts` only if a follow-up is missing
-- Test: `tests/lib/connectors/shopify-webhooks.test.ts`, `tests/lib/connectors/shopify-installation.test.ts` (extend)
-
-**Interfaces:**
-- No new export. Behaviour to pin (most of it should already hold after Tasks 2–5; fix what does not):
-  - `app/uninstalled` for a store that is **not** paying (or whose cycle end is unknown) → installation `billingStatus none`, connection disconnected, no remainder; `enforceSiteLimit` runs once for the owner **after** the disconnect is committed. What uninstall does for a paying store is Task 10's.
-  - Disconnect in HUI Settings of the billing store (app still installed) → the account's plan is the next-best paying store's, else its Stripe plan, else none; no remainder.
-  - `app_subscriptions/update` → `refreshShopifyBilling(..., { planChanged: true })` → Task 2's change rule.
-  - A redelivered or late `app/uninstalled` (older than the current installation) changes nothing (plan 11 rule, unchanged).
-  - Reinstall: the link stays disconnected until relinked (plan 11 ruling F-22), so a reinstalled store gives the account nothing until then.
-
-- [ ] **Step 1: Write failing tests**
-  - `disconnecting the billing store in Settings ends the account's Shopify plan and leaves no remainder` (Pro via store A, 3 sites → `getAccountEntitlement` is none; no site deleted; none newly paused).
-  - `disconnecting the billing store falls back to the other paying store` (A pro, B starter, 3 sites → Starter; the 2 newest sites paused).
-  - `disconnecting the billing store falls back to the Stripe plan`.
-  - `uninstalling a store that never paid leaves no remainder`.
-  - `a scheduled cancellation keeps the plan until Shopify reports none` (reply active with `cancelAtEndOfCycle: true` → still paid; later reply null → none).
-  - `a late uninstall delivery after a reinstall changes nothing`.
-  - `a reinstalled store grants nothing until it is relinked`.
-- [ ] **Step 2: Run** `pnpm vitest run tests/lib/connectors` — Expected: any gap FAILS.
-- [ ] **Step 3: Implement** the missing follow-ups only.
-- [ ] **Step 4: Run** `pnpm typecheck && pnpm test` — Expected: PASS.
-- [ ] **Step 5: Commit** `test(shopify): disconnect and cancellation move the account's plan`
-
-### Task 10: Paid remainder after the billing store is uninstalled (model: most capable)
-
-Spec D4 (Edmond's decision): the account keeps its plan until the end of the cycle Shopify already billed, then drops.
+Spec D4: after a cancel in HUI or an uninstall of the billing store the account keeps its plan until the stored cycle end, then drops.
 
 **Files:**
 - Create: `src/lib/billing/shopify-remainder.ts`
-- Modify: `src/lib/connectors/shopify-installation.ts` (`markUninstalled`, `linkShopifyStore` or wherever a link is created), `src/lib/connectors/shopify-webhooks.ts` (`app/uninstalled`, `shop/redact`), `src/lib/billing/shopify-account-plan.ts`, `src/lib/billing/entitlement.ts` (`billedBy.endsAt`), `src/lib/daily/prune.ts` (`shopifyDaily`), `src/components/billing/overview.tsx`, `src/lib/billing/plan-destination.ts` is **not** touched here (Task 11 reads the result)
-- Test: `tests/lib/billing/shopify-remainder.test.ts`, `tests/lib/billing/shopify-account-plan.test.ts`, `tests/lib/billing/entitlement.test.ts`, `tests/lib/connectors/shopify-webhooks.test.ts`, `tests/lib/daily/prune.test.ts`, `tests/components/billing-overview.test.tsx`, `tests/lib/queue/apply.test.ts` (all extend except the first)
+- Modify: `src/lib/connectors/shopify-installation.ts` (`markUninstalled`, where a link is created), `src/lib/connectors/shopify-webhooks.ts` (`app/uninstalled`, `shop/redact`), `src/lib/billing/shopify-account-plan.ts`, `src/lib/billing/entitlement.ts` (`billedBy.endsAt`, `billedBy.removed`), `src/lib/daily/prune.ts` (`shopifyDaily`), `src/app/billing/actions.ts` (`cancelShopifyPlan`, `cancelDuplicateCharge`), `src/components/billing/overview.tsx`, `src/lib/billing/plan-route.ts`
+- Test: `tests/lib/billing/shopify-remainder.test.ts`, and extend `shopify-account-plan`, `entitlement`, `shopify-webhooks`, `shopify-installation`, `prune`, `billing-actions`, `billing-overview`, `apply` tests
 
 **Interfaces:**
-- Consumes: Task 2's `billingPeriodEnd` column and `shopifyPlanRemainders` table; `fetchActiveSubscription`; `planFromShopifyHandle`; `enforceSiteLimit`; `byBestPlan` (Task 3).
 - Produces (`shopify-remainder.ts`):
   - `export const REMAINDER_MAX_MS = 366 * 86_400_000;`
-  - `export async function remainderForUninstall(db: Db, shopDomain: string, opts: { now: Date; fetch?: FetchLike }): Promise<{ plan: PlanId; interval: Interval | null; endsAt: Date } | null>` — reads the installation (must be `billingStatus "active"` with a `shopGid`); asks the Partner API once (`fetchActiveSubscription`, no gap claim: the caller is Shopify's signed `app/uninstalled`): an answer with a cycle end → that plan and end; an answer of **null** (Shopify ended it at once) → `null`; an answer without a cycle end, a thrown `ShopifyBillingError`, or the Partner API not configured → the stored `billingPlan` / `billingInterval` / `billingPeriodEnd`. Returns `null` when the end is missing, not after `now`, or more than `REMAINDER_MAX_MS` ahead. Logs a failure as `err.name` + shop only.
-  - `export async function grantRemainder(tx: Db, args: { accountId: string; shopDomain: string; shopName: string | null; plan: PlanId; interval: Interval | null; endsAt: Date }): Promise<void>` — upsert on (account, shop).
-  - `export async function clearRemaindersForLink(tx: Db, shopDomain: string, accountId: string): Promise<string[]>` — called when a store is linked: deletes **every** remainder for that shop (the other accounts' because one store serves one account at a time; the same account's because the live link replaces it); returns the other account ids so the caller runs `enforceSiteLimit` for each after commit.
-  - `export async function sweepEndedRemainders(db: Db, now: Date): Promise<{ ended: number; failed: number }>` — rows with `endsAt <= now`: delete, then `enforceSiteLimit(accountId)`; one account's failure is logged by name and never stops the rest.
-  - `export async function redactRemainders(tx: Db, shopDomain: string): Promise<void>` — sets `shopDomain` and `shopName` to null (tier and end date stay).
+  - `export function remainderFromStored(row: { billingStatus: string; billingPlan: string | null; billingInterval: Interval | null; billingPeriodEnd: Date | null }, now: Date): { plan: PlanId; interval: Interval | null; endsAt: Date } | null` — pure; null unless status `active`, an end date after `now` and at most `REMAINDER_MAX_MS` ahead. No API request: after an uninstall there is nothing to ask (spec D4).
+  - `grantRemainder(tx, { accountId, shopDomain, shopName, plan, interval, endsAt })` (upsert on account and shop); `clearRemaindersForLink(tx, shopDomain, accountId): Promise<string[]>` (deletes every remainder for that shop; returns the other account ids for `enforceSiteLimit` after commit); `clearRemaindersForAccount(tx, accountId)` (called when the account gets a new active charge); `sweepEndedRemainders(db, now)`; `redactRemainders(tx, shopDomain)` (blanks shop domain and name). Decide here the ledger's carried item: after redact, rows with a null shop must not collide on the unique index (key the upsert on a non-null shop only; a redacted row is never upserted again).
 - Produces (changed behaviour):
-  - `markUninstalled(db, shop, at, …)`: before it clears the billing fields, and only when it is really going to mark this installation uninstalled (the existing "delivery older than the installation is ignored" and `onlyIf` guards come first), it finds the account of the store's live link, computes `remainderForUninstall` **outside** the row lock, then inside its transaction calls `grantRemainder` for that account. It then proceeds as today (tokens wiped, `billingStatus none`, interval / flag / cycle end cleared, connection disconnected, auto switches cut). No linked account, or `null` → no remainder.
-  - `shopifyPayingStores` / `getShopifyAccountPlan` (`shopify-account-plan.ts`): take `now` (default `new Date()`), and include the account's remainders with `endsAt > now` as entries with `source: "remainder"`, `endsAt`, `siteId: null`, `cancelAtPeriodEnd: true`; live stores have `source: "store"`, `endsAt: null`. Ordered by `byBestPlan`; on equal tier a live store comes before a remainder. `accountShopifyPaidSql()` gains `or exists (select 1 from "shopify_plan_remainders" r where r.account_id = "sites"."account_id" and r.ends_at > now())`.
-  - `Entitlement.billedBy` gains `endsAt: Date | null` and `removed: boolean` (true for a remainder). A remainder is `source: "shopify"`: same limits, same house-key rule, and `shopifyWriteAllowed` is true for the account's **other** linked stores.
-  - The uninstalled store's own site: nothing new to build. Its connection is `disconnected`, so `connectorForSite` gives the manual connector; a queued `mode: "shopify"` item fails with the existing not-connected copy **before** any token lookup or request; daily checks, audits and article drafts run on the account's entitlement.
-  - `shop/redact`: also calls `redactRemainders`.
-  - `shopifyDaily` calls `sweepEndedRemainders(db, now)` after the billing sweep and reports its counts.
-  - Billing page (`overview.tsx`), entitlement from a remainder: rows Plan, `Paid through Shopify until <date>`, Sites; the line `HUI was removed from <store name, or "your store">. Your plan ends on <date>. To keep it, install HUI in a store again and choose a plan there.`; no "Manage plan in Shopify" button (there is no installed store), no Stripe controls. `startCheckout` already redirects such an account to this page (Task 6, `getShopifyAccountPlan` non-null).
+  - `markUninstalled`: after the existing guards (a delivery older than the installation, `onlyIf`) and before it clears the billing fields, inside its transaction: the account of the store's live link + `remainderFromStored(row)` → `grantRemainder`. Then as today (tokens wiped, billing fields cleared, connection disconnected).
+  - `cancelShopifyPlan` (server action; session, ownership, the store is the account's billing store): reads the stored row; `cancelShopifyCharge(shop, { prorate: false })`; then in one transaction `grantRemainder` from the stored row and set the installation to `"none"`; `enforceSiteLimit` is not needed (the tier is unchanged). If the cancel call throws, nothing is written and the page shows fixed copy.
+  - `cancelDuplicateCharge` (server action; the store is one of `others`): `cancelShopifyCharge(shop, { prorate: true })`, then `refreshShopifyBilling`; no remainder.
+  - `shopifyPayingStores` / `getShopifyAccountPlan`: take `now`; include remainders with `endsAt > now` as `source: "remainder"`, `siteId: null`, `cancelAtPeriodEnd: true`, `endsAt`; live stores `source: "store"`. `byBestPlan`: on an equal tier a live store comes before a remainder. `accountShopifyPaidSql()` gains the remainder clause.
+  - A refresh that stores a new active charge for a store calls `clearRemaindersForAccount` for the linked account (the new plan replaces the remainder).
+  - `Entitlement.billedBy` gains `endsAt: Date | null` and `removed: boolean`. A remainder is `source: "shopify"`; `shopifyWriteAllowed` is true for the account's other linked stores, and for the same store while it is still installed (cancel without uninstall).
+  - `shop/redact` → `redactRemainders`. `shopifyDaily` → `sweepEndedRemainders`.
+  - `planRoute`: an account on a remainder is on the Shopify route; `billingShop` is the remainder's store if still installed and linked, else null.
+  - Billing page, remainder: rows Plan, `Paid through Shopify until <date>`, Sites; after a cancel: `You cancelled this plan. It runs until <date>.`; after an uninstall: `HUI was removed from <store name, or "your store">. Your plan ends on <date>.`; button `Choose a plan` (picker); no Cancel button, no Stripe controls.
 
 - [ ] **Step 1: Write failing tests**
-  - `shopify-remainder.test.ts`:
-    - `uninstall of the billing store grants a remainder to the cycle end the Partner API reports` (Pro, cycle end in 20 days → row with plan pro, that `endsAt`, the store's name).
-    - `the Partner API says no subscription: no remainder`.
-    - `the Partner API fails: the stored cycle end is used`; `no stored cycle end and no answer: no remainder`.
-    - `a cycle end in the past, or more than 366 days ahead, grants nothing`.
-    - `a store that was not paying grants nothing`; `a paying store linked to no account grants nothing`.
-    - `linking the store to another account deletes the first account's remainder and re-applies its site limit`.
-    - `relinking the store to the same account removes the remainder` (the live link takes over; with the store unpaid the account then has no Shopify plan).
-    - `the sweep deletes ended remainders and re-applies the site limit` (remainder pro ended, Stripe starter still live, 3 sites → row gone, 2 newest sites paused, none deleted); `a remainder that has not ended is left alone`; `one failing account does not stop the sweep`.
-    - `redact blanks the store on the remainder and keeps the tier and end date`.
-  - `shopify-account-plan.test.ts`: `an unexpired remainder is the account's plan`; `an expired remainder gives nothing` (same row, `now` one second after `endsAt`: no sweep needed); `a live store on the same tier is listed before a remainder`; `a higher live store beats a remainder and a higher remainder beats a lower live store`; `accountShopifyPaidSql is true during a remainder and false after it`.
-  - `entitlement.test.ts`: `after the billing store is uninstalled the account keeps Pro until the cycle end` (siteLimit 5, articlesPerSite 20, `billedBy.removed` true, `billedBy.endsAt`); `one second after the cycle end the account has no plan` (and falls to Stripe when a subscription exists); `during a remainder writes to another linked store are allowed`; `the house key rule holds during a remainder`.
-  - `shopify-webhooks.test.ts`: `app/uninstalled for the billing store keeps the account's plan until the cycle end` (3 sites, none paused, none deleted; tokens wiped; connection disconnected; installation `billingStatus none`); `a duplicate delivery grants one remainder`; `a delivery older than the installation grants nothing`; `a bad signature grants nothing` (401, no row); `shop/redact keeps the remainder but blanks its store`.
-  - `apply.test.ts`: `during a remainder an approved item for the uninstalled store is not applied and Shopify is never called` (no request in `calls`; item `failed` with the not-connected copy).
+  - `shopify-remainder.test.ts`: `a paying store with a future cycle end gives a remainder`; `no stored end, an end in the past, or one more than 366 days ahead gives nothing`; `a store that was not paying gives nothing`; `linking the store to another account deletes the first account's remainder and re-applies its site limit`; `a new active charge on the account removes its remainder`; `the sweep deletes ended remainders and re-applies the site limit`; `a remainder that has not ended is left alone`; `one failing account does not stop the sweep`; `redact blanks the store and keeps the tier and end date`; `two redacted remainders of one account do not collide`.
+  - `shopify-account-plan.test.ts`: `an unexpired remainder is the account's plan`; `an expired remainder gives nothing` (no sweep needed); `a live store on the same tier comes before a remainder`; `accountShopifyPaidSql is true during a remainder and false after it`.
+  - `entitlement.test.ts`: `after the billing store is uninstalled the account keeps Pro until the cycle end`; `one second after the cycle end the account has no plan` (and falls to Stripe when a subscription exists); `during a remainder writes to another linked store are allowed`.
+  - `shopify-webhooks.test.ts`: `app/uninstalled for the billing store keeps the account's plan until the stored cycle end` (no site paused or deleted; tokens wiped; connection disconnected; no API request); `a duplicate delivery grants one remainder`; `a delivery older than the installation grants nothing`; `a bad signature grants nothing`; `an end date in the webhook body is ignored`; `shop/redact keeps the remainder but blanks its store`; `uninstalling a store that never paid leaves no remainder`; `a reinstalled store grants nothing until it is relinked`.
+  - `billing-actions.test.ts`: `Cancel plan cancels the charge without proration and the account keeps its tier until the cycle end`; `a failed cancel changes nothing`; `only the owner of the billing store can cancel`; `cancelling a duplicate charge prorates and grants no remainder`; `a store that is not a duplicate cannot be cancelled through that action`.
+  - `apply.test.ts`: `during a remainder an approved item for the uninstalled store is not applied and Shopify is never called`.
+  - `shopify-installation.test.ts`: `disconnecting the billing store in Settings leaves no remainder and falls back to the other paying store, else Stripe, else none`.
   - `prune.test.ts`: `the daily Shopify job ends remainders`.
-  - `billing-overview.test.tsx`: `a remainder shows the end date, says HUI was removed, and offers neither a Shopify button nor Stripe controls`; `after shop/redact it says "your store"`.
-- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing tests/lib/connectors tests/lib/daily tests/lib/queue/apply.test.ts tests/components/billing-overview.test.tsx` — Expected: new tests FAIL.
-- [ ] **Step 3: Implement.** Keep the Partner API call outside any transaction or row lock (it can take the 20 s timeout). The remainder insert and the uninstall write commit together, so there is never an instant where the account has neither.
+  - `billing-overview.test.tsx`: `a remainder shows the end date and offers Choose a plan, no Cancel and no Stripe controls`; `after shop/redact it says "your store"`.
+- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing tests/lib/connectors tests/lib/daily tests/lib/queue/apply.test.ts tests/app/billing-actions.test.ts tests/components/billing-overview.test.tsx` — Expected: FAIL.
+- [ ] **Step 3: Implement.** The Shopify cancel request runs outside any transaction; the remainder insert and the status write commit together.
 - [ ] **Step 4: Run** `pnpm typecheck && pnpm lint && pnpm test` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(shopify): the account keeps its plan to the end of the billed cycle after the billing store is uninstalled`
+- [ ] **Step 5: Commit** `feat(shopify): the account keeps its plan to the end of the paid cycle after a cancel or an uninstall`
 
-### Task 11: Plan links for accounts on the Shopify route
-
-The four paths the App Store requirements pass found (`docs/shopify/app-store-listing.md`, requirement 1.2), plus the two with the same link.
+### Task 14: Plan links lead to HUI's picker
 
 **Files:**
 - Create: `src/lib/billing/plan-destination.ts`
-- Modify: `src/components/billing/overview.tsx` (line ~113 "Choose a plan"), `src/components/dashboard/add-site-form.tsx` (`no_plan`, `site_limit`) and `src/app/(app)/dashboard/actions.ts` (pass the destination in the notice), `src/components/report/report-view.tsx` (~163 "See what is coming") and its loader `src/components/report/audit-content.tsx`, `src/components/audit-progress.tsx` (~201 "See plans") and the page that renders it, `src/components/site/locked-tab.tsx` / `gated-tab.tsx`, `src/components/site/settings-content.tsx` (~273–275), `src/components/dashboard/dashboard-content.tsx` ("Reactivate")
-- Test: `tests/lib/billing/plan-destination.test.ts`, `tests/components/{add-site-form,report,audit-progress}.test.tsx` (extend), `tests/components/billing-overview.test.tsx` (extend), `tests/lib/billing/no-direct-pricing-links.test.ts` (create)
+- Delete: `src/lib/billing/shopify-plan-url.ts` and its re-exports in `shopify-billing.ts` (no Shopify-hosted plan page exists with manual pricing)
+- Modify: `src/components/billing/overview.tsx`, `src/components/dashboard/add-site-form.tsx` and `src/app/(app)/dashboard/actions.ts`, `src/components/report/report-view.tsx` and `audit-content.tsx`, `src/components/audit-progress.tsx` and its page, `src/components/site/locked-tab.tsx` / `gated-tab.tsx`, `src/components/site/settings-content.tsx`, `src/components/dashboard/dashboard-content.tsx`
+- Test: `tests/lib/billing/plan-destination.test.ts`, `tests/lib/billing/no-direct-pricing-links.test.ts`, component tests (extend)
 
 **Interfaces:**
-- Consumes: `getShopifyAccountPlan`, `currentAccessSubscription`, `shopifyLinkedSites`, `shopifyPlanPageUrl`, `storeFromPass` (`src/lib/connectors/shopify-link.ts`).
-- Produces (`plan-destination.ts`):
-  - `export type PlanDestination = { route: "stripe"; href: "/pricing" } | { route: "shopify"; href: string; external: boolean; shopName: string | null }`
-  - `export async function planDestination(db: Db, accountId: string, opts?: { passShop?: string | null }): Promise<PlanDestination>` — Shopify route when: the account has a paying store (→ the billing store's plan page); or its plan is a remainder with no installed store (→ `/dashboard/billing`, `external: false`); else it has no Stripe access subscription and a live Shopify-linked site (→ the oldest linked store's plan page); else `opts.passShop` is an installed store (→ that store's plan page). `href` is `shopifyPlanPageUrl(shop)` with `external: true`, or `/dashboard/billing` with `external: false` when the URL cannot be built. Everything else → `{ route: "stripe", href: "/pricing" }`.
-  - `export const PLAN_LINK_LABEL = { stripe: { choose: "Choose a plan", see: "See plans", upgrade: "Upgrade to add more" }, shopify: { choose: "Choose a plan in Shopify", see: "Choose a plan in Shopify", upgrade: "Upgrade in Shopify" } } as const`
-- Produces (components): each surface takes the destination as a prop from its server parent (client components never compute it) and renders `href` + the label for its `route`; an external link gets `rel="noopener"` and no `target` change. A Stripe subscriber's "Reactivate" → `/dashboard/billing` is unchanged.
-  - Add-site form: `AddSiteNotice` gains `plan: { route: "stripe" | "shopify"; href: string }`; `no_plan` and `site_limit` use it (the Agency-through-Shopify message of Task 5 has no link).
-  - Report (`report-view.tsx`): `pricingHref` prop replaces the literal `/pricing`; label unchanged ("See what is coming") on the Stripe route, "Choose a plan in Shopify" on the Shopify route. The **public** free-audit report (no session) keeps `/pricing`.
-  - Skipped audit (`audit-progress.tsx`): `plansHref` + label props; default stays `/pricing` for signed-out viewers.
-  - Billing page, no plan: the "Choose a plan" button uses the destination (Task 6 already replaced it for an account with a linked store; this covers the store-pass case and removes the literal).
+- Consumes: `planRoute`, `storeFromPass` (`src/lib/connectors/shopify-link.ts`), `SHOPIFY_LINK_PATH`.
+- Produces:
+  - `export type PlanDestination = { route: "stripe"; href: "/pricing" } | { route: "shopify"; href: "/dashboard/billing/plan" | typeof SHOPIFY_LINK_PATH }`
+  - `export async function planDestination(db: Db, accountId: string, opts?: { passShop?: string | null }): Promise<PlanDestination>` — `planRoute` Shopify → the picker; else `opts.passShop` is an installed, unlinked store → the link page; else Stripe. Always an internal path; no query string.
+  - `export const PLAN_LINK_LABEL = { choose: "Choose a plan", see: "See plans", upgrade: "Upgrade to add more" } as const` (one set: the picker is HUI's for both routes).
+- Each surface takes the destination as a prop from its server parent and renders `href`. Signed-out viewers (public report, skipped free audit) keep `/pricing` as the default prop.
 
 - [ ] **Step 1: Write failing tests**
-  - `plan-destination.test.ts`: `an account with no store goes to /pricing`; `an account billed by Shopify goes to the billing store's plan page`; `an account on a remainder goes to /dashboard/billing`; `a linked store without a plan goes to that store's plan page`; `a Stripe subscriber with a linked store stays on the Stripe route`; `a store pass alone is enough` (`passShop` of an installed, unlinked store); `a pass for an unknown or uninstalled store is ignored`; `falls back to /dashboard/billing when the app handle is unset`; `the href never contains a query string or a token`.
-  - `add-site-form.test.tsx`: `a Shopify-route account's no-plan notice links to Shopify, not to billing or pricing`; `its site-limit notice says Upgrade in Shopify`.
-  - `report.test.tsx`: `an unpaid Shopify-linked site's report links to the store's plan page`; `the public report still links to /pricing`.
-  - `audit-progress.test.tsx`: `a skipped audit shows Choose a plan in Shopify for a Shopify-route account`.
-  - `billing-overview.test.tsx`: `an account with only a store pass sees Choose a plan in Shopify`.
-  - `no-direct-pricing-links.test.ts`: `no signed-in component links to /pricing directly` — reads every file under `src/components/{billing,dashboard,report,site,account,app}` and `src/components/audit-progress.tsx`, `src/app/(app)`; fails on a literal `"/pricing"` outside `plan-destination.ts`, with an explicit allow-list (the default prop values for signed-out viewers) that the test prints.
-- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing/plan-destination.test.ts tests/lib/billing/no-direct-pricing-links.test.ts tests/components` — Expected: FAIL.
-- [ ] **Step 3: Implement.** `redirect("/pricing")` calls inside `src/app/billing/actions.ts` for a Shopify-route account were handled in Task 6; re-check each against `planDestination`.
+  - `plan-destination.test.ts`: `an account with no store goes to /pricing`; `an account billed through Shopify, on a remainder, or with a linked store and no Stripe plan goes to the picker`; `a Stripe subscriber with a linked store stays on the Stripe route`; `a store pass alone goes to the link page`; `a pass for an unknown or uninstalled store is ignored`.
+  - Component tests, one per surface (billing page, add-site form `no_plan` and `site_limit`, unpaid report, skipped audit, locked tab, unpaid Settings, dashboard "Reactivate"): `a Shopify-route account's link goes to the picker`; `the public report still links to /pricing`.
+  - `no-direct-pricing-links.test.ts`: `no signed-in component links to /pricing directly` — reads every file under `src/components/{billing,dashboard,report,site,account,app}`, `src/components/audit-progress.tsx` and `src/app/(app)`; fails on a literal `"/pricing"` outside `plan-destination.ts`, with a printed allow-list (the signed-out default props); `no file links to admin.shopify.com/.../pricing_plans`.
+- [ ] **Step 2: Run** `pnpm vitest run tests/lib/billing tests/components` — Expected: FAIL.
+- [ ] **Step 3: Implement.** `grep -rn "shopifyPlanPageUrl\|planSelectionUrl\|pricing_plans" src` → no hits.
 - [ ] **Step 4: Run** `pnpm typecheck && pnpm lint && pnpm test` — Expected: PASS.
-- [ ] **Step 5: Commit** `fix(shopify): plan links lead a Shopify merchant to Shopify's plan page, never to card checkout`
+- [ ] **Step 5: Commit** `fix(shopify): plan links lead a Shopify merchant to HUI's plan picker, never to card checkout`
 
-### Task 12: Release (controller + Edmond)
+### Task 15: Release (controller + Edmond)
 
 **Files:**
-- Modify: `docs/superpowers/specs/2026-12-15-shopify-connector-design.md` (apply the edits listed in the addendum §6), `.env.example` only if a variable was added (none expected)
+- Modify: `docs/superpowers/specs/2026-12-15-shopify-connector-design.md` (the edits in the addendum §6), `docs/shopify/app-store-listing.md` (clear the remaining [confirm] marks on pricing), `.env.example` only if a variable changed (`SHOPIFY_APP_HANDLE` is no longer used for a plan page; keep it if `shopifyPartner()` still reads it)
 
 - [ ] **Step 1:** `pnpm typecheck && pnpm lint && pnpm test && pnpm build` — all green.
-- [ ] **Step 2: Whole-change review** against the Review Focus list; `grep -rn "Starter's limits\|billed by Shopify: it is outside\|pays for its own site" src` → no stale comment or copy left.
-- [ ] **Step 3: Migration** `pnpm db:migrate` against production **before** any push (three additive columns and one new table; safe under the running code).
+- [ ] **Step 2: Whole-change review** against the Review Focus list; `grep -rn "Shopify App Pricing\|plan page\|welcome link\|plan_handle\|billed by Shopify: it is outside\|pays for its own site" src` → no stale comment or copy.
+- [ ] **Step 3: Migration** `pnpm db:migrate` against production **before** any push (four additive columns and one new table; safe under the running code).
 - [ ] **Step 4: Deploy** worker (Trigger.dev), then web (push GitHub main only when Edmond says so). Order: migration → worker → web.
-- [ ] **Step 5 (Edmond):** create the plans in the Partner Dashboard exactly as in the addendum §8 (names, handles, prices, **no free trial: trial days 0**, free for partners and developers, welcome link `https://huiformula.com/api/shopify/billing/return`, the private $0 `internal` plan). Report the handles Shopify shows.
-- [ ] **Step 6 (controller + Edmond), development store:** choose Pro → billing page says "Pro, billed by Shopify in <store>", 5 sites; add a plain site → its first audit runs; apply one fix to the store; change to Starter → at the cycle end (or by the Partner API answer in a test) the newest site pauses; change to Agency → all resume; cancel → the plan ends when Shopify reports none; signed in as a merchant with no plan, click every plan link (Billing, Add a site, an unpaid report, a skipped audit, a locked tab, Settings): each opens Shopify's plan page, none opens `/pricing`; uninstall the billing store → the billing page says "Paid through Shopify until <date>" with the date Shopify shows for the cycle, the other sites keep running and nothing can be applied to the removed store; reinstall and relink → the live plan replaces the remainder. Compare each price on Shopify's plan page with `https://huiformula.com/pricing`. Record the results in the ledger.
-- [ ] **Step 7: Commit** `docs(shopify): connector spec follows the account-level plan decision`
+- [ ] **Step 5 (Edmond):** confirm the pricing method is still "Manual pricing (legacy)"; type the listing's pricing text from the addendum §7 table.
+- [ ] **Step 6 (controller + Edmond), development store:** choose Pro annual in HUI → Shopify's approval page shows $1,290 (test) → approve → billing page says "Pro, billed through Shopify in <store>", 5 sites, test charge; decline a second attempt → nothing changes; add a plain site → its first audit runs; apply one fix to the store; change to Agency → all sites resume; change to Starter monthly → the timing matches spec D4 and the newest sites pause when Shopify reports the new charge; link a second store → "Covered by…", and a hand-posted `choosePlan` for it is refused; signed in as a merchant with no plan, click every plan link (Billing, Add a site, an unpaid report, a skipped audit, a locked tab, Settings): each opens HUI's picker, none opens `/pricing` or Stripe; Cancel plan → "runs until <date>", Shopify shows the charge cancelled; choose a plan again; uninstall the billing store → "HUI was removed… ends on <date>", other sites keep running, nothing can be applied to the removed store; reinstall and relink → the picker is offered again (1.2.2). Compare every amount on Shopify's approval page with `https://huiformula.com/pricing`. Record the results in the ledger.
+- [ ] **Step 7: Commit** `docs(shopify): connector spec follows the account-level plan and Billing API decisions`
 
 ## Not in this plan
 
-- Private Shopify plans above 10 sites (for example `agency-20`), and Shopify usage charges for extra sites.
-- A remainder after Disconnect in HUI Settings (the store still pays and can be relinked; spec D4).
-- Free trials on the Shopify plans (spec D11: none).
-- Automatic refunds, for an overlap or within 14 days of buying (Edmond refunds by hand: Stripe, or the Partner Dashboard for Shopify charges).
-- Moving a plan from Shopify back to Stripe in one click (the owner cancels in Shopify, then subscribes on the website once no store is linked or the Shopify plan has ended).
-- The Founding Agency discount through Shopify.
-- App Store listing text, screenshots and the review submission (plan 11 Task 16), apart from the pricing rows in the addendum §8.
+- Shopify App Pricing (managed pricing), plan handles, private plans, a Shopify-hosted plan page.
+- A plan above 10 sites through Shopify, and Shopify usage charges.
+- Free trials (spec D11) and discounts on Shopify charges, including the Founding Agency discount.
+- Showing a scheduled change after a deferred annual downgrade (the picker states the rule; the billing page shows the current plan until Shopify switches).
+- A remainder when a charge ends without a cancel in HUI or an uninstall (frozen store, charge cancelled from Shopify's side).
+- Moving the charge from one store to another in one step (cancel, then choose a plan and pick the other store).
+- Automatic refunds (Edmond refunds by hand: Stripe, or the Partner Dashboard for Shopify charges, and deletes the remainder record if one exists).
+- Moving a plan from Shopify back to Stripe in one click.
+- A comp flag for accounts outside the beta list (spec D9).
