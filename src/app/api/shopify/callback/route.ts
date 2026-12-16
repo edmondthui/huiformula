@@ -22,25 +22,28 @@ const MAX_CODE = 300;
  * stored (`saveInstallation` refuses a grant missing a scope). Success: a store pass and the link
  * page. Anything else: the link page with a fixed problem flag and no pass.
  *
- * The state cookie is cleared on every outcome. The code, the signature and the tokens are never
+ * The state cookie is cleared on every outcome of a request that passed the signature, timestamp
+ * and shop checks (an unsigned or replayed one leaves it alone). The code, the signature and the tokens are never
  * logged or put in a redirect; logs carry an error's name and the shop only. No HUI session is read.
  */
 export async function GET(req: Request): Promise<Response> {
   const base = appBase(req);
   if (!base) return plain(503, NOT_CONFIGURED);
-  const done = (problem?: "expired" | "failed", pass?: { shop: string; installedAt: Date }) => {
+  const done = (problem?: "expired" | "failed", pass?: { shop: string; installedAt: Date }, keepState = false) => {
     const res = seeOther(problem ? `${SHOPIFY_LINK_PATH}?problem=${problem}` : SHOPIFY_LINK_PATH, base);
-    clearStateCookie(res);
+    if (!keepState) clearStateCookie(res);
     if (pass) setStorePass(res, pass.shop, pass.installedAt);
     return res;
   };
 
   const app = shopifyApp();
-  if (!app) return done("failed");
+  if (!app) return done("failed", undefined, true);
   const params = new URL(req.url).searchParams;
   const shop = normalizeShop(params.get("shop"));
+  // A request Shopify didn't sign just now (anyone's link, or a replay) leaves the state cookie
+  // alone, so it can't cut short an install in progress in this browser.
   if (!verifyQueryHmac(params, app.clientSecret) || !isFreshShopifyTimestamp(params.get("timestamp"), new Date()) || !shop) {
-    return done("failed");
+    return done("failed", undefined, true);
   }
   const state = openShopifyState(cookieValue(req, SHOPIFY_STATE_COOKIE));
   if (!state || !safeEqual(params.get("state") ?? "", state.nonce)) return done("expired");

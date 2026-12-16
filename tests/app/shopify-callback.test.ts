@@ -188,10 +188,19 @@ describe("GET /api/shopify/callback", () => {
     error.mockRestore();
   });
 
-  it("the state cookie is cleared on every outcome", async () => {
+  it("an unsigned request (no parameters, or a bad signature) leaves the state cookie alone", async () => {
+    // A link anyone could open must not cut short a merchant's install in progress.
+    const sealed = sealShopifyState(SHOP);
+    const bare = await GET(new Request("https://huiformula.com/api/shopify/callback", { headers: { cookie: `${SHOPIFY_STATE_COOKIE}=${sealed.cookie}` } }));
+    expect(bare.headers.get("location")).toBe("https://huiformula.com/shopify/link?problem=failed");
+    expect(cookieOf(bare, SHOPIFY_STATE_COOKIE)).toBeNull();
+    expect(cookieOf((await callback({ secret: "not-the-secret" }).res), SHOPIFY_STATE_COOKIE)).toBeNull();
+    expect(shop.calls).toHaveLength(0);
+  });
+
+  it("the state cookie is cleared on every outcome of a signed request", async () => {
     const outcomes = [
       callback(),
-      callback({ secret: "not-the-secret" }),
       callback({ nonce: "guess" }),
       callback({ cookie: null }),
       callback({ stateShop: "another-store.myshopify.com" }),
