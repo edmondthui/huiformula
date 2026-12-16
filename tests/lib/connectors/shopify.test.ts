@@ -129,8 +129,12 @@ describe("resolve", () => {
     const table: [string, ChangeTarget["objectType"], number | null][] = [
       ["/products/bear", "product", 812],
       ["/collections/toys/products/bear", "product", 812],
-      ["/fr/products/bear", "product", 812],
-      ["/en-ca/products/bear", "product", 812],
+      // A Markets locale prefix shows a translation, not the primary-locale object HUI writes to.
+      ["/fr/products/bear", null, null],
+      ["/en-ca/products/bear", null, null],
+      ["/fr/collections/toys", null, null],
+      ["/fr/pages/about", null, null],
+      ["/fr/blogs/news/gift-guide", null, null],
       ["/products/bear/", "product", 812],
       ["/collections/toys", "collection", 31],
       // A collection and a product share the handle "bear": the path decides.
@@ -165,6 +169,20 @@ describe("resolve", () => {
     for (const [path, objectType, objectId] of table) {
       expect(await c.resolve(at(path)), path).toEqual({ url: at(path), objectType, objectId });
     }
+  });
+
+  it("a locale-prefixed URL is a manual item, not the primary-locale object", async () => {
+    // A translated handle can be another object's own handle: /fr/products/bear-xl must not reach product 813.
+    for (const path of ["/fr/products/bear", "/fr/products/bear-xl", "/en-ca/collections/toys/products/bear", "/zh-hans/pages/about", "/pt-br/blogs/news/gift-guide", "/FR/products/bear"]) {
+      expect(await c.resolve(at(path)), path).toEqual(unmapped(at(path)));
+    }
+    for (const host of [SHOP, `www.${HOST}`]) {
+      const url = `https://${host}/fr/products/bear`;
+      expect(await c.resolve(url), host).toEqual(unmapped(url));
+    }
+    expect(shop.calls).toHaveLength(0);
+    // Without the prefix it is the object itself.
+    expect(await c.resolve(at("/products/bear"))).toEqual({ url: at("/products/bear"), objectType: "product", objectId: 812 });
   });
 
   it("looks a handle up with the lookup the path calls for", async () => {
@@ -349,12 +367,6 @@ describe("SEO title and meta description", () => {
     expect(field("gid://shopify/Product/812", "title_tag")).toBe("Bear title");
   });
 
-  it("a write to an object that is gone fails with Shopify's message", async () => {
-    const err = await rejects(c.write!("seo_title", target("product", 999, "/products/gone"), "Title"));
-    expect(err.message).toBe("Owner does not exist.");
-    expect(err.transient).toBe(false);
-  });
-
   it("never writes a value it would have to change: markup and over-long text are refused", async () => {
     for (const bad of ["Plush <script>alert(1)</script>bear", "Plush <b>bear</b>", "x".repeat(TEXT_LIMIT.seo_title + 1)]) {
       expect((await rejects(c.write!("seo_title", BEAR(), bad))).transient).toBe(false);
@@ -366,16 +378,72 @@ describe("SEO title and meta description", () => {
     expect(field("gid://shopify/Product/812", "title_tag")).toHaveLength(300);
   });
 
-  it("fails when Shopify stored something different from what HUI sent, and says what is live", async () => {
-    shop.setIntercept((call) =>
-      call.operation === "HuiMetafieldsSet"
-        ? shop.json(200, { data: { metafieldsSet: { metafields: [{ namespace: "global", key: "title_tag", value: "Something else" }], userErrors: [] } } })
-        : undefined,
-    );
+  /** Shopify stores `stored` whatever HUI sends in its first `metafieldsSet`; later calls behave normally. */
+  const storesDifferently = (stored: string) => {
+    let done = false;
+    shop.setIntercept((call) => {
+      if (call.operation !== "HuiMetafieldsSet" || done) return undefined;
+      done = true;
+      shop.store.objects.get("gid://shopify/Product/812")!.metafields["global.title_tag"] = stored;
+      return shop.json(200, { data: { metafieldsSet: { metafields: [{ namespace: "global", key: "title_tag", value: stored }], userErrors: [] } } });
+    });
+  };
+
+  it("puts the old value back when Shopify stored something different from what HUI sent", async () => {
+    shop.store.objects.get("gid://shopify/Product/812")!.metafields["global.title_tag"] = "Bear title";
+    storesDifferently("Something else");
     const err = await rejects(c.write!("seo_title", BEAR(), "Plush bear"));
     expect(err.transient).toBe(false);
+    expect(err.message).toBe("Shopify saved something different from what HUI sent, so HUI put the old value back.");
+    expect(err.liveValue).toBe("Bear title");
+    expect(field("gid://shopify/Product/812", "title_tag")).toBe("Bear title");
+    // The value from before, the write, then exactly one restore.
+    expect(operations()).toEqual(["HuiProductSeoField", "HuiMetafieldsSet", "HuiMetafieldsSet"]);
+    expect(shop.graphqlCalls()[2].variables).toEqual({
+      metafields: [{ ownerId: "gid://shopify/Product/812", namespace: "global", key: "title_tag", type: "single_line_text_field", value: "Bear title" }],
+    });
+  });
+
+  it("puts nothing-set back by deleting the metafield when Shopify stored something different", async () => {
+    storesDifferently("Something else");
+    const err = await rejects(c.write!("seo_title", BEAR(), "Plush bear"));
+    expect(err.liveValue).toBeNull();
+    expect(field("gid://shopify/Product/812", "title_tag")).toBeUndefined();
+    expect(operations()).toEqual(["HuiProductSeoField", "HuiMetafieldsSet", "HuiMetafieldsDelete"]);
+  });
+
+  it("when the old value can't be put back, still fails and says what is live", async () => {
+    shop.store.objects.get("gid://shopify/Product/812")!.metafields["global.title_tag"] = "Bear title";
+    let sets = 0;
+    shop.setIntercept((call) => {
+      if (call.operation !== "HuiMetafieldsSet") return undefined;
+      sets += 1;
+      if (sets > 1) return shop.json(502, { errors: "Bad Gateway" });
+      shop.store.objects.get("gid://shopify/Product/812")!.metafields["global.title_tag"] = "Something else";
+      return shop.json(200, { data: { metafieldsSet: { metafields: [{ namespace: "global", key: "title_tag", value: "Something else" }], userErrors: [] } } });
+    });
+    const err = await rejects(c.write!("seo_title", BEAR(), "Plush bear"));
+    expect(err.transient).toBe(false);
+    expect(err.message).toBe("Shopify saved something different from what HUI sent, and HUI could not put the old value back.");
     expect(err.liveValue).toBe("Something else");
     expect(err.message).not.toContain("Something else");
+    expect(sets).toBe(2);
+
+    // A userError on the restore is a failed restore too.
+    sets = 0;
+    shop.setIntercept(null);
+    storesDifferently("Something else");
+    shop.store.userErrors.HuiMetafieldsSet = [{ field: null, message: "Value is invalid." }];
+    const refused = await rejects(c.write!("seo_title", BEAR(), "Plush bear"));
+    expect(refused.message).toBe("Shopify saved something different from what HUI sent, and HUI could not put the old value back.");
+    expect(refused.liveValue).toBe("Something else");
+  });
+
+  it("a write to an object that is gone sends no mutation", async () => {
+    const err = await rejects(c.write!("seo_title", target("product", 999, "/products/gone"), "Title"));
+    expect(err.message).toBe("This page no longer exists in Shopify.");
+    expect(err.transient).toBe(false);
+    expect(mutations()).toHaveLength(0);
   });
 
   it("a write Shopify answered without saying what it stored is not taken as done", async () => {
@@ -462,8 +530,8 @@ describe("through the review queue", () => {
       appliedAt: now(),
       error: null,
     });
-    // Stale check, the write, then the read-back that proves it.
-    expect(operations()).toEqual(["HuiProductSeoField", "HuiMetafieldsSet", "HuiProductSeoField"]);
+    // Stale check, the connector's own read of the value from before, the write, then the read-back that proves it.
+    expect(operations()).toEqual(["HuiProductSeoField", "HuiProductSeoField", "HuiMetafieldsSet", "HuiProductSeoField"]);
   });
 
   it("Review Focus 1: goes stale when the SEO title changed in Shopify after the proposal", async () => {

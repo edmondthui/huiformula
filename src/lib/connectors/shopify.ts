@@ -6,11 +6,16 @@
  * Safety rules:
  * - a URL maps to an object only when exactly one object has exactly that handle (and, for an
  *   article, that blog); anything else is unmapped, so the change is the owner's to make;
+ * - a URL under a locale prefix (`/fr/…`, `/en-ca/…`) is never mapped: the SEO metafields hold
+ *   the primary-locale text, so a proposal made from a translated page would overwrite the
+ *   store's main title with another language, and a translated handle can be another object's
+ *   own handle;
  * - the numeric id is what is stored and written to, so a later handle change can't point an
  *   approved item at another object;
  * - reads are the Admin API's value (`null` = no metafield), never the rendered page;
  * - a value is never written lossily: if the sanitizer would have to change it, it is refused;
- * - a write compares what Shopify says it stored with what was sent;
+ * - a write compares what Shopify says it stored with what was sent; on a difference the old
+ *   value is written back and the write fails;
  * - HUI never deletes store content. `metafieldsDelete` only removes HUI's own SEO field value,
  *   which is how an undo restores "nothing set".
  *
@@ -18,7 +23,6 @@
  */
 import type { ChangeTarget, ChangeType } from "@/lib/queue/types";
 import { isLocale } from "@/lib/topics/page-kind";
-import { differentMessage } from "./platform-copy";
 import { sanitizePlainText } from "./sanitize";
 import { userErrorMessage, type ShopifyClient } from "./shopify-client";
 import { ConnectorError, type Connector, type ReadResult, type WriteResult } from "./types";
@@ -129,6 +133,8 @@ const GONE = "This page no longer exists in Shopify.";
 const CANT_READ = "HUI can't read this on this Shopify store.";
 const CANT_WRITE = "HUI can't make this change on this Shopify store.";
 const UNEXPECTED = "Shopify sent a reply HUI didn't expect.";
+const RESTORED = "Shopify saved something different from what HUI sent, so HUI put the old value back.";
+const NOT_RESTORED = "Shopify saved something different from what HUI sent, and HUI could not put the old value back.";
 const UNSAFE = "HUI won't write this value because it would have to change it to make it safe.";
 
 /** Collection handles Shopify keeps for itself: every product, and the vendor and type listings. */
@@ -156,9 +162,13 @@ type Lookup =
   | { objectType: "product" | "collection" | "page"; handle: string }
   | { objectType: "article"; handle: string; blog: string };
 
-/** Which object a storefront path names (spec §6); null for every path that isn't exactly one of the four shapes. */
-function lookupFor(segments: string[]): Lookup | null {
-  const segs = segments.length > 0 && isLocale(segments[0]) ? segments.slice(1) : segments;
+/**
+ * Which object a storefront path names (spec §6); null for every path that isn't exactly one of
+ * the four shapes, and for every path under a locale prefix (a translation is not the object's
+ * primary-locale page).
+ */
+function lookupFor(segs: string[]): Lookup | null {
+  if (segs.length > 0 && isLocale(segs[0])) return null;
   if (!segs.every((s) => HANDLE_RE.test(s))) return null;
   const [first, a, b, c] = segs;
   if (first === "products" && segs.length === 2) return { objectType: "product", handle: a };
@@ -260,19 +270,17 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     if (message !== null) throw new ConnectorError(message);
   }
 
-  async function writeSeoField(type: SeoType, ownerId: string, value: string | null): Promise<void> {
-    const key = SEO_KEY[type];
-    if (empty(value)) {
-      const data = await client.query<{ metafieldsDelete?: unknown }>(METAFIELDS_DELETE, {
-        metafields: [{ ownerId, namespace: SEO_NAMESPACE, key }],
-      });
-      refuseUserErrors(data.metafieldsDelete);
-      return;
-    }
-    const clean = sanitizePlainText(value, TEXT_LIMIT[type]);
-    if (clean === null || normalizeValue(type, clean) !== normalizeValue(type, value)) throw new ConnectorError(UNSAFE);
+  async function clearSeoField(ownerId: string, key: string): Promise<void> {
+    const data = await client.query<{ metafieldsDelete?: unknown }>(METAFIELDS_DELETE, {
+      metafields: [{ ownerId, namespace: SEO_NAMESPACE, key }],
+    });
+    refuseUserErrors(data.metafieldsDelete);
+  }
+
+  /** Sends `value` and returns what Shopify says it stored. */
+  async function setSeoField(ownerId: string, key: string, value: string): Promise<string> {
     const data = await client.query<{ metafieldsSet?: unknown }>(METAFIELDS_SET, {
-      metafields: [{ ownerId, namespace: SEO_NAMESPACE, key, type: "single_line_text_field", value: clean }],
+      metafields: [{ ownerId, namespace: SEO_NAMESPACE, key, type: "single_line_text_field", value }],
     });
     const payload = data.metafieldsSet;
     refuseUserErrors(payload);
@@ -281,9 +289,29 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     );
     // No userError and no metafield back: nothing says the value was stored.
     if (!stored) throw new ConnectorError(UNEXPECTED);
-    if (normalizeValue(type, stored.value) !== normalizeValue(type, clean)) {
-      throw new ConnectorError(differentMessage("shopify"), { liveValue: stored.value });
+    return stored.value;
+  }
+
+  async function writeSeoField(type: SeoType, owner: { objectType: ShopifyObjectType; gid: string }, value: string | null): Promise<void> {
+    const key = SEO_KEY[type];
+    if (empty(value)) return clearSeoField(owner.gid, key);
+    const clean = sanitizePlainText(value, TEXT_LIMIT[type]);
+    if (clean === null || normalizeValue(type, clean) !== normalizeValue(type, value)) throw new ConnectorError(UNSAFE);
+    // The value from before, read in this call, is what goes back if Shopify stores something else.
+    const before = await readSeoField(type, owner);
+    if (!before.ok) throw new ConnectorError(before.reason, { transient: before.transient });
+    const stored = await setSeoField(owner.gid, key, clean);
+    if (normalizeValue(type, stored) === normalizeValue(type, clean)) return;
+    try {
+      // One attempt, with the old value exactly as it was read.
+      if (empty(before.value)) await clearSeoField(owner.gid, key);
+      else if (normalizeValue(type, await setSeoField(owner.gid, key, before.value)) !== normalizeValue(type, before.value)) {
+        throw new ConnectorError(UNEXPECTED);
+      }
+    } catch {
+      throw new ConnectorError(NOT_RESTORED, { liveValue: stored });
     }
+    throw new ConnectorError(RESTORED, { liveValue: before.value });
   }
 
   // -------------------------------------------------------------- read / write
@@ -307,7 +335,7 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     if (!supports(type) || !isSeoType(type)) throw new ConnectorError(CANT_WRITE);
     const owner = supports(type, target) ? ownerOf(target) : null;
     if (!owner) throw new ConnectorError(UNMAPPED);
-    return writeSeoField(type, owner.gid, value);
+    return writeSeoField(type, owner, value);
   }
 
   return { platform: "shopify", supports, resolve, read, write };
