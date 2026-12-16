@@ -56,6 +56,10 @@ export interface FakeSubscription {
   handle: string;
   trialEndsAt: string | null;
   cancelAtEndOfCycle: boolean;
+  /** `billingPeriod` (`AppPricingInterval`): `EVERY_30_DAYS` or `ANNUAL`. */
+  billingPeriod: string;
+  /** `currentBillingCycle.endTime` (ISO); null = no current billing cycle. */
+  cycleEnd: string | null;
 }
 
 export interface FakePartner {
@@ -349,6 +353,8 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
           ? {
               trialEndsAt: sub.trialEndsAt,
               cancelAtEndOfCycle: sub.cancelAtEndOfCycle,
+              billingPeriod: sub.billingPeriod,
+              currentBillingCycle: sub.cycleEnd === null ? null : { endTime: sub.cycleEnd },
               items: [{ handle: sub.handle }],
             }
           : null,
@@ -475,7 +481,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     /** The store has a HUI plan in Shopify (Partner API `activeSubscription`); null takes it away. */
     setSubscription: (sub: Partial<FakeSubscription> | null, shopGid = store.shopInfo.id) => {
       if (sub === null) store.partner.subscriptions.delete(shopGid);
-      else store.partner.subscriptions.set(shopGid, { handle: "starter", trialEndsAt: null, cancelAtEndOfCycle: false, ...sub });
+      else store.partner.subscriptions.set(shopGid, { handle: "starter", trialEndsAt: null, cancelAtEndOfCycle: false, billingPeriod: "EVERY_30_DAYS", cycleEnd: null, ...sub });
     },
   };
 }

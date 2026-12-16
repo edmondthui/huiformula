@@ -10,7 +10,7 @@ import {
   SHOPIFY_BILLING_STALE_MS,
 } from "@/lib/billing/shopify-billing";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
+import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 
@@ -236,6 +236,109 @@ describe("refreshShopifyBilling", () => {
   });
 });
 
+describe("the plan's interval, scheduled cancellation and cycle end", () => {
+  const pausedIds = async () => (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((r) => r.pausedAt !== null).map((r) => r.id);
+
+  it("stores the interval, the scheduled cancellation and the cycle end", async () => {
+    fake.setSubscription({ handle: "pro", billingPeriod: "ANNUAL", cancelAtEndOfCycle: true, cycleEnd: "2027-12-01T00:00:00Z" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    expect(await stored()).toMatchObject({
+      billingStatus: "active",
+      billingPlan: "pro",
+      billingInterval: "year",
+      billingCancelAtPeriodEnd: true,
+      billingPeriodEnd: new Date("2027-12-01T00:00:00Z"),
+    });
+  });
+
+  it("a reply without a billing cycle stores a null cycle end and the plan still counts as active", async () => {
+    fake.setSubscription({ handle: "pro", cycleEnd: null });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingInterval: "month", billingPeriodEnd: null });
+  });
+
+  it("an unknown billing period is stored as null and the plan still counts as active", async () => {
+    fake.setSubscription({ handle: "pro", billingPeriod: "EVERY_90_DAYS" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "pro", billingInterval: null });
+  });
+
+  it("none clears the interval, the cancellation flag and the cycle end", async () => {
+    await db.update(shopifyInstallations).set({
+      billingStatus: "active",
+      billingPlan: "pro",
+      billingInterval: "year",
+      billingCancelAtPeriodEnd: true,
+      billingPeriodEnd: new Date("2027-12-01T00:00:00Z"),
+      billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000),
+    });
+    fake.setSubscription(null);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
+    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingInterval: null, billingCancelAtPeriodEnd: false, billingPeriodEnd: null });
+  });
+
+  it("one remainder per account and store", async () => {
+    const row = { accountId: "acct", shopDomain: SHOP, shopName: "Hui Dev Test", plan: "pro" as const, interval: "year" as const, endsAt: new Date("2027-12-01T00:00:00Z") };
+    await db.insert(shopifyPlanRemainders).values(row);
+    await expect(db.insert(shopifyPlanRemainders).values(row)).rejects.toMatchObject({ cause: { message: expect.stringContaining("shopify_plan_remainders_account_shop_uq") } });
+    // Another store of the same account is its own remainder.
+    await db.insert(shopifyPlanRemainders).values({ ...row, shopDomain: "hui-dev-test-2.myshopify.com" });
+    expect(await db.select().from(shopifyPlanRemainders)).toHaveLength(2);
+  });
+
+  it("a handle change with the same status runs the site-limit follow-up", async () => {
+    // A Stripe Starter account (one counted site) with two unlinked sites, neither paused yet.
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" });
+    const [newer] = await db.insert(sites).values({ accountId: "acct", url: "https://newer.example/", domain: "newer.example", createdAt: new Date(Date.now() + 60_000) }).returning();
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
+    fake.setSubscription({ handle: "starter" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
+    expect(await pausedIds()).toEqual([newer.id]);
+  });
+
+  // Enabled in Task 5: until then a Shopify-linked site is outside every count and the store's tier
+  // is not the account's plan, so a Shopify-only account has no site limit to re-apply.
+  // Enabled in Task 5. Until then a Shopify-linked site is outside every count and the store's tier
+  // is not the account's plan, so a Shopify-only account has no limit to re-apply. The case: no
+  // Stripe plan, three sites (the store's the oldest), stored `pro`, reply `starter` → stored
+  // `starter` and the two newest sites paused, the store's site never.
+  it.todo("a handle change with the same status re-applies the site limit");
+
+  it("an interval change alone does not touch sites", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" });
+    await db.insert(sites).values({ accountId: "acct", url: "https://newer.example/", domain: "newer.example", createdAt: new Date(Date.now() + 60_000) });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
+    fake.setSubscription({ handle: "pro", billingPeriod: "ANNUAL", cancelAtEndOfCycle: true });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    expect(await stored()).toMatchObject({ billingPlan: "pro", billingInterval: "year", billingCancelAtPeriodEnd: true, billingCheckedAt: NOW });
+    expect(await pausedIds()).toEqual([]);
+    expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(0);
+  });
+
+  it("an unrecognised handle is logged with the shop only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    fake.setSubscription({ handle: "mystery-tier" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    // Stored as it came; counted as Starter.
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "mystery-tier" });
+    const lines = [...warn.mock.calls, ...error.mock.calls].map((args) => args.map(String).join(" "));
+    const notice = lines.filter((l) => l.includes("shopify plan handle not recognised"));
+    expect(notice).toEqual([`shopify plan handle not recognised ${SHOP}`]);
+    for (const l of lines) expect(l).not.toContain("mystery-tier");
+
+    // A known handle logs nothing.
+    warn.mockClear();
+    error.mockClear();
+    fake.setSubscription({ handle: "agency" });
+    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 60 * 60_000) });
+    expect([...warn.mock.calls, ...error.mock.calls].filter((args) => String(args[0]).includes("not recognised"))).toEqual([]);
+  });
+});
+
 describe("planSelectionUrl", () => {
   it("the plan page URL uses the store handle and the app handle", () => {
     expect(planSelectionUrl(SHOP, "hui-seo")).toBe("https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans");
@@ -251,8 +354,13 @@ describe("fetchActiveSubscription", () => {
       planHandle: "hui-starter",
       trialEndsAt: new Date("2026-12-30T00:00:00Z"),
       cancelAtEndOfCycle: true,
+      interval: "month",
+      periodEnd: null,
     });
     expect(await fetchActiveSubscription("gid://shopify/Shop/2", cfg(), fake.fetch)).toBeNull();
+    const [call] = fake.partnerCalls();
+    expect(call.document).toContain("billingPeriod");
+    expect(call.document).toContain("currentBillingCycle { endTime }");
   });
 
   it("no token in a thrown message", async () => {

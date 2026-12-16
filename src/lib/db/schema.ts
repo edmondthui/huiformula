@@ -499,8 +499,36 @@ export const shopifyInstallations = pgTable("shopify_installations", {
    * conditional update before the request, so concurrent or failing callers can't repeat it inside the gap.
    */
   billingAttemptedAt: timestamp("billing_attempted_at", { withTimezone: true }),
+  /** The plan's billing interval from the Partner API (`billingPeriod`); null when none or not one HUI knows. */
+  billingInterval: text("billing_interval").$type<Interval>(),
+  /** The Partner API's `cancelAtEndOfCycle`: the plan ends when the current cycle does. */
+  billingCancelAtPeriodEnd: boolean("billing_cancel_at_period_end").notNull().default(false),
+  /** When the current billing cycle ends (`currentBillingCycle.endTime`); null when Shopify gave none. */
+  billingPeriodEnd: timestamp("billing_period_end", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Time left on a Shopify plan after its store was uninstalled or unlinked: the account keeps the
+ * plan's tier until `endsAt`. One per account and store.
+ */
+export const shopifyPlanRemainders = pgTable(
+  "shopify_plan_remainders",
+  {
+    id: id(),
+    accountId: text("account_id").notNull(),
+    shopDomain: text("shop_domain"),
+    shopName: text("shop_name"),
+    plan: text("plan").$type<PlanId>().notNull(),
+    interval: text("interval").$type<Interval>(),
+    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("shopify_plan_remainders_account_idx").on(t.accountId),
+    uniqueIndex("shopify_plan_remainders_account_shop_uq").on(t.accountId, t.shopDomain),
+  ],
+);
 
 /** Webhook ids already handled (`X-Shopify-Webhook-Id`), so a redelivery is acknowledged once. */
 export const shopifyWebhookEvents = pgTable(

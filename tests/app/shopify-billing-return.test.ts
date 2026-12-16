@@ -90,6 +90,12 @@ describe("GET /api/shopify/billing/return", () => {
     expect(await db.select().from(runs)).toHaveLength(0);
   });
 
+  it("the stored handle is the Partner API's, not the URL's", async () => {
+    fake.setSubscription({ handle: "starter", billingPeriod: "ANNUAL" });
+    await welcome(`shop=${SHOP}&plan_handle=agency`);
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingInterval: "year" });
+  });
+
   it("an uninstalled store goes to the dashboard", async () => {
     await db.update(shopifyInstallations).set({ status: "uninstalled" });
     const res = await welcome(`shop=${SHOP}`);

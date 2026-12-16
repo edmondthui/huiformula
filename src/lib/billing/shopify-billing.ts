@@ -2,7 +2,8 @@
  * Billing for stores that pay for HUI through Shopify (Shopify App Pricing).
  *
  * Whether a store pays is what the Partner API's `activeSubscription(appId:, shopId:)` last said,
- * stored on the installation (`billingStatus`, `billingPlan`, `billingCheckedAt`). Nothing else
+ * stored on the installation (`billingStatus`, `billingPlan`, `billingInterval`,
+ * `billingCancelAtPeriodEnd`, `billingPeriodEnd`, `billingCheckedAt`). Nothing else
  * grants it: not a URL parameter, not a webhook payload. A Partner API failure never changes the
  * stored answer; an error is never read as "no subscription".
  *
@@ -23,6 +24,7 @@ import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
 import { utcDay } from "@/lib/free-audit/spend";
+import { isKnownShopifyHandle, planFromShopifyHandle, type Interval } from "./plans";
 
 export { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
 
@@ -41,7 +43,7 @@ const PARTNER_HOST = "partners.shopify.com";
 const MAX_BYTES = 1_000_000;
 
 const ACTIVE_SUBSCRIPTION = `query HuiActiveSubscription($appId: ID!, $shopId: ID!) {
-  activeSubscription(appId: $appId, shopId: $shopId) { trialEndsAt cancelAtEndOfCycle items { handle } }
+  activeSubscription(appId: $appId, shopId: $shopId) { trialEndsAt cancelAtEndOfCycle billingPeriod currentBillingCycle { endTime } items { handle } }
 }`;
 
 /** Every thrown message is fixed copy: nothing of a reply or a network error (which could carry the token) is kept. */
@@ -70,6 +72,19 @@ export interface ShopifyPlan {
   planHandle: string;
   trialEndsAt: Date | null;
   cancelAtEndOfCycle: boolean;
+  /** From `billingPeriod` (`AppPricingInterval`); null for a value HUI doesn't know. */
+  interval: Interval | null;
+  /** `currentBillingCycle.endTime`; null when there is no current cycle or it isn't a date. */
+  periodEnd: Date | null;
+}
+
+/** `AppPricingInterval` values to HUI intervals. */
+const SHOPIFY_INTERVALS: Record<string, Interval> = { EVERY_30_DAYS: "month", ANNUAL: "year" };
+
+function dateOrNull(v: unknown): Date | null {
+  if (typeof v !== "string") return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -138,11 +153,13 @@ export async function fetchActiveSubscription(
   if (!isRecord(sub)) throw new ShopifyBillingError("The Partner API reply was not readable.");
   const items = Array.isArray(sub.items) ? sub.items : [];
   const handle = items.map((i) => (isRecord(i) && typeof i.handle === "string" ? i.handle.trim() : "")).find((h) => h !== "") ?? "";
-  const trial = typeof sub.trialEndsAt === "string" ? new Date(sub.trialEndsAt) : null;
+  const period = typeof sub.billingPeriod === "string" && Object.hasOwn(SHOPIFY_INTERVALS, sub.billingPeriod) ? SHOPIFY_INTERVALS[sub.billingPeriod] : null;
   return {
     planHandle: handle,
-    trialEndsAt: trial && !Number.isNaN(trial.getTime()) ? trial : null,
+    trialEndsAt: dateOrNull(sub.trialEndsAt),
     cancelAtEndOfCycle: sub.cancelAtEndOfCycle === true,
+    interval: period,
+    periodEnd: isRecord(sub.currentBillingCycle) ? dateOrNull(sub.currentBillingCycle.endTime) : null,
   };
 }
 
@@ -160,10 +177,14 @@ export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Pr
  *   `billingAttemptedAt` before the request, so concurrent callers make one request between them,
  *   and a failing Partner API is asked at most once per gap per store;
  * - the request fails → `"unknown"`, the stored answer untouched, the error's name logged with the shop;
- * - else the answer is written (an older answer never overwrites a newer one). When it changed,
- *   `enforceSiteLimit` runs for the account of the store's linked site; when the store's plan just
- *   became active and that site never had a run, its first audit is created (the same audit
- *   "Add a site" starts) and handed off with `startAudit`, or left queued for the hourly release.
+ * - else the answer is written (an older answer never overwrites a newer one): status, handle,
+ *   interval, scheduled cancellation and cycle end (cleared when the answer is none). When the
+ *   status or the tier (`planFromShopifyHandle`) changed, `enforceSiteLimit` runs for the account
+ *   of the store's linked site; when the store's plan is active and that site never had a run, its
+ *   first audit is created (the same audit "Add a site" starts) and handed off with `startAudit`,
+ *   or left queued for the hourly release. A change of interval or cancellation flag alone is
+ *   written and nothing follows. An active handle HUI doesn't know counts as Starter and is logged
+ *   (shop only, never the handle).
  */
 export async function refreshShopifyBilling(
   db: Db,
@@ -211,25 +232,40 @@ export async function refreshShopifyBilling(
 
   const changed = await db.transaction(async (tx) => {
     const [row] = await tx
-      .select({ status: shopifyInstallations.status, billingStatus: shopifyInstallations.billingStatus, billingCheckedAt: shopifyInstallations.billingCheckedAt })
+      .select({
+        status: shopifyInstallations.status,
+        billingStatus: shopifyInstallations.billingStatus,
+        billingPlan: shopifyInstallations.billingPlan,
+        billingCheckedAt: shopifyInstallations.billingCheckedAt,
+      })
       .from(shopifyInstallations)
       .where(eq(shopifyInstallations.shopDomain, shopDomain))
       .for("update");
     // Uninstalled (or gone) meanwhile, or a newer answer was stored: keep it, and nothing follows.
     if (!row || !BILLING_CHECKED_STATES.includes(row.status)) return null;
     if (row.billingCheckedAt && row.billingCheckedAt.getTime() >= now.getTime()) return null;
+    const billingPlan = plan?.planHandle || null;
     await tx
       .update(shopifyInstallations)
-      .set({ billingStatus: status, billingPlan: plan?.planHandle || null, billingCheckedAt: now, updatedAt: now })
+      .set({
+        billingStatus: status,
+        billingPlan,
+        billingInterval: plan?.interval ?? null,
+        billingCancelAtPeriodEnd: plan?.cancelAtEndOfCycle ?? false,
+        billingPeriodEnd: plan?.periodEnd ?? null,
+        billingCheckedAt: now,
+        updatedAt: now,
+      })
       .where(and(eq(shopifyInstallations.shopDomain, shopDomain), inArray(shopifyInstallations.status, BILLING_CHECKED_STATES)));
-    return row.billingStatus !== status;
+    return row.billingStatus !== status || planFromShopifyHandle(row.billingPlan) !== planFromShopifyHandle(billingPlan);
   });
   if (changed === null) return status;
+  if (plan && !isKnownShopifyHandle(plan.planHandle)) console.warn(`shopify plan handle not recognised ${shopDomain}`);
   if (changed) await afterBillingChange(db, shopDomain, status, now, opts.startAudit);
   return status;
 }
 
-/** The store's plan changed: re-apply the account's site limit, and start a newly paid site's first audit. */
+/** The store's plan changed (status or tier): re-apply the account's site limit, and start a paid site's first audit if it never had one. */
 async function afterBillingChange(db: Db, shopDomain: string, status: "active" | "none", now: Date, startAudit: StartAudit | undefined): Promise<void> {
   const [linked] = await db
     .select({ siteId: connections.siteId, accountId: sites.accountId })

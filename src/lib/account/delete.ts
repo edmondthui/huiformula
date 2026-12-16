@@ -5,7 +5,8 @@
  *    while Stripe keeps charging would be worse than asking the user to try again.
  * 3. Deletes, in one transaction, every row the user owns: their sites and everything hanging off
  *    them, BYOK keys, WordPress and Search Console connections, Shopify connections with each
- *    store's installation and webhook ids (see deleteShopifyInstallations), article data (with the
+ *    store's installation and webhook ids (see deleteShopifyInstallations), the time left on
+ *    Shopify plans of removed stores (`shopify_plan_remainders`), article data (with the
  *    monthly article cap's records), free audit claims, the waitlist row for their email,
  *    verification tokens, sessions, accounts and the user.
  *
@@ -44,6 +45,7 @@ import {
   runs,
   session,
   shopifyInstallations,
+  shopifyPlanRemainders,
   shopifyWebhookEvents,
   siteSettings,
   siteWritingProfiles,
@@ -295,6 +297,7 @@ export async function deleteAccount(db: Db, userId: string, deps: DeleteAccountD
     await deleteSiteRows(tx, siteIds);
     await tx.delete(freeAuditClaims).where(eq(freeAuditClaims.userId, userId));
     await tx.delete(aiCredentials).where(eq(aiCredentials.accountId, userId));
+    await tx.delete(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, userId));
     await tx.delete(waitlist).where(sql`lower(${waitlist.email}) = ${owner.email.toLowerCase()}`);
     await tx.delete(verification).where(or(eq(verification.value, userId), sql`lower(${verification.identifier}) = ${owner.email.toLowerCase()}`));
     await tx.delete(session).where(eq(session.userId, userId));

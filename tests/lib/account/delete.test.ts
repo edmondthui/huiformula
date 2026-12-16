@@ -9,7 +9,7 @@ import { createTestDb } from "../../helpers/db";
 
 const {
   account, aiCredentials, articleCapUses, articleTopics, articles, interviewMessages, siteWritingProfiles, auditReports, billingCustomers, changeItems, connections, dailyReadouts, findings,
-  freeAuditClaims, shopifyInstallations, shopifyWebhookEvents, gscConnections, gscDailyTotals, gscWindows, pageChanges, pageSnapshots, pageState, runSteps, runs, session,
+  freeAuditClaims, shopifyInstallations, shopifyPlanRemainders, shopifyWebhookEvents, gscConnections, gscDailyTotals, gscWindows, pageChanges, pageSnapshots, pageState, runSteps, runs, session,
   siteSettings, sites, subscriptions, user, verification, waitlist,
 } = schema;
 
@@ -123,6 +123,15 @@ describe("deleteAccount", () => {
 
     expect((await db.select().from(shopifyInstallations)).map((r) => r.shopDomain)).toEqual(["bob-shop.myshopify.com"]);
     expect((await db.select().from(shopifyWebhookEvents)).map((r) => r.id)).toEqual(["w2"]);
+  });
+
+  it("deleting the account deletes its remainders", async () => {
+    await seedUser("alice");
+    await seedUser("bob");
+    const row = (accountId: string) => ({ accountId, shopDomain: `${accountId}-shop.myshopify.com`, plan: "pro" as const, interval: "month" as const, endsAt: new Date("2027-01-01T00:00:00Z") });
+    await db.insert(shopifyPlanRemainders).values([row("alice"), row("bob")]);
+    await deleteAccount(db, "alice", { fetch: google(), stripe: null });
+    expect((await db.select().from(shopifyPlanRemainders)).map((r) => r.accountId)).toEqual(["bob"]);
   });
 
   it("keeps the installation of a shop another account's live connection holds", async () => {
