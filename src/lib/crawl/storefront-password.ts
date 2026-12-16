@@ -72,19 +72,49 @@ function merge(jar: Map<string, string>, from: Map<string, string | null>): void
   }
 }
 
+/** The standard theme's fields, sent when the password page shows no form HUI can read. */
+const STANDARD_FIELDS: [string, string][] = [
+  ["form_type", "storefront_password"],
+  ["utf8", "✓"],
+];
+
 /**
- * What a 200 reply to the password form shows: the gate again (`form`), the gate whose own form
- * carries a challenge (`challenged_form`: HUI can't tell a wrong password from a challenge it
- * won't solve), or no password form at all (`none`). A challenge elsewhere on the page, such as a
- * theme's hCaptcha newsletter signup, doesn't count.
+ * The storefront password form on a page: a form with an `input[name=password]` that either posts
+ * to `/password` on this origin or carries `form_type=storefront_password`. Themes differ: the
+ * standard one has hidden `form_type` and `utf8`; the dev store's default theme (seen live,
+ * 2026-12-16) has only a hidden per-session `authenticity_token`. `hidden` is every named hidden
+ * input as the page gives it, in order. `challenged`: a CAPTCHA or challenge inside the form
+ * itself (HUI can't tell a wrong password from a challenge it won't solve). A challenge elsewhere
+ * on the page, such as a theme's hCaptcha newsletter signup, doesn't count. Null: no such form.
  */
-function passwordForm(html: string): "form" | "challenged_form" | "none" {
+function findPasswordForm(html: string, base: string): { hidden: [string, string][]; challenged: boolean } | null {
   const $ = cheerio.load(html);
-  const forms = $('form:has(input[name="form_type"][value="storefront_password"])');
-  if (forms.length === 0) return "none";
-  const inside = forms.toArray().map((el) => $.html(el)).join("").toLowerCase();
-  return CHALLENGE_MARKERS.some((m) => inside.includes(m)) ? "challenged_form" : "form";
+  const el = $("form")
+    .toArray()
+    .find((form) => {
+      const f = $(form);
+      if (f.find('input[name="password"]').length === 0) return false;
+      if (f.find('input[name="form_type"][value="storefront_password"]').length > 0) return true;
+      try {
+        const action = new URL(f.attr("action") ?? "", `${base}/password`);
+        return action.origin === base && action.pathname.replace(/\/+$/, "") === "/password";
+      } catch {
+        return false;
+      }
+    });
+  if (!el) return null;
+  const hidden = $(el)
+    .find('input[type="hidden"][name]')
+    .toArray()
+    .map((i): [string, string] => [$(i).attr("name")!, $(i).attr("value") ?? ""]);
+  const inside = $.html(el).toLowerCase();
+  return { hidden, challenged: CHALLENGE_MARKERS.some((m) => inside.includes(m)) };
 }
+
+const hasChallenge = (html: string) => {
+  const lower = html.toLowerCase();
+  return CHALLENGE_MARKERS.some((m) => lower.includes(m));
+};
 
 const cookieHeader = (pairs: Map<string, string>) => [...pairs].map(([k, v]) => `${k}=${v}`).join("; ");
 
@@ -111,10 +141,13 @@ async function discard(res: Response): Promise<void> {
  * Opens a password-protected Shopify storefront the way a visitor does, and returns the `Cookie`
  * header value that carries the storefront session.
  *
- * The form is Shopify's standard theme password form: POST `<origin>/password`,
- * `application/x-www-form-urlencoded`, fields `form_type=storefront_password`, `utf8=✓`,
- * `password`. These field names are the standard theme's and must be confirmed on the dev store
- * (plan 11, Task 9). Redirects are never followed. `not_protected`: a plain GET of `/` doesn't
+ * After `/` redirects to the gate, `GET /password` is read as a visitor's browser would: its
+ * cookies are kept and its password form found (`findPasswordForm`). The form goes back as a
+ * POST to `<origin>/password`, `application/x-www-form-urlencoded`, with every hidden input of
+ * that form as the page gave it (a per-session `authenticity_token`, or the standard theme's
+ * `form_type` and `utf8`) plus `password`, and every cookie set so far. A page with no form HUI
+ * can read gets the standard theme's fields; one whose form carries a challenge is `error`, and
+ * no password is sent. Redirects are never followed. `not_protected`: a plain GET of `/` doesn't
  * redirect to `/password`. `wrong_password`: the reply comes back to `/password` (a redirect to
  * it, or the page again: one that still holds the password form is the gate, even with a theme's
  * hCaptcha-guarded newsletter form on it; a password form that itself carries a challenge is
@@ -124,7 +157,8 @@ async function discard(res: Response): Promise<void> {
  * Cookies a reply deletes are dropped from what goes back.
  *
  * Requests go to `origin` only (the store's storefront origin, through `safeFetch`). The password
- * is never logged, put in a URL or in anything returned, and nothing here throws.
+ * and the form's token are never logged, put in a URL or in anything returned, and nothing here
+ * throws.
  */
 export async function unlockStorefront(origin: string, password: string, fetch: FetchLike = safeFetch): Promise<UnlockResult> {
   const base = new URL(origin).origin;
@@ -145,7 +179,19 @@ export async function unlockStorefront(origin: string, password: string, fetch: 
     // Cookies Shopify set on the way in go back with the form, as a browser would send them.
     const jar = new Map<string, string>();
     merge(jar, cookiePairs(probe));
-    const body = new URLSearchParams({ form_type: "storefront_password", utf8: "✓", password }).toString();
+    const page = await request("/password", jar.size > 0 ? { headers: { Cookie: cookieHeader(jar) } } : {});
+    if (page.status < 200 || page.status >= 300) {
+      await discard(page);
+      return { ok: false, reason: "error" };
+    }
+    merge(jar, cookiePairs(page));
+    const { text: gateHtml } = await readBody(page, MAX_PAGE_BYTES);
+    const found = findPasswordForm(gateHtml, base);
+    if (found?.challenged || (!found && hasChallenge(gateHtml))) return { ok: false, reason: "error" };
+    const fields = new URLSearchParams(found ? found.hidden : STANDARD_FIELDS);
+    fields.delete("password");
+    fields.append("password", password);
+    const body = fields.toString();
     const res = await request("/password", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", ...(jar.size > 0 ? { Cookie: cookieHeader(jar) } : {}) },
@@ -154,11 +200,9 @@ export async function unlockStorefront(origin: string, password: string, fetch: 
 
     if (res.status >= 200 && res.status < 300) {
       const { text } = await readBody(res, MAX_PAGE_BYTES);
-      const form = passwordForm(text);
-      if (form === "challenged_form") return { ok: false, reason: "error" };
-      if (form === "form") return { ok: false, reason: "wrong_password" };
-      const lower = text.toLowerCase();
-      return { ok: false, reason: CHALLENGE_MARKERS.some((m) => lower.includes(m)) ? "error" : "wrong_password" };
+      const form = findPasswordForm(text, base);
+      if (form) return { ok: false, reason: form.challenged ? "error" : "wrong_password" };
+      return { ok: false, reason: hasChallenge(text) ? "error" : "wrong_password" };
     }
     await discard(res);
     if (res.status < 300 || res.status >= 400) return { ok: false, reason: "error" };

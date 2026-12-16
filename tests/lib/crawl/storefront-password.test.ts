@@ -101,6 +101,48 @@ describe("unlockStorefront", () => {
     expect(await unlockStorefront(sf.origin, sf.store.password, fetch)).toEqual({ ok: true, cookie: `keep=1; ${sf.cookie}` });
   });
 
+  it("the dev store's token form: posts its authenticity_token with the password page's cookies, and unlocks", async () => {
+    sf.store.theme = "token";
+    const result = await unlockStorefront(sf.origin, sf.store.password, sf.fetch);
+    expect(result.ok).toBe(true);
+    const post = sf.calls.find((c) => c.method === "POST")!;
+    // Every hidden input of the form as-is, plus the password; no legacy fields the theme doesn't have.
+    expect(Object.fromEntries(new URLSearchParams(post.body))).toEqual({ authenticity_token: "t0k3n-1-per-session", password: sf.store.password });
+    expect(post.headers.Cookie).toContain("_shopify_essential=sess1");
+    expect(post.headers.Cookie).toContain("localization=1");
+    // The session cookie goes back to the crawl; the token and the password are in nothing returned.
+    const cookie = (result as { cookie: string }).cookie;
+    expect(cookie).toContain(sf.cookie);
+    expect(cookie).not.toContain("t0k3n");
+    expect(cookie).not.toContain("sesame");
+    expect(sf.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /", "GET /password", "POST /password"]);
+  });
+
+  it("the dev store's token form: a wrong password re-renders the form with 200 and is wrong_password", async () => {
+    sf.store.theme = "token";
+    expect(await unlockStorefront(sf.origin, "nope", sf.fetch)).toEqual({ ok: false, reason: "wrong_password" });
+  });
+
+  it("a password page whose form carries a challenge is error, and no password is sent", async () => {
+    const challenged = `<html><body><form action="/password" method="post"><input type="hidden" name="authenticity_token" value="x"><input type="password" name="password"><div class="h-captcha"></div></form></body></html>`;
+    const fetch: typeof sf.fetch = async (url, init) =>
+      (init?.method ?? "GET") === "GET" && new URL(url).pathname === "/password"
+        ? new Response(challenged, { status: 200, headers: { "content-type": "text/html" } })
+        : sf.fetch(url, init);
+    expect(await unlockStorefront(sf.origin, sf.store.password, fetch)).toEqual({ ok: false, reason: "error" });
+    expect(sf.calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  });
+
+  it("a password page with no password form falls back to the standard fields", async () => {
+    const fetch: typeof sf.fetch = async (url, init) =>
+      (init?.method ?? "GET") === "GET" && new URL(url).pathname === "/password"
+        ? new Response("<html><body>Opening soon</body></html>", { status: 200, headers: { "content-type": "text/html" } })
+        : sf.fetch(url, init);
+    expect(await unlockStorefront(sf.origin, sf.store.password, fetch)).toEqual({ ok: true, cookie: sf.cookie });
+    const post = sf.calls.find((c) => c.method === "POST")!;
+    expect(Object.fromEntries(new URLSearchParams(post.body))).toEqual({ form_type: "storefront_password", utf8: "✓", password: sf.store.password });
+  });
+
   it("a storefront that isn't locked is not_protected, and no password is sent", async () => {
     sf.store.locked = false;
     expect(await unlockStorefront(sf.origin, sf.store.password, sf.fetch)).toEqual({ ok: false, reason: "not_protected" });
@@ -231,8 +273,8 @@ describe("a Shopify site's crawl", () => {
     const { readout } = await dailyRun("2026-12-15");
     expect(readout.notMeasured).toContainEqual({ what: "Site checks", reason: STOREFRONT_LOCKED_MESSAGE });
     expect(await db.select().from(pageState)).toHaveLength(3);
-    // Nothing but the unlock attempt reached the store.
-    expect(sf.calls.filter((c) => c.method === "GET" && c.path !== "/")).toHaveLength(0);
+    // Nothing but the unlock attempt (GET /, GET /password, POST /password) reached the store.
+    expect(sf.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /", "GET /password", "POST /password"]);
     expect(JSON.stringify(readout)).not.toContain("open sesame");
   });
 
@@ -254,6 +296,23 @@ describe("a Shopify site's crawl", () => {
     await dailyRun();
     expect(new Set(sf.calls.map((c) => c.host))).toEqual(new Set(["teddy-shop.com"]));
     expect(crawl.mock.calls[0]![0]).toBe("https://teddy-shop.com/");
+  });
+
+  it("the dev store's token theme is unlocked and crawled", async () => {
+    sf.store.theme = "token";
+    await linkShopify();
+    await savePassword(sf.store.password);
+    const { readout } = await dailyRun();
+    expect(readout.notMeasured ?? []).not.toContainEqual(expect.objectContaining({ reason: STOREFRONT_LOCKED_MESSAGE }));
+    expect(sf.calls.some((c) => c.method === "GET" && c.path === "/products/bear" && (c.headers.Cookie ?? "").includes(sf.cookie))).toBe(true);
+  });
+
+  it("the dev store's token theme with a wrong stored password records the locked notice", async () => {
+    sf.store.theme = "token";
+    await linkShopify();
+    await savePassword("wrong");
+    const { readout } = await dailyRun();
+    expect(JSON.stringify(readout)).toContain(STOREFRONT_LOCKED_MESSAGE);
   });
 
   it("a store whose connection is in error (token rejected) is still unlocked: the storefront needs no token", async () => {
