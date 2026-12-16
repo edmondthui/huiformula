@@ -1,15 +1,16 @@
-import { and, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { isBetaUser } from "@/lib/beta";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
-import { BETA_MAX_SITES, PLANS, siteLimit, type PlanId } from "@/lib/billing/plans";
-import { isUuid, LIVE_SHOPIFY_LINK_C, liveShopifyLink } from "@/lib/connectors/shopify-links";
+import { sites, subscriptions, user } from "@/lib/db/schema";
+import { BETA_MAX_SITES, PLAN_RANK, PLANS, shopifySiteLimit, siteLimit, type PlanId } from "@/lib/billing/plans";
+import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
+import { isUuid } from "@/lib/connectors/shopify-links";
 
 /** Subscription statuses that grant paid access (`past_due` = Stripe is still retrying the card). */
 export const ACCESS_STATUSES = ["active", "trialing", "past_due"] as const;
 
 export type Entitlement = {
-  /** `shopify`: this one site is paid for by its store's Shopify plan (see getSiteEntitlement). */
+  /** `shopify`: the account's plan is billed by Shopify (a linked store pays for it; see getAccountEntitlement). */
   source: "subscription" | "beta" | "shopify" | "none";
   plan: PlanId | null;
   status: string | null;
@@ -17,9 +18,11 @@ export type Entitlement = {
   siteLimit: number | null;
   articlesPerSite: number;
   canManageBilling: boolean;
+  /** The store whose Shopify plan is the account's; set only when `source === "shopify"`. */
+  billedBy: { shopDomain: string; shopName: string | null } | null;
 };
 
-const NONE: Entitlement = { source: "none", plan: null, status: null, siteLimit: 0, articlesPerSite: 0, canManageBilling: false };
+const NONE: Entitlement = { source: "none", plan: null, status: null, siteLimit: 0, articlesPerSite: 0, canManageBilling: false, billedBy: null };
 
 export type SubscriptionRow = typeof subscriptions.$inferSelect;
 
@@ -55,14 +58,22 @@ export function hasPaidAccess(e: Entitlement): boolean {
   return e.source !== "none";
 }
 
-/** What an account may use: a live subscription wins, then the verified beta list, else nothing. */
+/**
+ * What an account may use. One plan per account, from Stripe or Shopify (the best tier among its
+ * paying linked stores, see getShopifyAccountPlan); plans never add up. Both: the higher tier,
+ * Shopify on a tie. Neither: the verified beta list, else nothing.
+ */
 export async function getAccountEntitlement(db: Db, u: { id: string; email: string; emailVerified: boolean }): Promise<Entitlement> {
-  const sub = await currentAccessSubscription(db, u.id);
+  const [sub, shopify] = await Promise.all([currentAccessSubscription(db, u.id), getShopifyAccountPlan(db, u.id)]);
+  if (shopify && (!sub || PLAN_RANK[shopify.billing.plan] >= PLAN_RANK[sub.plan])) {
+    const { plan, shopDomain, shopName } = shopify.billing;
+    return { source: "shopify", plan, status: "active", siteLimit: shopifySiteLimit(plan), articlesPerSite: PLANS[plan].articlesPerSite, canManageBilling: false, billedBy: { shopDomain, shopName } };
+  }
   if (sub) {
-    return { source: "subscription", plan: sub.plan, status: sub.status, siteLimit: siteLimit(sub.plan), articlesPerSite: PLANS[sub.plan].articlesPerSite, canManageBilling: true };
+    return { source: "subscription", plan: sub.plan, status: sub.status, siteLimit: siteLimit(sub.plan), articlesPerSite: PLANS[sub.plan].articlesPerSite, canManageBilling: true, billedBy: null };
   }
   if (u.emailVerified && isBetaUser(u.email)) {
-    return { source: "beta", plan: "agency", status: null, siteLimit: BETA_MAX_SITES, articlesPerSite: PLANS.agency.articlesPerSite, canManageBilling: false };
+    return { source: "beta", plan: "agency", status: null, siteLimit: BETA_MAX_SITES, articlesPerSite: PLANS.agency.articlesPerSite, canManageBilling: false, billedBy: null };
   }
   return NONE;
 }
@@ -73,95 +84,46 @@ export async function getAccountEntitlementById(db: Db, accountId: string): Prom
   return row ? getAccountEntitlement(db, row) : NONE;
 }
 
-/**
- * True (as SQL) when the row's site (`"sites"."id"`, so the query must select from `sites`) is
- * linked to a store whose HUI plan in Shopify is active: a live Shopify connection (not
- * disconnected) whose installation's `billingStatus` is `active` (what the Partner API last said).
- * For use inside other queries.
- */
-export function shopifyPlanActiveSql(): SQL {
-  // Qualified by hand: Drizzle renders `sites.id` as a bare "id" in a single-table select, which
-  // inside this subquery would bind to the connection's own id.
-  return sql`exists (select 1 from "connections" c inner join "shopify_installations" i on i.shop_domain = c.shop_domain where c.site_id = "sites"."id" and ${LIVE_SHOPIFY_LINK_C} and i.billing_status = 'active')`;
-}
-
-/** Whether the site's store has an active HUI plan in Shopify. */
-export async function shopifyPlanActive(db: Db, siteId: string): Promise<boolean> {
-  if (!isUuid(siteId)) return false;
-  const [row] = await db
-    .select({ id: connections.id })
-    .from(connections)
-    .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
-    .where(and(eq(connections.siteId, siteId), liveShopifyLink(), eq(shopifyInstallations.billingStatus, "active")));
-  return row !== undefined;
-}
-
-/**
- * Whether any site of the account is linked to a store whose HUI plan in Shopify is active. Only
- * for account-level settings a store's plan needs to work (the AI key HUI runs that site's work
- * on: the owner's own, else HUI's free key, see `getActiveKey`); it never raises the account's
- * own entitlement.
- */
-export async function hasAnyShopifyPaidSite(db: Db, accountId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ id: sites.id })
-    .from(sites)
-    .innerJoin(connections, eq(connections.siteId, sites.id))
-    .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
-    .where(and(eq(sites.accountId, accountId), liveShopifyLink(), eq(shopifyInstallations.billingStatus, "active")))
-    .limit(1);
-  return row !== undefined;
-}
-
-/**
- * Whether the account may save, test and remove its own AI key: a paid account (Stripe or beta),
- * or one that owns a site whose store pays through Shopify (that site's audits, proposals and
- * articles run on this key, or on HUI's free key while there is none).
- */
+/** Whether the account may save, test and remove its own AI key: any paid access (Stripe, Shopify or beta). */
 export async function aiKeyAllowed(db: Db, u: { id: string; email: string; emailVerified: boolean }): Promise<boolean> {
-  return hasPaidAccess(await getAccountEntitlement(db, u)) || (await hasAnyShopifyPaidSite(db, u.id));
+  return hasPaidAccess(await getAccountEntitlement(db, u));
 }
 
 /**
- * What one site may use. A store's active Shopify plan pays for its own linked site (Starter's
- * limits, no Stripe billing to manage); every other site, and a store without a plan, falls back
- * to the account's entitlement. A store's plan never raises the account or another site.
+ * What one site may use: the account's entitlement (one plan per account; a store's plan covers
+ * every site of the account). Kept per site so callers need not change.
  */
-export async function getSiteEntitlement(db: Db, u: { id: string; email: string; emailVerified: boolean }, siteId: string): Promise<Entitlement> {
-  if (await shopifyPlanActive(db, siteId)) {
-    return { source: "shopify", plan: "starter", status: "active", siteLimit: null, articlesPerSite: PLANS.starter.articlesPerSite, canManageBilling: false };
-  }
-  return getAccountEntitlement(db, u);
-}
+export const getSiteEntitlement: (db: Db, u: { id: string; email: string; emailVerified: boolean }, siteId: string) => Promise<Entitlement> = (db, u) =>
+  getAccountEntitlement(db, u);
 
-/** Same, for worker code: loads the owner first; an unknown account has no entitlement. */
-export async function getSiteEntitlementById(db: Db, accountId: string, siteId: string): Promise<Entitlement> {
-  const [row] = await db.select({ id: user.id, email: user.email, emailVerified: user.emailVerified }).from(user).where(eq(user.id, accountId));
-  return row ? getSiteEntitlement(db, row, siteId) : NONE;
-}
+/** Same, for worker code: the owner's account entitlement; an unknown account has no entitlement. */
+export const getSiteEntitlementById: (db: Db, accountId: string, siteId: string) => Promise<Entitlement> = (db, accountId) =>
+  getAccountEntitlementById(db, accountId);
 
 /**
  * Whether HUI may write to the site's Shopify store (apply an item, publish an article): the
- * store's HUI plan in Shopify is active, or the owner is a verified beta user. A Stripe
- * subscription alone is not enough: a store is billed through Shopify.
+ * site's owner has a paying Shopify store (any linked store's HUI plan covers every store of the
+ * account), or is a verified beta user. A Stripe subscription alone is not enough: writes through
+ * the Shopify app are billed through Shopify.
  */
 export async function shopifyWriteAllowed(db: Db, siteId: string): Promise<boolean> {
-  if (await shopifyPlanActive(db, siteId)) return true;
   if (!isUuid(siteId)) return false;
   const [owner] = await db
-    .select({ email: user.email, emailVerified: user.emailVerified })
+    .select({ accountId: sites.accountId, email: user.email, emailVerified: user.emailVerified })
     .from(sites)
-    .innerJoin(user, eq(user.id, sites.accountId))
+    .leftJoin(user, eq(user.id, sites.accountId))
     .where(eq(sites.id, siteId));
-  return owner !== undefined && owner.emailVerified && isBetaUser(owner.email);
+  if (!owner) return false;
+  if ((await getShopifyAccountPlan(db, owner.accountId)) !== null) return true;
+  return owner.email !== null && owner.emailVerified === true && isBetaUser(owner.email);
 }
 
 /**
- * What the UI needs to gate paid features: `paid` = may use them; `inactive` = not paid, but had a plan that ended (show "Reactivate").
- * With `siteId`, for that site (a store's Shopify plan counts, see getSiteEntitlement).
+ * What the UI needs to gate paid features: `paid` = may use them; `inactive` = not paid, but had a
+ * Stripe plan that ended (show "Reactivate"). The account's state, with or without `siteId`.
  */
-export async function getPaidState(db: Db, u: { id: string; email: string; emailVerified: boolean }, siteId?: string): Promise<{ paid: boolean; inactive: boolean }> {
-  const paid = hasPaidAccess(siteId === undefined ? await getAccountEntitlement(db, u) : await getSiteEntitlement(db, u, siteId));
+export const getPaidState: (db: Db, u: { id: string; email: string; emailVerified: boolean }, siteId?: string) => Promise<{ paid: boolean; inactive: boolean }> = async (db, u) => {
+  const paid = hasPaidAccess(await getAccountEntitlement(db, u));
   if (paid) return { paid, inactive: false };
   return { paid, inactive: (await latestSubscription(db, u.id)) !== null };
-}
+};

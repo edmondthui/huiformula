@@ -381,6 +381,29 @@ describe("HUI's key for a paying account with no key of its own", () => {
       expect((await getActiveKey(db, "acc1"))?.source).toBe("house");
     });
 
+    it("an account billed by Shopify with no key of its own gets the house key", async () => {
+      stubHouse();
+      await addShopifyMerchant("active");
+      // A second, plain site of the same account runs on the same key.
+      await mkSite("acc1", "other.example");
+      expect(await getActiveKey(db, "acc1")).toMatchObject({ source: "house", model: "gemini-free", writerModel: null });
+      expect(await loadProviderConfig(db, "acc1", "default")).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
+    });
+
+    it("an account with a linked store and no plan gets no key", async () => {
+      stubHouse();
+      await addShopifyMerchant("none");
+      expect(await getActiveKey(db, "acc1")).toBeNull();
+      expect(await loadProviderConfig(db, "acc1", "writer")).toBeNull();
+    });
+
+    it("an uninstalled store's plan gives no key", async () => {
+      stubHouse();
+      await addShopifyMerchant("active");
+      await db.update(shopifyInstallations).set({ status: "uninstalled" });
+      expect(await getActiveKey(db, "acc1")).toBeNull();
+    });
+
     it.each([
       ["no plan", "none", "active"],
       ["an unlinked store", "active", "disconnected"],

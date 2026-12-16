@@ -6,7 +6,7 @@ import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import { linkShopifyStore, markUninstalled, saveInstallation, STORE_TAKEN_MESSAGE } from "@/lib/connectors/shopify-installation";
 import { sealStorePass, SHOPIFY_PASS_COOKIE, type ShopifyTokens } from "@/lib/connectors/shopify-oauth";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
+import { connections, runs, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
 
@@ -111,6 +111,7 @@ beforeEach(async () => {
   state.enqueue = vi.fn(async () => {});
   // Not on the beta list and no Stripe plan: a merchant who came from Shopify.
   state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+  await db.insert(user).values({ id: "acct", name: "Merchant", email: "merchant@example.com", emailVerified: true });
   installedAt = await install();
   siteId = await addSite("acct", "hui-dev-test.com");
 });

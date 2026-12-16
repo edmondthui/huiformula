@@ -19,7 +19,7 @@ import { CONNECTOR_USER_AGENT } from "@/lib/connectors/wp-client";
 import type { Db } from "@/lib/db/client";
 import { auditReports, connections, dailyReadouts, runs, shopifyInstallations, sites } from "@/lib/db/schema";
 import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
-import { shopifyPlanActive } from "./entitlement";
+import { getAccountEntitlementById, hasPaidAccess } from "./entitlement";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
@@ -261,12 +261,15 @@ export async function refreshShopifyBilling(
   });
   if (changed === null) return status;
   if (plan && !isKnownShopifyHandle(plan.planHandle)) console.warn(`shopify plan handle not recognised ${shopDomain}`);
-  if (changed) await afterBillingChange(db, shopDomain, status, now, opts.startAudit);
+  if (changed) await afterBillingChange(db, shopDomain, now, opts.startAudit);
   return status;
 }
 
-/** The store's plan changed (status or tier): re-apply the account's site limit, and start a paid site's first audit if it never had one. */
-async function afterBillingChange(db: Db, shopDomain: string, status: "active" | "none", now: Date, startAudit: StartAudit | undefined): Promise<void> {
+/**
+ * The store's plan changed (status or tier): re-apply the account's site limit, and when the
+ * account now has paid access, start the first audit of every site of it that never had one.
+ */
+async function afterBillingChange(db: Db, shopDomain: string, now: Date, startAudit: StartAudit | undefined): Promise<void> {
   const [linked] = await db
     .select({ siteId: connections.siteId, accountId: sites.accountId })
     .from(connections)
@@ -274,7 +277,18 @@ async function afterBillingChange(db: Db, shopDomain: string, status: "active" |
     .where(and(eq(connections.shopDomain, shopDomain), liveShopifyLink()));
   if (!linked) return;
   await enforceSiteLimitLogged(db, linked.accountId);
-  if (status === "active") await startFirstAuditOnce(db, linked.siteId, linked.accountId, now, startAudit);
+  await startFirstAuditsIfPaid(db, linked.accountId, now, startAudit);
+}
+
+/**
+ * When the account has paid access (Stripe, Shopify or beta), starts the first audit of each of its
+ * sites that never had a page-reading run (`startFirstAuditOnce` skips paused and audited sites).
+ * Covers a store linked before its plan was chosen, and a store linked to an already-paying account.
+ */
+async function startFirstAuditsIfPaid(db: Db, accountId: string, now: Date, startAudit: StartAudit | undefined): Promise<void> {
+  if (!hasPaidAccess(await getAccountEntitlementById(db, accountId))) return;
+  const owned = await db.select({ id: sites.id }).from(sites).where(eq(sites.accountId, accountId)).orderBy(asc(sites.createdAt), asc(sites.id));
+  for (const site of owned) await startFirstAuditOnce(db, site.id, accountId, now, startAudit);
 }
 
 async function enforceSiteLimitLogged(db: Db, accountId: string): Promise<void> {
@@ -319,17 +333,17 @@ export async function startFirstAuditOnce(db: Db, siteId: string, accountId: str
 
 /**
  * After a site's Shopify link changed (linked, unlinked, or the app removed), once that change is
- * committed: re-applies the owner's Stripe site limit (a linked site is outside it), and when the
- * site is now linked to a store whose plan is already active and it never had a run, starts its
- * first audit (a store can choose its plan before it is linked). Best-effort: never throws; logs
- * the error's name only.
+ * committed: re-applies the owner's site limit, and when the account now has paid access (a store
+ * can choose its plan before it is linked; a second store can join an already-paying account),
+ * starts the first audit of every site of the account that never had one. Best-effort: never
+ * throws; logs the error's name only.
  */
 export async function afterShopifyLinkChange(db: Db, siteId: string, opts: { now?: Date; startAudit?: StartAudit } = {}): Promise<void> {
   try {
     const [row] = await db.select({ accountId: sites.accountId }).from(sites).where(eq(sites.id, siteId));
     if (!row) return;
     await enforceSiteLimitLogged(db, row.accountId);
-    if (await shopifyPlanActive(db, siteId)) await startFirstAuditOnce(db, siteId, row.accountId, opts.now ?? new Date(), opts.startAudit);
+    await startFirstAuditsIfPaid(db, row.accountId, opts.now ?? new Date(), opts.startAudit);
   } catch (err) {
     console.error(`shopify link follow-up failed: ${err instanceof Error ? err.name : "unknown error"}`);
   }

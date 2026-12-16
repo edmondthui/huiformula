@@ -1,9 +1,10 @@
-import { sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import {
   ACCESS_STATUSES,
+  aiKeyAllowed,
   getAccountEntitlement,
   getAccountEntitlementById,
   getPaidState,
@@ -11,7 +12,6 @@ import {
   getSiteEntitlementById,
   hasPaidAccess,
   latestSubscription,
-  shopifyPlanActiveSql,
   shopifyWriteAllowed,
 } from "@/lib/billing/entitlement";
 import type { Interval, PlanId } from "@/lib/billing/plans";
@@ -37,26 +37,10 @@ async function sub(id: string, accountId: string, status: string, plan: PlanId, 
   await db.insert(subscriptions).values({ id, accountId, status, plan, interval, updatedAt });
 }
 
-describe("shopifyPlanActiveSql", () => {
-  it("names the site by \"sites\".\"id\" itself, so a single-table select of sites works", async () => {
-    const [paid, other] = await db
-      .insert(sites)
-      .values([
-        { accountId: "plain", url: "https://paid.example/", domain: "paid.example" },
-        { accountId: "plain", url: "https://other.example/", domain: "other.example" },
-      ])
-      .returning();
-    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "fake", status: "active", installedAt: new Date(), billingStatus: "active" });
-    await db.insert(connections).values({ siteId: paid.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
-    const rows = await db.select({ id: sites.id, shopifyPaid: sql<boolean>`${shopifyPlanActiveSql()}` }).from(sites);
-    expect(Object.fromEntries(rows.map((r) => [r.id, r.shopifyPaid]))).toEqual({ [paid.id]: true, [other.id]: false });
-  });
-});
-
 describe("getAccountEntitlementById", () => {
   it("no subscription and non-beta is none", async () => {
     const e = await getAccountEntitlementById(db, "plain");
-    expect(e).toEqual({ source: "none", plan: null, status: null, siteLimit: 0, articlesPerSite: 0, canManageBilling: false });
+    expect(e).toEqual({ source: "none", plan: null, status: null, siteLimit: 0, articlesPerSite: 0, canManageBilling: false, billedBy: null });
     expect(hasPaidAccess(e)).toBe(false);
   });
   it("unknown user is none", async () => {
@@ -65,12 +49,12 @@ describe("getAccountEntitlementById", () => {
   it("past_due pro keeps access with 5 sites", async () => {
     await sub("s1", "plain", "past_due", "pro");
     const e = await getAccountEntitlementById(db, "plain");
-    expect(e).toMatchObject({ source: "subscription", plan: "pro", status: "past_due", siteLimit: 5, articlesPerSite: 20, canManageBilling: true });
+    expect(e).toMatchObject({ source: "subscription", plan: "pro", status: "past_due", siteLimit: 5, articlesPerSite: 20, canManageBilling: true, billedBy: null });
     expect(hasPaidAccess(e)).toBe(true);
   });
   it("canceled starter with a beta email falls back to beta", async () => {
     await sub("s1", "beta", "canceled", "starter");
-    expect(await getAccountEntitlementById(db, "beta")).toEqual({ source: "beta", plan: "agency", status: null, siteLimit: 10, articlesPerSite: 30, canManageBilling: false });
+    expect(await getAccountEntitlementById(db, "beta")).toEqual({ source: "beta", plan: "agency", status: null, siteLimit: 10, articlesPerSite: 30, canManageBilling: false, billedBy: null });
   });
   it("a live subscription wins over beta", async () => {
     await sub("s1", "beta", "active", "starter");
@@ -123,69 +107,154 @@ describe("getPaidState", () => {
   });
 });
 
-describe("getSiteEntitlement", () => {
+describe("one plan per account, from Shopify or Stripe", () => {
   const plain = { id: "plain", email: "plain@x.com", emailVerified: true };
   const SHOP = "hui-dev-test.myshopify.com";
+  const SHOP2 = "hui-dev-test-2.myshopify.com";
   let storeSite: string;
-  let otherSite: string;
+  let wpSite: string;
+  let plainSite: string;
+
+  async function store(shopDomain: string, siteId: string, handle: string, over: Partial<typeof shopifyInstallations.$inferInsert> = {}) {
+    await db.insert(shopifyInstallations).values({
+      shopDomain,
+      shopName: `Shop ${shopDomain}`,
+      appId: "id",
+      status: "active",
+      installedAt: new Date("2026-12-01T00:00:00Z"),
+      billingStatus: "active",
+      billingPlan: handle,
+      ...over,
+    });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain, secretEnc: "", capabilities: [] });
+  }
 
   beforeEach(async () => {
     const made = await db
       .insert(sites)
       .values([
         { accountId: "plain", url: "https://hui-dev-test.example/", domain: "hui-dev-test.example" },
+        { accountId: "plain", url: "https://wp.example/", domain: "wp.example" },
         { accountId: "plain", url: "https://other.example/", domain: "other.example" },
       ])
       .returning();
-    [storeSite, otherSite] = made.map((s) => s.id);
-    await db.insert(shopifyInstallations).values({ shopDomain: SHOP, shopGid: "gid://shopify/Shop/1", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active", billingPlan: "hui-starter" });
-    await db.insert(connections).values({ siteId: storeSite, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+    [storeSite, wpSite, plainSite] = made.map((s) => s.id);
+    await db.insert(connections).values({ siteId: wpSite, platform: "wordpress", status: "active", secretEnc: "", capabilities: [] });
   });
 
-  it("a store's plan covers only its own site", async () => {
-    expect(await getSiteEntitlement(db, plain, storeSite)).toEqual({
+  it("a Pro plan bought in a store makes the account Pro", async () => {
+    await store(SHOP, storeSite, "pro");
+    const e = await getAccountEntitlement(db, plain);
+    expect(e).toEqual({
       source: "shopify",
-      plan: "starter",
+      plan: "pro",
       status: "active",
-      siteLimit: null,
-      articlesPerSite: 8,
+      siteLimit: 5,
+      articlesPerSite: 20,
       canManageBilling: false,
+      billedBy: { shopDomain: SHOP, shopName: `Shop ${SHOP}` },
     });
-    expect(await getSiteEntitlementById(db, "plain", storeSite)).toMatchObject({ source: "shopify" });
-    expect((await getSiteEntitlement(db, plain, otherSite)).source).toBe("none");
-    // The account itself is not raised by the store's plan.
-    expect((await getAccountEntitlement(db, plain)).source).toBe("none");
-    expect(await getPaidState(db, plain, storeSite)).toEqual({ paid: true, inactive: false });
-    expect(await getPaidState(db, plain, otherSite)).toEqual({ paid: false, inactive: false });
+    expect(await getAccountEntitlementById(db, "plain")).toEqual(e);
+    expect(await getPaidState(db, plain)).toEqual({ paid: true, inactive: false });
   });
 
-  it("a disconnected store or a store without a plan pays for nothing", async () => {
-    await db.update(shopifyInstallations).set({ billingStatus: "none" });
-    expect((await getSiteEntitlement(db, plain, storeSite)).source).toBe("none");
-    await db.update(shopifyInstallations).set({ billingStatus: "active" });
-    await db.update(connections).set({ status: "disconnected" });
-    expect((await getSiteEntitlement(db, plain, storeSite)).source).toBe("none");
+  it("every site of the account has that entitlement", async () => {
+    await store(SHOP, storeSite, "pro");
+    const account = await getAccountEntitlement(db, plain);
+    expect(await getSiteEntitlement(db, plain, storeSite)).toEqual(account);
+    expect(await getSiteEntitlement(db, plain, wpSite)).toEqual(account);
+    expect(await getSiteEntitlement(db, plain, plainSite)).toEqual(account);
+    expect(await getSiteEntitlementById(db, "plain", wpSite)).toEqual(account);
+    expect(await getPaidState(db, plain, plainSite)).toEqual({ paid: true, inactive: false });
+    expect(await getPaidState(db, plain, plainSite)).toEqual(await getPaidState(db, plain));
   });
 
-  it("a site without a Shopify plan falls back to the account's Stripe plan", async () => {
-    await sub("s1", "plain", "active", "pro");
-    expect(await getSiteEntitlement(db, plain, otherSite)).toMatchObject({ source: "subscription", plan: "pro" });
-    await db.update(shopifyInstallations).set({ billingStatus: "none" });
-    expect(await getSiteEntitlement(db, plain, storeSite)).toMatchObject({ source: "subscription", plan: "pro" });
+  it("Agency billed by Shopify has a site limit of 10", async () => {
+    await store(SHOP, storeSite, "agency");
+    expect(await getAccountEntitlement(db, plain)).toMatchObject({ source: "shopify", plan: "agency", siteLimit: 10, articlesPerSite: 30 });
   });
 
-  it("shopifyWriteAllowed is false for a Stripe-only account, true for a beta account", async () => {
-    expect(await shopifyWriteAllowed(db, storeSite)).toBe(true);
-    await db.update(shopifyInstallations).set({ billingStatus: "none" });
+  it("Stripe Agency has no site limit", async () => {
     await sub("s1", "plain", "active", "agency");
+    expect(await getAccountEntitlement(db, plain)).toMatchObject({ source: "subscription", plan: "agency", siteLimit: null, billedBy: null, canManageBilling: true });
+  });
+
+  it("Stripe and Shopify together give the higher tier", async () => {
+    await sub("s1", "plain", "active", "pro");
+    await store(SHOP, storeSite, "starter");
+    expect(await getAccountEntitlement(db, plain)).toMatchObject({ source: "subscription", plan: "pro", siteLimit: 5, canManageBilling: true, billedBy: null });
+    await db.update(subscriptions).set({ plan: "starter" });
+    await db.update(shopifyInstallations).set({ billingPlan: "pro" });
+    expect(await getAccountEntitlement(db, plain)).toMatchObject({ source: "shopify", plan: "pro", siteLimit: 5, canManageBilling: false, billedBy: { shopDomain: SHOP } });
+  });
+
+  it("equal tiers are billed by Shopify", async () => {
+    await sub("s1", "plain", "active", "pro");
+    await store(SHOP, storeSite, "pro");
+    expect(await getAccountEntitlement(db, plain)).toMatchObject({ source: "shopify", plan: "pro", billedBy: { shopDomain: SHOP } });
+  });
+
+  it("a store's plan wins over the beta list", async () => {
+    await db.insert(sites).values({ accountId: "beta", url: "https://b.example/", domain: "b.example" });
+    const [betaSite] = await db.select({ id: sites.id }).from(sites).where(eq(sites.accountId, "beta"));
+    await store(SHOP, betaSite.id, "starter");
+    expect(await getAccountEntitlementById(db, "beta")).toMatchObject({ source: "shopify", plan: "starter", siteLimit: 1 });
+  });
+
+  it("shopifyWriteAllowed is false for a Stripe-only account, true once a linked store pays, true for a beta account", async () => {
+    await store(SHOP, storeSite, "starter", { billingStatus: "none", billingPlan: null });
+    await sub("s1", "plain", "active", "agency");
+    expect(await shopifyWriteAllowed(db, storeSite)).toBe(false);
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" });
+    expect(await shopifyWriteAllowed(db, storeSite)).toBe(true);
+    // An uninstalled store's plan pays for nothing, whatever its billing status says.
+    await db.update(shopifyInstallations).set({ status: "uninstalled" });
     expect(await shopifyWriteAllowed(db, storeSite)).toBe(false);
 
     const [betaSite] = await db.insert(sites).values({ accountId: "beta", url: "https://b.example/", domain: "b.example" }).returning();
-    await db.update(connections).set({ siteId: betaSite.id });
+    await db.update(connections).set({ siteId: betaSite.id }).where(eq(connections.shopDomain, SHOP));
     expect(await shopifyWriteAllowed(db, betaSite.id)).toBe(true);
     // An unverified beta address is not on the list.
     const [unvSite] = await db.insert(sites).values({ accountId: "unv", url: "https://u.example/", domain: "u.example" }).returning();
-    await db.update(connections).set({ siteId: unvSite.id });
+    await db.update(connections).set({ siteId: unvSite.id }).where(eq(connections.shopDomain, SHOP));
     expect(await shopifyWriteAllowed(db, unvSite.id)).toBe(false);
+    expect(await shopifyWriteAllowed(db, "not-a-uuid")).toBe(false);
+  });
+
+  it("shopifyWriteAllowed is true for a second store covered by the first store's plan", async () => {
+    await store(SHOP, storeSite, "pro");
+    await store(SHOP2, plainSite, "", { billingStatus: "none", billingPlan: null });
+    expect(await shopifyWriteAllowed(db, plainSite)).toBe(true);
+  });
+
+  it("losing the store's plan leaves the account with none", async () => {
+    await store(SHOP, storeSite, "pro");
+    await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null });
+    expect(await getAccountEntitlement(db, plain)).toMatchObject({ source: "none", billedBy: null });
+    expect(await getSiteEntitlement(db, plain, storeSite)).toMatchObject({ source: "none" });
+    expect(await getPaidState(db, plain)).toEqual({ paid: false, inactive: false });
+    expect(await getPaidState(db, plain, storeSite)).toEqual({ paid: false, inactive: false });
+    // An unlinked store pays for nothing either.
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro" });
+    await db.update(connections).set({ status: "disconnected" }).where(eq(connections.shopDomain, SHOP));
+    expect((await getAccountEntitlement(db, plain)).source).toBe("none");
+  });
+
+  it("a Stripe plan stays once the store's plan ends", async () => {
+    await sub("s1", "plain", "active", "starter");
+    await store(SHOP, storeSite, "pro");
+    await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null });
+    expect(await getSiteEntitlement(db, plain, storeSite)).toMatchObject({ source: "subscription", plan: "starter" });
+  });
+});
+
+describe("aiKeyAllowed", () => {
+  const plain = { id: "plain", email: "plain@x.com", emailVerified: true };
+  it("follows the account's paid access", async () => {
+    expect(await aiKeyAllowed(db, plain)).toBe(false);
+    const [s] = await db.insert(sites).values({ accountId: "plain", url: "https://s.example/", domain: "s.example" }).returning();
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active", billingPlan: "starter" });
+    await db.insert(connections).values({ siteId: s.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    expect(await aiKeyAllowed(db, plain)).toBe(true);
   });
 });

@@ -55,6 +55,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await db.delete(subscriptions);
+  // A store's plan is the whole account's: never let one test's paying store unlock the next.
+  await db.delete(shopifyInstallations);
   vi.stubEnv("HUI_BETA_EMAILS", "beta@example.com");
   state.user = { id: "u1", email: "me@example.com", emailVerified: true };
   state.site = SITE;
@@ -164,19 +166,19 @@ describe("gated tabs", () => {
     expect(screen.queryByText(LOCKED_COPY)).toBeNull();
   });
 
-  it("a Shopify-paid site of an account with no Stripe plan gets unlocked tabs", async () => {
+  it("an account whose plan is billed by Shopify gets unlocked tabs on every site", async () => {
     const [site] = await db.insert(sites).values({ accountId: "u1", url: "https://hui-dev-test.example", domain: "hui-dev-test.example" }).returning();
-    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active", billingPlan: "starter" });
     await db.insert(connections).values({ siteId: site.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
     state.site = { ...SITE, id: site.id, url: site.url, domain: site.domain };
     const own = Promise.resolve({ siteId: site.id });
     render(await GatedTab({ params: own, slug: "loop", title: "Daily loop", children: <p>loop body</p> }));
     expect(screen.getByText("loop body")).toBeTruthy();
     expect(screen.queryByText(LOCKED_COPY)).toBeNull();
-    // Another site of the same account stays locked.
+    // One plan per account: another site of the same account is unlocked too.
     state.site = SITE;
     render(await GatedTab({ params, slug: "queue", title: "Review queue", children: <p>queue body</p> }));
-    expect(screen.queryByText("queue body")).toBeNull();
+    expect(screen.getByText("queue body")).toBeTruthy();
     // Settings shows the Connection card unlocked for the store's site.
     state.site = { ...SITE, id: site.id, url: site.url, domain: site.domain };
     render(await SettingsContent({ params: own, searchParams }));

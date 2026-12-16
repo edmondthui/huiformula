@@ -8,7 +8,7 @@ import type { Db } from "@/lib/db/client";
 import { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/billing/shopify-billing";
 import { shopifyCapabilities, shopifyConnector } from "@/lib/connectors/shopify";
 import { shopifyClient } from "@/lib/connectors/shopify-client";
-import { changeItems, connections, shopifyInstallations, sites, user } from "@/lib/db/schema";
+import { changeItems, connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import { abandonChangeItem, applyItem, PAUSED_ITEM_MESSAGE, UNDO_CHANGED_MESSAGE, undoItem } from "@/lib/queue/apply";
 import { approveItem, refreshItem, rejectItem, requestUndo, upsertProposal, type ProposalDraft } from "@/lib/queue/items";
 import type { ChangeTarget } from "@/lib/queue/types";
@@ -520,6 +520,14 @@ describe("the Shopify plan gate", () => {
     expect(await approveItem(db, id, "acct")).toBe(true);
     expect(await applyItem(db, id, store, now)).toBe("applied");
     expect(shop.store.objects.get("gid://shopify/Product/5")!.metafields["global.title_tag"]).toBe("Best burr grinders for 2026");
+  });
+
+  it("a Stripe plan alone does not unlock writes through the Shopify app", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "month" });
+    const id = await approved({ mode: "shopify", target: mugTarget });
+    expect(await applyItem(db, id, store, now)).toBe("failed");
+    expect(shop.calls).toEqual([]);
+    expect(await item(id)).toMatchObject({ status: "failed", error: SHOPIFY_PLAN_NEEDED_MESSAGE });
   });
 
   it("a beta owner writes without a store plan", async () => {

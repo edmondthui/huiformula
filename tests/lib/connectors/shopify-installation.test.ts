@@ -565,7 +565,8 @@ describe("the Stripe site limit and the first audit follow the link", () => {
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(1);
   });
 
-  it("a store without a plan gets no audit at link time", async () => {
+  it("a store without a plan, on an account without one, gets no audit at link time", async () => {
+    await db.delete(subscriptions);
     await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
     expect(await db.select().from(runs)).toHaveLength(0);
   });

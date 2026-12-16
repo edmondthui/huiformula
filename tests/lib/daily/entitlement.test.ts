@@ -51,10 +51,32 @@ describe("isSiteEntitled", () => {
     expect(await isSiteEntitled(db, siteId)).toBe(false);
     await db.update(shopifyInstallations).set({ billingStatus: "active" });
     expect(await isSiteEntitled(db, siteId)).toBe(true);
-    // Another site of the same account is not.
-    expect(await isSiteEntitled(db, await addSite("plain", true))).toBe(false);
+    // An uninstalled store pays for nothing, whatever its billing status says.
+    await db.update(shopifyInstallations).set({ status: "uninstalled" });
+    expect(await isSiteEntitled(db, siteId)).toBe(false);
+    await db.update(shopifyInstallations).set({ status: "active" });
     await db.update(sites).set({ pausedAt: new Date() });
     expect(await isSiteEntitled(db, siteId)).toBe(false);
+    await db.update(sites).set({ pausedAt: null, dailyEnabled: false });
+    expect(await isSiteEntitled(db, siteId)).toBe(false);
+  });
+  it("a WordPress site runs daily on a plan billed by Shopify", async () => {
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active", billingPlan: "pro" });
+    const storeSite = await addSite("plain", false);
+    await db.insert(connections).values({ siteId: storeSite, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    const wpSite = await addSite("plain", true);
+    await db.insert(connections).values({ siteId: wpSite, platform: "wordpress", status: "active", secretEnc: "", capabilities: [] });
+    expect(await isSiteEntitled(db, wpSite)).toBe(true);
+    // Another account's site is not covered.
+    expect(await isSiteEntitled(db, await addSite("unv", true))).toBe(false);
+  });
+  it("no site runs when the store's plan is none", async () => {
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "none" });
+    const storeSite = await addSite("plain", true);
+    await db.insert(connections).values({ siteId: storeSite, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    const other = await addSite("plain", true);
+    expect(await isSiteEntitled(db, storeSite)).toBe(false);
+    expect(await isSiteEntitled(db, other)).toBe(false);
   });
   it("active Starter owner's unpaused site with daily on is entitled", async () => {
     await db.insert(subscriptions).values({ id: "s1", accountId: "plain", status: "active", plan: "starter", interval: "month" });

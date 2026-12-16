@@ -73,6 +73,6 @@ export async function getShopifyAccountPlan(db: Db, accountId: string): Promise<
  * in Shopify is active. For use inside other queries.
  */
 export function accountShopifyPaidSql(): SQL {
-  // Qualified by hand, like shopifyPlanActiveSql: a bare column would bind inside the subquery.
+  // Qualified by hand: in a single-table select Drizzle renders columns bare, which would bind inside the subquery.
   return sql`exists (select 1 from "sites" s2 inner join "connections" c on c.site_id = s2.id inner join "shopify_installations" i on i.shop_domain = c.shop_domain where s2.account_id = "sites"."account_id" and ${LIVE_SHOPIFY_LINK_C} and i.status in ('active', 'error') and i.billing_status = 'active')`;
 }

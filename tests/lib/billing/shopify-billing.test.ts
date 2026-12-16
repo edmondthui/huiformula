@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  afterShopifyLinkChange,
   fetchActiveSubscription,
   planSelectionUrl,
   refreshShopifyBilling,
@@ -224,6 +225,46 @@ describe("refreshShopifyBilling", () => {
     expect(paused).toEqual([third.id]);
     expect(paused).not.toContain(other.id);
     expect(paused).not.toContain(siteId);
+  });
+
+  it("when the plan becomes active every never-audited site of the account gets its first audit once", async () => {
+    const [wp] = await db.insert(sites).values({ accountId: "acct", url: "https://wp.example/", domain: "wp.example" }).returning();
+    const [audited] = await db.insert(sites).values({ accountId: "acct", url: "https://audited.example/", domain: "audited.example" }).returning();
+    await db.insert(runs).values({ siteId: audited.id, type: "audit", mode: "beta", status: "succeeded", tokenBudget: 1 });
+    // Another account's site is never touched.
+    await db.insert(user).values({ id: "other", name: "O", email: "o@x.com", emailVerified: true });
+    const [foreign] = await db.insert(sites).values({ accountId: "other", url: "https://foreign.example/", domain: "foreign.example" }).returning();
+
+    fake.setSubscription({ handle: "pro" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    const count = async (id: string) => (await db.select().from(runs).where(eq(runs.siteId, id))).length;
+    expect(await count(siteId)).toBe(1);
+    expect(await count(wp.id)).toBe(1);
+    expect(await count(audited.id)).toBe(1);
+    expect(await count(foreign.id)).toBe(0);
+
+    // A tier change later starts nothing more.
+    fake.setSubscription({ handle: "agency" });
+    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 60 * 60_000) });
+    expect(await count(siteId)).toBe(1);
+    expect(await count(wp.id)).toBe(1);
+  });
+
+  it("a second store linked to an already-paying account starts its site's first audit", async () => {
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro" });
+    const SHOP2 = "hui-dev-test-2.myshopify.com";
+    await installation(SHOP2);
+    const [second] = await db.insert(sites).values({ accountId: "acct", url: "https://second.example/", domain: "second.example" }).returning();
+    await db.insert(connections).values({ siteId: second.id, platform: "shopify", status: "active", shopDomain: SHOP2, secretEnc: "", capabilities: [] });
+    await afterShopifyLinkChange(db, second.id, { now: NOW });
+    expect(await db.select().from(runs).where(eq(runs.siteId, second.id))).toHaveLength(1);
+    // The account's other never-audited site gets its first audit too.
+    expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(1);
+  });
+
+  it("linking a store with no plan to an account without one starts nothing", async () => {
+    await afterShopifyLinkChange(db, siteId, { now: NOW });
+    expect(await db.select().from(runs)).toHaveLength(0);
   });
 
   it("hands the first audit off when a starter is given", async () => {
