@@ -20,7 +20,12 @@ export const pruneData = schedules.task({
       pruned = await pruneSiteData(db, now);
     } catch (err) {
       console.error(`prune-data: pruning failed (${errName(err)}); running the Shopify upkeep anyway`);
-      await shopifyDaily(db, now);
+      try {
+        await shopifyDaily(db, now);
+      } catch (upkeepErr) {
+        // Logged, not thrown: the run fails with the prune's error, which came first.
+        console.error(`prune-data: the Shopify upkeep failed too (${errName(upkeepErr)})`);
+      }
       throw err;
     }
     const shopify = await shopifyDaily(db, now);

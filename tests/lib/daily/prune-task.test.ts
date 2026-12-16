@@ -29,4 +29,18 @@ describe("prune-data task", () => {
     expect(error.mock.calls.map((c) => c.join(" ")).join("\n")).not.toContain("secret-host");
     error.mockRestore();
   });
+
+  it("when the upkeep fails too, the run fails with the prune's error (not masked), and both names are logged", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const down = Object.assign(new Error("prune failed"), { name: "DbDownError" });
+    const upkeep = Object.assign(new Error("shopify failed for shpat_secret"), { name: "ShopifyDownError" });
+    h.prune.mockRejectedValueOnce(down);
+    h.shopify.mockRejectedValueOnce(upkeep);
+    await expect(cfg.run()).rejects.toBe(down);
+    const logged = error.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(logged).toContain("DbDownError");
+    expect(logged).toContain("ShopifyDownError");
+    expect(logged).not.toContain("shpat_secret");
+    error.mockRestore();
+  });
 });
