@@ -33,6 +33,7 @@ vi.mock("@/lib/dashboard/sites", async (importOriginal) => ({
   latestAuditFor: async () => null,
 }));
 vi.mock("@/app/(app)/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
+vi.mock("@/lib/dashboard/search-traffic", () => ({ searchTrafficFor: async () => ({ points: [], huiSince: null }) }));
 
 import { GatedTab } from "@/components/site/gated-tab";
 import { OverviewContent } from "@/components/site/overview-content";

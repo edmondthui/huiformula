@@ -58,11 +58,6 @@ function RealtimeSubscriber({
   return null;
 }
 
-function elapsed(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  return `${m}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
 export function AuditProgress({
   runId,
   domain,
@@ -84,7 +79,6 @@ export function AuditProgress({
   const router = useRouter();
   const [status, setStatus] = useState<Status>(initialStatus);
   const [error, setError] = useState(initialError);
-  const [seconds, setSeconds] = useState(0);
   const [rt, setRt] = useState<RunRealtime | null>(realtime);
   const [rtDone, setRtDone] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
@@ -130,12 +124,6 @@ export function AuditProgress({
     setRtDone(true);
     void syncFromDb();
   }, [rtTerminal, finished, syncFromDb]);
-
-  useEffect(() => {
-    if (finished) return;
-    const tick = setInterval(() => setSeconds((s) => s + 1), 1000);
-    return () => clearInterval(tick);
-  }, [finished]);
 
   // Fallback polling: no token yet (e.g. queued under the cap), a broken subscription (until a fresh
   // token's subscription delivers data), or a Trigger run that ended while the HUI run has not.
@@ -204,7 +192,7 @@ export function AuditProgress({
         </p>
       ) : (
         <p role="status" className="mt-3 text-muted-foreground">
-          This usually takes a few minutes. This page updates by itself. Time on this page: <span className="tabular-nums">{elapsed(seconds)}</span>
+          This usually takes a few minutes. This page updates by itself.
         </p>
       )}
       {signedOut ? (
