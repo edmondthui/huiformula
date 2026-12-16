@@ -331,9 +331,19 @@ describe("saveEdits category", () => {
     expect((await article(id)).categoryId).toBe(4);
     await expect(saveEdits(siteId, id, form({ ...fields, categoryId: "" }))).rejects.toThrow(page(id, "saved"));
     expect((await article(id)).categoryId).toBeNull();
-    for (const bad of ["0", "-3", "1.5", "abc", "99999999999"]) {
+    // Past a safe integer (2^53 + 1), or longer than any id: refused.
+    for (const bad of ["0", "-3", "1.5", "abc", "9007199254740993", "12345678901234567"]) {
       await expect(saveEdits(siteId, id, form({ ...fields, categoryId: bad }))).rejects.toThrow(page(id, "invalid_edit"));
     }
+  });
+
+  it("stores a Shopify blog id of 12 digits", async () => {
+    const id = await makeArticle({ status: "ready", title: "T", metaDescription: "M", slug: "s", html: "<p>B</p>" });
+    const fields = { title: "T", metaDescription: "M", slug: "wash-a-plush", html: "<p>B</p>" };
+    await expect(saveEdits(siteId, id, form({ ...fields, categoryId: "109876543210" }))).rejects.toThrow(page(id, "saved"));
+    expect((await article(id)).categoryId).toBe(109_876_543_210);
+    await expect(saveEdits(siteId, id, form({ ...fields, categoryId: "98765432101" }))).rejects.toThrow(page(id, "saved"));
+    expect((await article(id)).categoryId).toBe(98_765_432_101);
   });
 });
 

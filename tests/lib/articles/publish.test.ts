@@ -116,7 +116,7 @@ describe("publishing to a Shopify blog", () => {
   beforeEach(async () => {
     await linkStore("active");
     shop = fakeShopify();
-    shop.addBlog({ id: 901, title: "News", handle: "news" });
+    shop.addBlog({ id: 98765432101, title: "News", handle: "news" });
     c = shopifyConnector(
       { shopDomain: shop.store.shop, primaryHost: "shop.example", shopName: "Snack Plush", scopes: SCOPES, capabilities: shopifyCapabilities(SCOPES) },
       shopifyClient({ shopDomain: shop.store.shop, getToken: async () => shop.store.accessToken, fetch: shop.fetch, sleep: async () => undefined }),
@@ -139,6 +139,14 @@ describe("publishing to a Shopify blog", () => {
       wpPostStatus: "draft",
       publishNote: "Saved as a hidden blog post. Find it in Shopify under Content → Blog posts.",
     });
+  });
+
+  it("publishes to the blog chosen in Edit, by its 12-digit id", async () => {
+    shop.addBlog({ id: 109876543210, title: "Plush care", handle: "plush-care" });
+    const id = await addArticle("publishing", { categoryId: 109_876_543_210 });
+    expect(await publishArticle(db, id, c)).toBe("published");
+    expect(shop.articles()[0].blog).toBe("plush-care");
+    expect((await article(id)).wpPostUrl).toBe("https://shop.example/blogs/plush-care/wash-a-plush");
   });
 
   it("a visible publish has no note", async () => {

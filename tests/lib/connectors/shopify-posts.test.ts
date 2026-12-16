@@ -42,18 +42,18 @@ beforeEach(() => {
 
 describe("Shopify blog articles", () => {
   it("lists the store's blogs for the picker", async () => {
-    shop.addBlog({ id: 902, title: "Recipes", handle: "recipes" });
-    shop.addBlog({ id: 901, title: "News", handle: "news" });
+    shop.addBlog({ id: 109876543210, title: "Recipes", handle: "recipes" });
+    shop.addBlog({ id: 98765432101, title: "News", handle: "news" });
     expect(await c.categoryOptions!()).toEqual([
-      { id: 901, name: "News" },
-      { id: 902, name: "Recipes" },
+      { id: 98765432101, name: "News" },
+      { id: 109876543210, name: "Recipes" },
     ]);
   });
 
   it("creates a hidden article in the chosen blog and returns its storefront link", async () => {
-    shop.addBlog({ id: 901, title: "News", handle: "news" });
-    shop.addBlog({ id: 902, title: "Plush care", handle: "plush-care" });
-    const made = await c.createPost!({ ...POST, categoryId: 902 });
+    shop.addBlog({ id: 98765432101, title: "News", handle: "news" });
+    shop.addBlog({ id: 109876543210, title: "Plush care", handle: "plush-care" });
+    const made = await c.createPost!({ ...POST, categoryId: 109876543210 });
     const [article] = shop.articles();
     expect(made).toEqual({ id: article.id, link: `https://${HOST}/blogs/plush-care/wash-a-plush`, status: "draft" });
     expect(String(made.id)).toHaveLength(13);
@@ -69,7 +69,7 @@ describe("Shopify blog articles", () => {
     const create = shop.graphqlCalls().find((call) => call.operation === "HuiArticleCreate")!;
     expect(create.variables).toEqual({
       article: {
-        blogId: "gid://shopify/Blog/902",
+        blogId: "gid://shopify/Blog/109876543210",
         title: "Wash a plush",
         body: "<h2>Why</h2><p>Body</p>",
         handle: "wash-a-plush",
@@ -81,22 +81,22 @@ describe("Shopify blog articles", () => {
   });
 
   it("publishes it visibly when the site publishes on approve", async () => {
-    shop.addBlog({ id: 901, title: "News", handle: "news" });
+    shop.addBlog({ id: 98765432101, title: "News", handle: "news" });
     const made = await c.createPost!({ ...POST, status: "publish" });
     expect(made.status).toBe("publish");
     expect(shop.articles()[0].isPublished).toBe(true);
   });
 
   it("uses the first blog when none is chosen", async () => {
-    shop.addBlog({ id: 905, title: "Later", handle: "later" });
-    shop.addBlog({ id: 901, title: "News", handle: "news" });
+    shop.addBlog({ id: 109876543299, title: "Later", handle: "later" });
+    shop.addBlog({ id: 98765432101, title: "News", handle: "news" });
     const made = await c.createPost!(POST);
     expect(made.link).toBe(`https://${HOST}/blogs/news/wash-a-plush`);
     expect(shop.articles()[0].blog).toBe("news");
   });
 
   it("links with the handle Shopify gave the article, not the one asked for", async () => {
-    shop.addBlog({ id: 901, title: "News", handle: "news" });
+    shop.addBlog({ id: 98765432101, title: "News", handle: "news" });
     shop.addObject({ type: "article", id: 71, handle: "wash-a-plush", blog: "news", title: "Owner's post" });
     const made = await c.createPost!(POST);
     expect(made.link).toBe(`https://${HOST}/blogs/news/wash-a-plush-1`);
@@ -110,7 +110,7 @@ describe("Shopify blog articles", () => {
   });
 
   it("a refused create carries Shopify's message and is not retried", async () => {
-    shop.addBlog({ id: 901, title: "News", handle: "news" });
+    shop.addBlog({ id: 98765432101, title: "News", handle: "news" });
     shop.store.userErrors.HuiArticleCreate = [{ field: ["article", "body"], message: "Body is too long" }];
     const err = await rejects(c.createPost!(POST));
     expect(err.message).toContain("Body is too long");
@@ -118,7 +118,7 @@ describe("Shopify blog articles", () => {
   });
 
   it("won't send a title or handle it would have to change", async () => {
-    shop.addBlog({ id: 901, title: "News", handle: "news" });
+    shop.addBlog({ id: 98765432101, title: "News", handle: "news" });
     await rejects(c.createPost!({ ...POST, title: "Wash <b>a</b> plush" }));
     await rejects(c.createPost!({ ...POST, slug: "Wash a Plush" }));
     expect(operations()).not.toContain("HuiArticleCreate");

@@ -215,14 +215,14 @@ describe("ArticleReview", () => {
   });
 
   it("a Shopify site shows the Blog picker and Approve", async () => {
-    const blogs = [{ id: 901, name: "News" }, { id: 902, name: "Plush care" }];
-    render(<ArticleReview siteId="s1" view={view({ platform: "shopify", categoryId: 902 })} categoryPicker={<CategorySelect platform="shopify" categories={blogs} categoryId={902} />} />);
+    const blogs = [{ id: 98765432101, name: "News" }, { id: 109876543210, name: "Plush care" }];
+    render(<ArticleReview siteId="s1" view={view({ platform: "shopify", categoryId: 109876543210 })} categoryPicker={<CategorySelect platform="shopify" categories={blogs} categoryId={109876543210} />} />);
     const picker = screen.getByRole("combobox", { name: "Blog" }) as HTMLSelectElement;
-    expect(picker.value).toBe("902");
+    expect(picker.value).toBe("109876543210");
     expect([...picker.options].map((o) => [o.value, o.text])).toEqual([
       ["", "Your store's first blog"],
-      ["901", "News"],
-      ["902", "Plush care"],
+      ["98765432101", "News"],
+      ["109876543210", "Plush care"],
     ]);
     expect(screen.queryByRole("combobox", { name: "Category" })).toBeNull();
     expect(screen.queryByText(/WordPress/)).toBeNull();

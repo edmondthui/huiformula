@@ -120,12 +120,15 @@ const field = (fd: FormData, name: string): string => {
   return typeof v === "string" ? v : "";
 };
 
-/** The Edit form's category: empty = WordPress's default (null); undefined when it isn't a valid id. */
+/**
+ * The Edit form's category (Shopify: blog): empty = the default (null); undefined when it isn't a
+ * valid id. Any positive safe integer: Shopify blog ids run to 11–12 digits and more.
+ */
 function categoryField(raw: string): number | null | undefined {
   if (raw.trim() === "") return null;
-  if (!/^[1-9]\d{0,9}$/.test(raw.trim())) return undefined;
+  if (!/^[1-9]\d{0,15}$/.test(raw.trim())) return undefined;
   const id = Number(raw.trim());
-  return id <= 2_147_483_647 ? id : undefined;
+  return Number.isSafeInteger(id) ? id : undefined;
 }
 
 /**
