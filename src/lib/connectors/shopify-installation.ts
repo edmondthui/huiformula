@@ -22,6 +22,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { afterShopifyLinkChange, type StartAudit } from "@/lib/billing/shopify-billing";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
+import { asciiHostName } from "@/lib/crawl/url";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
@@ -78,9 +79,10 @@ const bare = (host: string) => host.toLowerCase().replace(/\.$/, "").replace(/^w
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
 /** A host name as Shopify gives it, lowercased; null for anything that isn't a plain host. */
+/** A plain host name in its ASCII form (an internationalised domain as its `xn--` name); else null. */
 const hostOf = (v: unknown): string | null => {
-  const s = str(v)?.toLowerCase().replace(/\.$/, "") ?? null;
-  return s && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(s) ? s : null;
+  const s = str(v);
+  return s ? asciiHostName(s) : null;
 };
 
 type Installation = typeof shopifyInstallations.$inferSelect;

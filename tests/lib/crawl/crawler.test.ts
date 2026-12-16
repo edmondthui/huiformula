@@ -344,6 +344,31 @@ describe("crawlSite", () => {
     expect(sent.some((s) => s.url.startsWith("https://other.example") || s.url.includes("evil") || s.url.includes("cdn."))).toBe(false);
   });
 
+  it("the cookie's origin is exact: another port and a trailing-dot host go without it; an uppercase host is the same origin", async () => {
+    const S = "https://teddy-shop.com";
+    const sent: { url: string; cookie: string | undefined }[] = [];
+    const routes: Record<string, string> = {
+      [`${S}/`]: html("Home", ["https://teddy-shop.com:8443/p", "https://teddy-shop.com./d", "https://TEDDY-SHOP.com/u"]),
+      "https://teddy-shop.com:8443/p": html("P"),
+      "https://teddy-shop.com./d": html("D"),
+      [`${S}/u`]: html("U"),
+    };
+    const fetchImpl: FetchLike = async (url, init) => {
+      sent.push({ url, cookie: init?.headers?.Cookie });
+      const body = routes[url];
+      return body === undefined
+        ? new Response("not found", { status: 404, headers: { "content-type": "text/plain" } })
+        : new Response(body, { headers: { "content-type": "text/html" } });
+    };
+    await crawlSite(`${S}/`, { ...base, maxPages: 20, fetchImpl, sameOriginHeaders: { Cookie: "storefront_digest=abc" } });
+    for (const s of sent) {
+      const u = new URL(s.url);
+      if (u.port !== "" || u.hostname.endsWith(".")) expect(s.cookie).toBeUndefined();
+    }
+    expect(sent.find((s) => s.url === `${S}/u`)?.cookie).toBe("storefront_digest=abc");
+    expect(sent.filter((s) => s.cookie !== undefined).every((s) => new URL(s.url).origin === S)).toBe(true);
+  });
+
   it("without sameOriginHeaders no Cookie header is sent", async () => {
     const seen: (string | undefined)[] = [];
     const fetchImpl: FetchLike = async (_url, init) => {

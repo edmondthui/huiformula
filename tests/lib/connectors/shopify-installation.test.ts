@@ -181,6 +181,12 @@ describe("linkOptions", () => {
     expect(ids).toEqual([siteId, myshopify].sort());
   });
 
+  it("keeps an internationalised primary domain in its ASCII (xn--) form", async () => {
+    shop.store.shopInfo.primaryHost = "Brand-Nëw.example.";
+    await save();
+    expect((await linkOptions(db, "acc1", SHOP))?.newSiteDomain).toBe("xn--brand-nw-z1a.example");
+  });
+
   it("offers a new site when none matches", async () => {
     shop.store.shopInfo.primaryHost = "brand-new.example";
     await save();

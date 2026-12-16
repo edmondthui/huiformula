@@ -54,6 +54,42 @@ describe("unlockStorefront", () => {
     expect(await unlockStorefront(sf.origin, "nope", sf.fetch)).toEqual({ ok: false, reason: "wrong_password" });
   });
 
+  it("a wrong password answered with the password page again is wrong_password, even with an hCaptcha newsletter form on it", async () => {
+    sf.store.wrongAnswer = "page_with_newsletter";
+    expect(await unlockStorefront(sf.origin, "nope", sf.fetch)).toEqual({ ok: false, reason: "wrong_password" });
+    // A 200 challenge page without the password form is still an error.
+    const fetch: typeof sf.fetch = async (url, init) =>
+      init?.method === "POST"
+        ? new Response(`<html><body><div class="h-captcha" data-sitekey="x"></div></body></html>`, { status: 200, headers: { "content-type": "text/html" } })
+        : sf.fetch(url, init);
+    expect(await unlockStorefront(sf.origin, "nope", fetch)).toEqual({ ok: false, reason: "error" });
+  });
+
+  it("a cookie the unlock reply deletes is not sent back", async () => {
+    const fetch: typeof sf.fetch = async (url, init) => {
+      const res = await sf.fetch(url, init);
+      if (init?.method === "POST") {
+        return new Response(null, {
+          status: 302,
+          headers: [
+            ["location", res.headers.get("location")!],
+            ...res.headers.getSetCookie().map((c): [string, string] => ["set-cookie", c]),
+            ["set-cookie", "_shopify_s=; Max-Age=0; path=/"],
+            ["set-cookie", "_old=gone; Expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/"],
+          ],
+        });
+      }
+      if ((init?.method ?? "GET") === "GET" && new URL(url).pathname === "/") {
+        return new Response(null, {
+          status: 302,
+          headers: [["location", `${sf.origin}/password`], ["set-cookie", "_shopify_s=abc; path=/"], ["set-cookie", "_old=1; path=/"], ["set-cookie", "keep=1; path=/"]],
+        });
+      }
+      return res;
+    };
+    expect(await unlockStorefront(sf.origin, sf.store.password, fetch)).toEqual({ ok: true, cookie: `keep=1; ${sf.cookie}` });
+  });
+
   it("a storefront that isn't locked is not_protected, and no password is sent", async () => {
     sf.store.locked = false;
     expect(await unlockStorefront(sf.origin, sf.store.password, sf.fetch)).toEqual({ ok: false, reason: "not_protected" });
@@ -207,6 +243,24 @@ describe("a Shopify site's crawl", () => {
     await dailyRun();
     expect(new Set(sf.calls.map((c) => c.host))).toEqual(new Set(["teddy-shop.com"]));
     expect(crawl.mock.calls[0]![0]).toBe("https://teddy-shop.com/");
+  });
+
+  it("a store whose connection is in error (token rejected) is still unlocked: the storefront needs no token", async () => {
+    await linkShopify();
+    await db.update(connections).set({ status: "error" }).where(eq(connections.siteId, siteId));
+    await savePassword(sf.store.password);
+    await dailyRun();
+    expect(posts()).toHaveLength(1);
+    expect(crawl.mock.calls[0]![1].sameOriginHeaders).toEqual({ Cookie: sf.cookie });
+  });
+
+  it("an internationalised primary host is unlocked and crawled by its ASCII (xn--) name", async () => {
+    sf = fakeStorefront({ host: "xn--tddy-shop-v4a.com" });
+    await linkShopify("Tëddy-Shop.com");
+    await savePassword(sf.store.password);
+    await dailyRun();
+    expect(new Set(sf.calls.map((c) => c.host))).toEqual(new Set(["xn--tddy-shop-v4a.com"]));
+    expect(posts()).toHaveLength(1);
   });
 
   it("a site without a Shopify connection is crawled as before, even with a stored password", async () => {

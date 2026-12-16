@@ -1,3 +1,4 @@
+import * as cheerio from "cheerio";
 import { eq } from "drizzle-orm";
 import { isShopDomain } from "@/lib/connectors/shopify-oauth";
 import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
@@ -6,7 +7,7 @@ import { connections, shopifyInstallations, siteSettings } from "@/lib/db/schema
 import { DEFAULT_UA, type CrawlOptions, type CrawlResult, type crawlSite } from "./crawler";
 import { readBody } from "./read-body";
 import { safeFetch, type FetchLike } from "./safe-fetch";
-import { normalizeInputUrl } from "./url";
+import { asciiHostName, normalizeInputUrl } from "./url";
 
 /** The run's notice when a Shopify storefront is behind a password HUI doesn't have (or that stopped working). */
 export const STOREFRONT_LOCKED_MESSAGE =
@@ -14,7 +15,6 @@ export const STOREFRONT_LOCKED_MESSAGE =
 
 const UNLOCK_TIMEOUT_MS = 20_000;
 const MAX_PAGE_BYTES = 200_000;
-const PLAIN_HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 /** Signs of a CAPTCHA or bot challenge in place of the password form. HUI never tries to get past one. */
 const CHALLENGE_MARKERS = ["/challenge", "g-recaptcha", "h-captcha", "hcaptcha", "cf-chl", "challenge-platform"];
 
@@ -34,15 +34,48 @@ export function isStorefrontGate(finalUrl: string): boolean {
   return path !== null && path.replace(/\/+$/, "") === "/password";
 }
 
-/** `name=value` of each Set-Cookie of a reply (attributes dropped). */
-function cookiePairs(res: Response): Map<string, string> {
-  const pairs = new Map<string, string>();
+/** A Set-Cookie line that deletes its cookie: an empty value, `Max-Age` of zero or less, or an `Expires` already past. */
+function deletes(value: string, attributes: string[], now: number): boolean {
+  if (value === "") return true;
+  for (const attr of attributes) {
+    const eq = attr.indexOf("=");
+    const name = (eq < 0 ? attr : attr.slice(0, eq)).trim().toLowerCase();
+    const v = eq < 0 ? "" : attr.slice(eq + 1).trim();
+    if (name === "max-age" && /^-?\d+$/.test(v) && Number(v) <= 0) return true;
+    if (name === "expires") {
+      const at = Date.parse(v);
+      if (!Number.isNaN(at) && at <= now) return true;
+    }
+  }
+  return false;
+}
+
+/** `name=value` of each Set-Cookie of a reply (attributes dropped); null for a cookie the reply deletes. */
+function cookiePairs(res: Response, now = Date.now()): Map<string, string | null> {
+  const pairs = new Map<string, string | null>();
   for (const line of res.headers.getSetCookie()) {
-    const pair = line.split(";")[0]!.trim();
+    const [first, ...attributes] = line.split(";");
+    const pair = first!.trim();
     const eq = pair.indexOf("=");
-    if (eq > 0) pairs.set(pair.slice(0, eq), pair.slice(eq + 1));
+    if (eq <= 0) continue;
+    const value = pair.slice(eq + 1);
+    pairs.set(pair.slice(0, eq), deletes(value, attributes, now) ? null : value);
   }
   return pairs;
+}
+
+/** Applies a reply's cookies to the jar: set what it sets, drop what it deletes. */
+function merge(jar: Map<string, string>, from: Map<string, string | null>): void {
+  for (const [k, v] of from) {
+    if (v === null) jar.delete(k);
+    else jar.set(k, v);
+  }
+}
+
+/** True when the page holds Shopify's storefront password form (the gate shown again). */
+function holdsPasswordForm(html: string): boolean {
+  const $ = cheerio.load(html);
+  return $('form input[name="form_type"][value="storefront_password"]').length > 0;
 }
 
 const cookieHeader = (pairs: Map<string, string>) => [...pairs].map(([k, v]) => `${k}=${v}`).join("; ");
@@ -74,10 +107,12 @@ async function discard(res: Response): Promise<void> {
  * `application/x-www-form-urlencoded`, fields `form_type=storefront_password`, `utf8=✓`,
  * `password`. These field names are the standard theme's and must be confirmed on the dev store
  * (plan 11, Task 9). Redirects are never followed. `not_protected`: a plain GET of `/` doesn't
- * redirect to `/password`. `wrong_password`: the reply comes back to `/password` (the page again,
- * or a redirect to it). `ok`: a redirect that leaves `/password` on the same origin and sets at
- * least one cookie. Anything else (network, 5xx, timeout, a CAPTCHA or challenge) is `error`:
- * HUI never tries to solve or get round a challenge.
+ * redirect to `/password`. `wrong_password`: the reply comes back to `/password` (a redirect to
+ * it, or the page again: one that still holds the password form is the gate, even with a theme's
+ * hCaptcha-guarded newsletter form on it). `ok`: a redirect that leaves `/password` on the same
+ * origin and sets at least one cookie. Anything else (network, 5xx, timeout, a CAPTCHA or
+ * challenge in place of the form) is `error`: HUI never tries to solve or get round a challenge.
+ * Cookies a reply deletes are dropped from what goes back.
  *
  * Requests go to `origin` only (the store's storefront origin, through `safeFetch`). The password
  * is never logged, put in a URL or in anything returned, and nothing here throws.
@@ -99,7 +134,8 @@ export async function unlockStorefront(origin: string, password: string, fetch: 
     if (!gate || gate.origin !== base || !isStorefrontGate(gate.href)) return { ok: false, reason: "not_protected" };
 
     // Cookies Shopify set on the way in go back with the form, as a browser would send them.
-    const jar = cookiePairs(probe);
+    const jar = new Map<string, string>();
+    merge(jar, cookiePairs(probe));
     const body = new URLSearchParams({ form_type: "storefront_password", utf8: "✓", password }).toString();
     const res = await request("/password", {
       method: "POST",
@@ -109,6 +145,7 @@ export async function unlockStorefront(origin: string, password: string, fetch: 
 
     if (res.status >= 200 && res.status < 300) {
       const { text } = await readBody(res, MAX_PAGE_BYTES);
+      if (holdsPasswordForm(text)) return { ok: false, reason: "wrong_password" };
       const lower = text.toLowerCase();
       return { ok: false, reason: CHALLENGE_MARKERS.some((m) => lower.includes(m)) ? "error" : "wrong_password" };
     }
@@ -119,8 +156,8 @@ export async function unlockStorefront(origin: string, password: string, fetch: 
     if (isStorefrontGate(next.href)) return { ok: false, reason: "wrong_password" };
     if (CHALLENGE_MARKERS.some((m) => next.pathname.toLowerCase().startsWith(m))) return { ok: false, reason: "error" };
     const earned = cookiePairs(res);
-    if (earned.size === 0) return { ok: false, reason: "error" };
-    for (const [k, v] of earned) jar.set(k, v);
+    if (![...earned.values()].some((v) => v !== null)) return { ok: false, reason: "error" };
+    merge(jar, earned);
     return { ok: true, cookie: cookieHeader(jar) };
   } catch {
     return { ok: false, reason: "error" };
@@ -129,8 +166,10 @@ export async function unlockStorefront(origin: string, password: string, fetch: 
 
 /**
  * The storefront origin of the Shopify store a site is linked to (working or broken, not
- * disconnected): `https://<primary host>`, or `https://<shop>.myshopify.com` when the store has
- * no primary host on record. Null for a site without a live Shopify link.
+ * disconnected): `https://<primary host>` (in its ASCII form, so an internationalised domain is
+ * its `xn--` name), or `https://<shop>.myshopify.com` when the store has no usable primary host on
+ * record. Null for a site without a live Shopify link. A link in `error` counts: its Admin API
+ * token was rejected, but the storefront and its password don't depend on that token.
  */
 export async function storefrontOrigin(db: Db, siteId: string): Promise<{ origin: string; shopDomain: string } | null> {
   const [row] = await db
@@ -139,8 +178,7 @@ export async function storefrontOrigin(db: Db, siteId: string): Promise<{ origin
     .leftJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
     .where(eq(connections.siteId, siteId));
   if (!row || row.platform !== "shopify" || row.status === "disconnected" || !row.shopDomain || !isShopDomain(row.shopDomain)) return null;
-  const primary = row.primaryHost?.toLowerCase() ?? null;
-  const host = primary && PLAIN_HOST.test(primary) ? primary : row.shopDomain.toLowerCase();
+  const host = (row.primaryHost ? asciiHostName(row.primaryHost) : null) ?? row.shopDomain.toLowerCase();
   return { origin: `https://${host}`, shopDomain: row.shopDomain };
 }
 

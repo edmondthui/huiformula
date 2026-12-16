@@ -21,6 +21,25 @@ function stripTrailingDot(host: string): string {
   return host.endsWith(".") ? host.slice(0, -1) : host;
 }
 
+const PLAIN_HOST_NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+
+/**
+ * A bare host name (no port, path, credentials or brackets) as the URL parser writes it:
+ * lowercased, an internationalised name in its ASCII `xn--` form, without a trailing dot. Null
+ * for anything that isn't a plain dotted host name.
+ */
+export function asciiHostName(raw: string): string | null {
+  if (typeof raw !== "string" || raw === "" || /[\s/:?#@[\]\\%]/.test(raw)) return null;
+  let host: string;
+  try {
+    host = new URL(`https://${raw}`).hostname;
+  } catch {
+    return null;
+  }
+  host = stripTrailingDot(host);
+  return PLAIN_HOST_NAME.test(host) ? host : null;
+}
+
 /**
  * Normalizes user input into a crawl start URL. `domain` (registrable domain) is the
  * key for "one free audit per website", so anything that is not a public named host
