@@ -9,8 +9,8 @@
  *   whose handling failed releases its id, so Shopify's retry is handled rather than swallowed;
  * - an uninstall is dated by Shopify's trigger time, so a late delivery never undoes a reinstall;
  * - `shop/redact` deletes only HUI's own rows about the store, never anything in the store, and
- *   only once the app is gone from it (for a store in `error`, a rejected `shop { id }` probe
- *   counts as gone).
+ *   only once the app is gone from it (for a store in `error`, Shopify rejecting its token or its
+ *   refresh token counts as gone).
  *
  * Logs carry an error's name, the topic and the shop only.
  */
@@ -95,10 +95,14 @@ async function handleTopic(db: Db, d: ShopifyDelivery & { topic: ShopifyTopic },
       // HUI keeps no customer data: nothing to send, nothing to delete.
       return "handled";
     case "shop/redact":
-      // Sent after the app was removed. A store still in `error` may have lost its uninstall
-      // webhook: one probe with its stored token, and a rejected token finishes the uninstall
-      // first. A store that answers (reinstalled) is left alone.
-      if ((await probeBrokenInstallation(db, d.shop, fetch, now)) === "rejected") await markUninstalled(db, d.shop, now);
+      // Sent 48 hours after the app was removed. A store still in `error` may have lost its
+      // uninstall webhook: one probe (its access token if in date, else its refresh token), and
+      // a rejection finishes the uninstall of that same installation first (a reinstall that
+      // landed meanwhile is left alone). A store that answers (reinstalled) is left alone.
+      {
+        const probe = await probeBrokenInstallation(db, d.shop, fetch, now);
+        if (probe.result === "rejected") await markUninstalled(db, d.shop, now, { onlyIf: { status: "error", installedAt: probe.installedAt } });
+      }
       return (await redactShop(db, d.shop, d.id)) ? "handled" : "ignored";
   }
 }

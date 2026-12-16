@@ -30,7 +30,7 @@ import { keepAllowedAutoTypes } from "./connections";
 import { shopifyCapabilities } from "./shopify";
 import { shopifyClient } from "./shopify-client";
 import { liveShopifyLink } from "./shopify-links";
-import { missingScopes, normalizeShop, parseScopes, type ShopifyTokens } from "./shopify-oauth";
+import { missingScopes, normalizeShop, parseScopes, refreshShopifyTokens, shopifyApp, type ShopifyTokens } from "./shopify-oauth";
 import { shopifyStoreClient } from "./shopify-tokens";
 import { ConnectorError } from "./types";
 
@@ -315,9 +315,16 @@ export async function unlinkShopifyStore(db: Db, siteId: string, reason?: string
  * disconnected. A store installed again after `at` (or in any state but uninstalled) is left
  * alone. For a store already marked uninstalled the installation row is not written again, but
  * any of its connections still not disconnected are disconnected now: an earlier call that
- * failed after wiping the tokens is finished by the next one. True when anything changed.
+ * failed after wiping the tokens is finished by the next one. `onlyIf` limits it to the
+ * installation a caller probed (same status and installedAt, checked under the lock). True when
+ * anything changed.
  */
-export async function markUninstalled(db: Db, shop: string, at: Date): Promise<boolean> {
+export async function markUninstalled(
+  db: Db,
+  shop: string,
+  at: Date,
+  opts: { onlyIf?: { status: "error"; installedAt: Date } } = {},
+): Promise<boolean> {
   const domain = normalizeShop(shop);
   if (!domain) return false;
   // One transaction holding the installation row (`for update`): the wipe and the disconnects
@@ -331,6 +338,12 @@ export async function markUninstalled(db: Db, shop: string, at: Date): Promise<b
       .where(eq(shopifyInstallations.shopDomain, domain))
       .for("update");
     if (!row) return null;
+    // A caller that decided on one installation (a probe) wipes only that one: a reinstall that
+    // landed since (a new installedAt, or no longer `error`) is left alone.
+    const only = opts.onlyIf;
+    if (only && (row.status !== only.status || row.installedAt.getTime() !== only.installedAt.getTime())) {
+      return { wiped: false, siteIds: [] as string[] };
+    }
     const wipe = row.status !== "uninstalled" && row.installedAt.getTime() <= at.getTime();
     if (wipe) {
       await t
@@ -402,31 +415,52 @@ export async function installationWorks(
 /** A stored access token this close to its end isn't used to probe: an expiring token's 401 proves nothing. */
 const PROBE_MARGIN_MS = 60_000;
 
+/** What `probeBrokenInstallation` found; `installedAt` is the installation the verdict is about. */
+export type ProbeResult = { result: "rejected"; installedAt: Date } | { result: "installed" | "unknown" };
+const UNKNOWN: ProbeResult = { result: "unknown" };
+
 /**
  * For a store in `error` (its token was rejected once and the app may have been removed with the
- * uninstall webhook lost): one `shop { id }` query with the stored access token while it is still
- * in date, never a refresh. `"rejected"`: Shopify refused the token (removing the app revokes it);
- * `"installed"`: the store answered, or refused for another reason; `"unknown"`: not in `error`, or
- * no in-date token to ask with, so nothing is sent. Throws a transient `ConnectorError` when
- * Shopify can't be reached, so the caller can try again later. Reads only, never writes.
+ * uninstall webhook lost): asks Shopify whether HUI is still installed.
+ *
+ * With an in-date access token: one `shop { id }` query with it. Otherwise (the usual case for
+ * `shop/redact`, sent 48 hours after an uninstall, and an `error` row is never kept fresh): the
+ * refresh token (90 days) is exchanged under the installation row's lock, the way the token store
+ * refreshes; Shopify refusing it is authoritative (removing the app revokes it). An accepted
+ * refresh stores the rotated pair at once (the old refresh token died when Shopify answered),
+ * then the new access token is used for the `shop { id }` query.
+ *
+ * `"rejected"`: Shopify refused the token or the refresh; `"installed"`: the store answered, or
+ * refused for another reason; `"unknown"`: not in `error`, nothing in date to ask with, or the
+ * row changed under the lock, so nothing was decided. Throws a transient `ConnectorError` when
+ * Shopify can't be reached, so the caller can try again later.
  */
 export async function probeBrokenInstallation(
   db: Db,
   shop: string,
   fetch: FetchLike = safeFetch,
   now: Date = new Date(),
-): Promise<"rejected" | "installed" | "unknown"> {
+): Promise<ProbeResult> {
   const domain = normalizeShop(shop);
-  if (!domain) return "unknown";
+  if (!domain) return UNKNOWN;
   const install = await getInstallationRow(db, domain);
-  if (!install || install.status !== "error" || !install.accessEnc) return "unknown";
-  if (!install.tokenExpiresAt || install.tokenExpiresAt.getTime() - now.getTime() < PROBE_MARGIN_MS) return "unknown";
+  if (!install || install.status !== "error") return UNKNOWN;
+  const rejected: ProbeResult = { result: "rejected", installedAt: install.installedAt };
+
   let token: string;
-  try {
-    token = decryptSecret(install.accessEnc, SECRET_CONTEXT.shopifyAccessToken(domain));
-  } catch {
-    return "unknown";
+  if (install.accessEnc && install.tokenExpiresAt && install.tokenExpiresAt.getTime() - now.getTime() >= PROBE_MARGIN_MS) {
+    try {
+      token = decryptSecret(install.accessEnc, SECRET_CONTEXT.shopifyAccessToken(domain));
+    } catch {
+      return UNKNOWN;
+    }
+  } else {
+    const refreshed = await refreshBrokenInstallation(db, domain, install.installedAt, fetch, now);
+    if (refreshed === "rejected") return rejected;
+    if (refreshed === null) return UNKNOWN;
+    token = refreshed;
   }
+
   try {
     const client = shopifyClient({
       shopDomain: domain,
@@ -437,12 +471,64 @@ export async function probeBrokenInstallation(
       fetch,
     });
     await client.query(SHOP_CHECK);
-    return "installed";
+    return { result: "installed" };
   } catch (err) {
-    if (err instanceof ConnectorError && err.authFailed) return "rejected";
-    if (err instanceof ConnectorError && !err.transient) return "installed";
+    if (err instanceof ConnectorError && err.authFailed) return rejected;
+    if (err instanceof ConnectorError && !err.transient) return { result: "installed" };
     throw err;
   }
+}
+
+/**
+ * The refresh behind `probeBrokenInstallation`, holding the installation row (`for update`): only
+ * for the same `error` installation the caller read. Returns the new access token (the rotated
+ * pair stored; status and error left as they are), `"rejected"` when Shopify refused the refresh
+ * token, or null when there is nothing to ask with (no app config, no readable or in-date refresh
+ * token, the row changed) or Shopify refused for another reason. Throws when Shopify can't be reached.
+ */
+async function refreshBrokenInstallation(
+  db: Db,
+  domain: string,
+  installedAt: Date,
+  fetch: FetchLike,
+  now: Date,
+): Promise<string | "rejected" | null> {
+  const app = shopifyApp();
+  if (!app) return null;
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(shopifyInstallations)
+      .where(eq(shopifyInstallations.shopDomain, domain))
+      .for("update");
+    if (!row || row.status !== "error" || row.installedAt.getTime() !== installedAt.getTime()) return null;
+    if (!row.refreshEnc || !row.refreshExpiresAt || row.refreshExpiresAt.getTime() <= now.getTime()) return null;
+    let refresh: string;
+    try {
+      refresh = decryptSecret(row.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(domain));
+    } catch {
+      return null;
+    }
+    let tokens: ShopifyTokens;
+    try {
+      tokens = await refreshShopifyTokens(domain, refresh, app, fetch, now);
+    } catch (err) {
+      if (err instanceof ConnectorError && err.authFailed) return "rejected";
+      if (err instanceof ConnectorError && !err.transient) return null;
+      throw err;
+    }
+    await tx
+      .update(shopifyInstallations)
+      .set({
+        accessEnc: encryptSecret(tokens.accessToken, SECRET_CONTEXT.shopifyAccessToken(domain)),
+        refreshEnc: encryptSecret(tokens.refreshToken, SECRET_CONTEXT.shopifyRefreshToken(domain)),
+        tokenExpiresAt: tokens.accessExpiresAt,
+        refreshExpiresAt: tokens.refreshExpiresAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(shopifyInstallations.shopDomain, domain));
+    return tokens.accessToken;
+  });
 }
 
 /**

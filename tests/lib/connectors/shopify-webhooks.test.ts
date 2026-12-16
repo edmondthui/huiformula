@@ -6,6 +6,7 @@ import { connectorForSite } from "@/lib/connectors/registry";
 import { linkShopifyStore, saveInstallation, UNINSTALLED_MESSAGE } from "@/lib/connectors/shopify-installation";
 import { handleShopifyWebhook, type ShopifyDelivery } from "@/lib/connectors/shopify-webhooks";
 import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
 import {
   articles,
@@ -409,14 +410,88 @@ describe("privacy topics", () => {
       expect(await snapshot([redact.id])).toEqual(before);
     });
 
-    it("an expired access token proves nothing: no call, nothing deleted", async () => {
+    // Shopify sends shop/redact 48 hours after the uninstall: by then the access token (1 hour)
+    // has long expired, and an `error` row is never refreshed by the keepalive. The probe asks
+    // with the refresh token instead (90 days), under the installation row's lock.
+    const REDACT_AT = new Date(INSTALLED.getTime() + 48 * HOUR + 5 * MINUTE);
+
+    it("48 h after a lost uninstall: Shopify rejecting the refresh token means the app is gone, so the store is redacted", async () => {
+      await addItem("shopify");
       await breakStore();
+      // Uninstalling revoked both tokens.
+      shop.store.refreshToken = "shprt_fake_issued_after_uninstall";
       shop.store.accessToken = "shpat_fake_issued_after_uninstall";
+      expect(await handle(delivery({ topic: "shop/redact" }), REDACT_AT)).toBe("handled");
+      expect(shop.tokenCalls()).toHaveLength(1);
+      expect(shop.tokenCalls()[0].form).toMatchObject({ grant_type: "refresh_token" });
+      expect(shop.graphqlCalls()).toEqual([]);
+      expect(await installation()).toBeUndefined();
+      expect(await db.select().from(connections)).toEqual([]);
+      expect(await db.select().from(changeItems)).toEqual([]);
+      expect(shop.calls.filter((c) => /mutation/.test(c.document ?? ""))).toEqual([]);
+    });
+
+    it("48 h later on a store that still has HUI: the refresh works, the rotated pair is stored, one shop { id } call, everything kept", async () => {
+      await addItem("shopify");
+      await breakStore();
+      const redact = delivery({ topic: "shop/redact" });
+      expect(await handle(redact, REDACT_AT)).toBe("ignored");
+      expect(shop.tokenCalls()).toHaveLength(1);
+      expect(shop.graphqlCalls().map((c) => c.operation)).toEqual(["HuiShopCheck"]);
+      // Shopify retired the old refresh token when it answered: the new pair must be kept.
+      const row = await installation();
+      expect(row).toMatchObject({ status: "error" });
+      expect(await accessToken()).toBe(shop.store.accessToken);
+      expect(decryptSecret(row.refreshEnc!, SECRET_CONTEXT.shopifyRefreshToken(SHOP))).toBe(shop.store.refreshToken);
+      expect(row.tokenExpiresAt!.getTime()).toBeGreaterThan(REDACT_AT.getTime());
+      expect(await connectionOf(siteId)).toMatchObject({ platform: "shopify" });
+      expect(await db.select().from(changeItems)).toHaveLength(1);
+    });
+
+    it("a refresh token whose own time is up proves nothing: no call, nothing deleted", async () => {
+      await breakStore();
+      await db.update(shopifyInstallations).set({ refreshExpiresAt: new Date(REDACT_AT.getTime() - HOUR) });
       const before = await snapshot();
       const redact = delivery({ topic: "shop/redact" });
-      expect(await handle(redact, new Date(INSTALLED.getTime() + 2 * HOUR))).toBe("ignored");
+      expect(await handle(redact, REDACT_AT)).toBe("ignored");
       expect(shop.calls).toEqual([]);
       expect(await snapshot([redact.id])).toEqual(before);
+    });
+
+    it("48 h later with Shopify's token endpoint unreachable: the delivery fails so Shopify retries it, nothing changed", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await breakStore();
+      const before = await snapshot();
+      const down: FetchLike = async (url, init) =>
+        String(url).includes("/admin/oauth/access_token") ? new Response("unavailable", { status: 503 }) : shop.fetch(url, init);
+      const redact = delivery({ topic: "shop/redact" });
+      await expect(handleShopifyWebhook(db, redact, { fetch: down, now: REDACT_AT })).rejects.toThrow();
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it("a reinstall landing between the probe and the wipe is kept (the wipe re-checks the row it probed)", async () => {
+      await addItem("shopify");
+      await breakStore();
+      shop.store.accessToken = "shpat_fake_issued_after_uninstall";
+      const at = new Date(INSTALLED.getTime() + 30 * MINUTE);
+      const reinstallAt = new Date(INSTALLED.getTime() + 20 * MINUTE);
+      // The probe's shop { id } is rejected; before its answer arrives, the merchant installs again.
+      const racing: FetchLike = async (url, init) => {
+        const res = await shop.fetch(url, init);
+        if (String(url).includes("/graphql.json") && res.status === 401) {
+          shop.store.accessToken = "shpat_fake_reinstalled";
+          await install(reinstallAt);
+        }
+        return res;
+      };
+      const redact = delivery({ topic: "shop/redact" });
+      expect(await handleShopifyWebhook(db, redact, { fetch: racing, now: at })).toBe("ignored");
+      expect(await installation()).toMatchObject({ status: "active" });
+      expect((await installation()).installedAt.getTime()).toBe(reinstallAt.getTime());
+      expect(await accessToken()).toBe("shpat_fake_reinstalled");
+      expect(await connectionOf(siteId)).toMatchObject({ platform: "shopify" });
+      expect((await connectionOf(siteId)).status).not.toBe("disconnected");
+      expect(await db.select().from(changeItems)).toHaveLength(1);
     });
 
     it("Shopify unreachable: the delivery fails so Shopify retries it, nothing deleted", async () => {
