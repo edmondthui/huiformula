@@ -43,6 +43,20 @@ function segmentsOf(path: string): string[] {
 /** Segments after a blog listing name that mean a pagination or taxonomy page, not a post. */
 const TAXONOMY_SEGMENTS = new Set(["page", "tag", "tagged", "category", "categories", "author"]);
 const YEAR_RE = /^(19|20)\d\d$/;
+/** A leading locale segment (Shopify Markets, multilingual WordPress): /fr/, /en-us/, /pt-br/. */
+const LOCALE_RE = /^[a-z]{2}(-[a-z]{2,4})?$/i;
+
+/** Whether `url` sits under the site's base path (always true for a site at its domain root). */
+export function isUnderBase(url: string, siteUrl: string): boolean {
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return false;
+  }
+  const segs = segmentsOf(path);
+  return segmentsOf(pathOf(siteUrl)).every((b, i) => segs[i] === b);
+}
 
 export function pageKind(url: string, siteUrl: string): PageKind {
   let path: string;
@@ -57,6 +71,8 @@ export function pageKind(url: string, siteUrl: string): PageKind {
     if (!base.every((b, i) => segs[i] === b)) return "other";
     segs = segs.slice(base.length);
   }
+  // A locale prefix is the same kind of page as without it; a locale alone is that locale's home.
+  if (segs.length > 0 && LOCALE_RE.test(segs[0])) segs = segs.slice(1);
   if (segs.length === 0) return "home";
   const first = segs[0];
 

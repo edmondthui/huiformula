@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BLOG_LIKE_SQL, IMPROVABLE, isBlogLikePath, pageKind, samePageKey, slugKey } from "@/lib/topics/page-kind";
+import { BLOG_LIKE_SQL, IMPROVABLE, isBlogLikePath, isUnderBase, pageKind, samePageKey, slugKey } from "@/lib/topics/page-kind";
 
 describe("pageKind", () => {
   const site = "https://shop.example/";
@@ -42,6 +42,34 @@ describe("pageKind edge cases", () => {
     expect(pageKind("https://user.github.io/repo/", gh)).toBe("home");
     expect(pageKind("https://user.github.io/repo/blog/x", gh)).toBe("article");
     expect(pageKind("https://user.github.io/other/blog/x", gh)).toBe("other");
+  });
+});
+
+describe("pageKind with a locale prefix (Shopify Markets, WordPress multilingual)", () => {
+  const site = "https://shop.example/";
+  it.each([
+    ["https://shop.example/fr/pages/about", "page"],
+    ["https://shop.example/fr/products/x", "product"],
+    ["https://shop.example/fr/blogs/news/x", "article"],
+    ["https://shop.example/en-us/collections/coffee", "collection"],
+    ["https://shop.example/pt-br/blogs/news/x", "article"],
+    ["https://shop.example/fr", "home"],
+    ["https://shop.example/fr/", "home"],
+  ])("%s -> %s", (url, kind) => expect(pageKind(url, site)).toBe(kind));
+  it("strips the locale after the base path", () => {
+    expect(pageKind("https://user.github.io/repo/de/blog/x", "https://user.github.io/repo/")).toBe("article");
+  });
+});
+
+describe("isUnderBase", () => {
+  it("is true for URLs under the site's base path only", () => {
+    const gh = "https://user.github.io/repo/";
+    expect(isUnderBase("https://user.github.io/repo/", gh)).toBe(true);
+    expect(isUnderBase("https://user.github.io/repo/blog/x", gh)).toBe(true);
+    expect(isUnderBase("https://user.github.io/other/blog/x", gh)).toBe(false);
+    expect(isUnderBase("https://user.github.io/repository/x", gh)).toBe(false);
+    expect(isUnderBase("https://shop.example/anything", "https://shop.example/")).toBe(true);
+    expect(isUnderBase("not a url", gh)).toBe(false);
   });
 });
 
