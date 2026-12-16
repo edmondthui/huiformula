@@ -1,9 +1,12 @@
+import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
-import { deleteStaleInterviews, pruneSiteData } from "@/lib/daily/prune";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import { deleteStaleInterviews, pruneSiteData, shopifyDaily } from "@/lib/daily/prune";
 import type { Db } from "@/lib/db/client";
-import { articles, articleTopics, dailyReadouts, interviewMessages, freeAuditClaims, gscDailyTotals, pageChanges, pageSnapshots, runs, session, sites, user, verification } from "@/lib/db/schema";
+import { articles, articleTopics, connections, shopifyInstallations, shopifyWebhookEvents, dailyReadouts, interviewMessages, freeAuditClaims, gscDailyTotals, pageChanges, pageSnapshots, runs, session, sites, user, verification } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
+import { fakeShopify } from "../../helpers/fake-shopify";
 
 const NOW = new Date("2026-12-13T03:17:00Z");
 const daysAgo = (d: number) => new Date(NOW.getTime() - d * 86_400_000);
@@ -196,5 +199,56 @@ describe("pruneSiteData", () => {
       expect((await db.select().from(articles)).map((a) => a.id)).toEqual([movedOn.id]);
       expect(await db.select().from(interviewMessages).where(eq(interviewMessages.articleId, movedOn.id))).toHaveLength(1);
     });
+  });
+});
+
+describe("shopifyDaily and Shopify webhook events", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+
+  beforeEach(() => {
+    vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("prune refreshes an installation near refresh expiry, re-checks each active Shopify connection and drops old webhook events", async () => {
+    const shop = fakeShopify();
+    vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
+    shop.store.shopInfo.primaryHost = "store.example";
+    await db.insert(shopifyInstallations).values({
+      shopDomain: SHOP,
+      appId: shop.store.clientId,
+      scopes: shop.store.scope,
+      status: "active",
+      installedAt: daysAgo(70),
+      shopPrimaryHost: "old.example",
+      accessEnc: encryptSecret(shop.store.accessToken, SECRET_CONTEXT.shopifyAccessToken(SHOP)),
+      refreshEnc: encryptSecret(shop.store.refreshToken, SECRET_CONTEXT.shopifyRefreshToken(SHOP)),
+      tokenExpiresAt: new Date(NOW.getTime() + 3_000_000),
+      // Ten days left: inside the 30-day keepalive window.
+      refreshExpiresAt: new Date(NOW.getTime() + 10 * 86_400_000),
+    });
+    const s = await addSite("store.example");
+    await db.insert(connections).values({ siteId: s.id, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+    await db.insert(shopifyWebhookEvents).values([
+      { id: "old", topic: "app/uninstalled", shopDomain: SHOP, receivedAt: daysAgo(31) },
+      { id: "new", topic: "app/uninstalled", shopDomain: SHOP, receivedAt: daysAgo(29) },
+    ]);
+
+    await pruneSiteData(db, NOW);
+    expect((await db.select().from(shopifyWebhookEvents)).map((e) => e.id)).toEqual(["new"]);
+    // Pruning alone is database-only.
+    expect(shop.calls).toHaveLength(0);
+
+    const res = await shopifyDaily(db, NOW, shop.fetch);
+    expect(res).toMatchObject({ refreshed: 1, checked: 1 });
+    const install = (await db.select().from(shopifyInstallations))[0];
+    expect(install.refreshExpiresAt!.getTime()).toBeGreaterThan(NOW.getTime() + 80 * 86_400_000);
+    expect(install.shopPrimaryHost).toBe("store.example");
+    expect(shop.tokenCalls()).toHaveLength(1);
+    expect(shop.graphqlCalls().map((c) => c.operation)).toEqual(["HuiShopRefresh"]);
+    expect((await db.select().from(connections))[0].lastCheckedAt).toBeInstanceOf(Date);
   });
 });

@@ -5,7 +5,7 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
 import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
-import { markConnectionError } from "@/lib/connectors/connections";
+import { connectionPlatform, markConnectionError } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import { connectionAuthMessage, writePlatformOf } from "@/lib/connectors/platform-copy";
@@ -172,7 +172,9 @@ export async function refresh(siteId: string, itemId: string, filters?: QueueFil
     result = await refreshItem(db, item.id, connector);
   } catch (err) {
     if (err instanceof ConnectorError && err.authFailed) {
-      await markConnectionError(db, siteId, connectionAuthMessage(connector ? writePlatformOf(connector) : "wordpress"));
+      // No connector built: the connection row says which platform's copy to use.
+      const platform = connector ? writePlatformOf(connector) : await connectionPlatform(db, siteId);
+      await markConnectionError(db, siteId, connectionAuthMessage(platform));
     } else {
       console.error("refresh failed:", err instanceof Error ? err.name : "unknown error");
     }

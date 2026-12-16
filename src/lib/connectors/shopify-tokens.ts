@@ -18,6 +18,7 @@ import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations } from "@/lib/db/schema";
 import { markConnectionError } from "./connections";
 import { connectionStoppedMessage, notConnectedItemMessage, SHOPIFY_RECONNECT_MESSAGE } from "./platform-copy";
+import { shopifyClient, ShopifyError, type ShopifyClient } from "./shopify-client";
 import { isShopDomain, refreshShopifyTokens, shopifyApp } from "./shopify-oauth";
 import { ConnectorError } from "./types";
 
@@ -257,4 +258,37 @@ export async function keepShopifyTokensFresh(
     }
   }
   return { refreshed, failed };
+}
+
+/**
+ * The Admin API client HUI uses for an installed store: tokens from the token store (refreshed
+ * when due, or after a 401). When Shopify still answers 401 to a token it has just issued, the
+ * store can only be reconnected, so the installation (and its site's connection) is marked
+ * broken before the error goes on.
+ */
+export function shopifyStoreClient(
+  db: Db,
+  shopDomain: string,
+  opts: { fetch?: FetchLike; now?: Date; sleep?: (ms: number) => Promise<void> } = {},
+): ShopifyClient {
+  const { fetch } = opts;
+  const client = shopifyClient({
+    shopDomain,
+    getToken: (o) => getShopifyAccessToken(db, shopDomain, { ...o, fetch, now: opts.now }),
+    fetch,
+    sleep: opts.sleep,
+  });
+  return {
+    shopDomain: client.shopDomain,
+    async query<T>(document: string, variables?: Record<string, unknown>): Promise<T> {
+      try {
+        return await client.query<T>(document, variables);
+      } catch (err) {
+        if (err instanceof ShopifyError && err.status === 401 && err.authFailed) {
+          await markInstallationError(db, shopDomain, SHOPIFY_RECONNECT_MESSAGE);
+        }
+        throw err;
+      }
+    },
+  };
 }

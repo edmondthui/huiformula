@@ -1,8 +1,9 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Connector } from "@/lib/connectors/types";
+import { connectionAuthMessage } from "@/lib/connectors/platform-copy";
+import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import type { Db } from "@/lib/db/client";
-import { changeItems, runs, sites } from "@/lib/db/schema";
+import { changeItems, connections, runs, sites } from "@/lib/db/schema";
 import { upsertProposal, type ProposalDraft } from "@/lib/queue/items";
 import { createTestDb } from "../helpers/db";
 
@@ -23,7 +24,12 @@ vi.mock("@trigger.dev/sdk", () => ({
   idempotencyKeys: { create: async (k: string) => `key(${k})` },
   tasks: { trigger },
 }));
-vi.mock("@/lib/connectors/registry", () => ({ connectorForSite: async () => state.connector }));
+vi.mock("@/lib/connectors/registry", () => ({
+  connectorForSite: async () => {
+    if (state.connector instanceof Error) throw state.connector;
+    return state.connector;
+  },
+}));
 
 import { approve, bulkApproveType, markItemDone, proposeNow, refresh, reject, undo } from "@/app/(app)/sites/[siteId]/queue/actions";
 
@@ -222,6 +228,17 @@ describe("reject / bulkApproveType / markItemDone / refresh / undo", () => {
     state.connector = connector;
     await expect(refresh(siteId, id)).rejects.toThrow(queue("refreshed"));
     expect(await row(id)).toMatchObject({ status: "pending", currentValue: "Owner title" });
+  });
+
+  it("a refresh whose connector can't be built gives a Shopify site Shopify's reconnect copy", async () => {
+    const id = await make({ mode: "shopify", target: { url: "https://example.com/products/a", objectType: "product", objectId: 1 } });
+    await db.update(changeItems).set({ status: "stale" }).where(eq(changeItems.id, id));
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    state.connector = new ConnectorError("rejected", { authFailed: true });
+    await expect(refresh(siteId, id)).rejects.toThrow(queue("unreadable"));
+    const conn = (await db.select().from(connections).where(eq(connections.siteId, siteId)))[0];
+    expect(conn.status).toBe("error");
+    expect(conn.lastError).toBe(connectionAuthMessage("shopify"));
   });
 
   it("undo enqueues an undo for an applied WordPress item", async () => {

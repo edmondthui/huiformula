@@ -1,6 +1,6 @@
 import { disconnectWp } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { Button } from "@/components/ui/button";
-import { PLUGIN_MISSING_MESSAGE, type ConnectionSummary } from "@/lib/connectors/connections";
+import { PLUGIN_MISSING_MESSAGE, type ConnectionSummary, type WordPressSummary } from "@/lib/connectors/connections";
 import type { SeoPlugin } from "@/lib/connectors/wordpress";
 import { CHANGE_TYPE_LABEL, CHANGE_TYPES, SITE_WIDE, type ChangeType } from "@/lib/queue/types";
 import { ConnectWpForm } from "./connect-wp-form";
@@ -37,7 +37,7 @@ function formatDate(d: Date | null): string {
 }
 
 /** What the owner should know or do next about an active connection. */
-export function connectionNotes(s: ConnectionSummary): string[] {
+export function connectionNotes(s: WordPressSummary): string[] {
   const notes: string[] = [];
   if (!s.pluginInstalled) notes.push(PLUGIN_MISSING_MESSAGE);
   else if (s.note) notes.push(s.note);
@@ -88,14 +88,16 @@ function DisconnectForm({ siteId }: { siteId: string }) {
  * the form to connect again, and Disconnect.
  */
 export function ConnectionCard({ siteId, siteUrl, summary }: { siteId: string; siteUrl: string; summary: ConnectionSummary | null }) {
-  const live = summary && summary.status !== "disconnected" ? summary : null;
+  // Only a WordPress connection is shown here so far; the Shopify block comes with the link page.
+  const wp = summary?.platform === "wordpress" ? summary : null;
+  const live = wp && wp.status !== "disconnected" ? wp : null;
 
   if (!live) {
     return (
       <div className="space-y-5 rounded-2xl border border-ink-700 bg-ink-900 px-5 py-5">
         <p className="text-sm">{MANUAL_COPY}</p>
         <h3 className="text-sm font-semibold text-fog-100">Connect WordPress</h3>
-        <ConnectWpForm siteId={siteId} defaultUrl={summary?.wpUrl ?? siteUrl} defaultUser={summary?.wpUser ?? ""} />
+        <ConnectWpForm siteId={siteId} defaultUrl={wp?.wpUrl ?? siteUrl} defaultUser={wp?.wpUser ?? ""} />
         <PluginDownload />
       </div>
     );

@@ -1,6 +1,7 @@
 /**
- * A site's WordPress connection: checking it, storing it (password encrypted), and reporting
- * on it without the secret.
+ * A site's connection: checking and storing a WordPress one (password encrypted), and
+ * reporting on either platform's without a secret. Shopify linking lives in
+ * `shopify-installation.ts`.
  */
 import { eq } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
@@ -47,8 +48,8 @@ export type ConnectResult =
   | { ok: true; pluginInstalled: boolean; /** Set when there is something the owner should do next. */ message: string | null }
   | { ok: false; error: string };
 
-export interface ConnectionSummary {
-  platform: "wordpress" | "shopify";
+export interface WordPressSummary {
+  platform: "wordpress";
   status: "active" | "error" | "disconnected";
   wpUrl: string;
   wpUser: string;
@@ -61,6 +62,20 @@ export interface ConnectionSummary {
   /** Something for the owner to do in Settings (for example update the plugin); null when nothing. */
   note: string | null;
 }
+
+export interface ShopifySummary {
+  platform: "shopify";
+  status: "active" | "error" | "disconnected";
+  shopDomain: string;
+  shopName: string | null;
+  capabilities: ChangeType[];
+  lastCheckedAt: Date | null;
+  lastError: string | null;
+  note: string | null;
+}
+
+/** A site's connection as Settings shows it. No field holds a secret. */
+export type ConnectionSummary = WordPressSummary | ShopifySummary;
 
 export interface PluginStatus {
   pluginVersion: string | null;
@@ -301,7 +316,8 @@ export async function connectWordPress(
 
 /**
  * Re-reads the user and `/hui/v1/status` and recomputes `capabilities` (plugin updated, user
- * demoted, a real robots.txt added). Called before a proposal run. A rejected login or lost
+ * demoted, a real robots.txt added); for a Shopify site, the store's name and primary domain
+ * (`refreshShopifyConnection`). Called before a proposal run. A rejected login or lost
  * capabilities mark the connection broken; an unreachable WordPress leaves it as it was.
  * Returns the summary afterwards, or null when the site has no connection.
  */
@@ -312,6 +328,12 @@ export async function refreshConnection(
 ): Promise<ConnectionSummary | null> {
   const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
   if (!row) return null;
+  if (row.platform === "shopify" && row.status === "active") {
+    // Loaded on use: the Shopify module itself builds on this one.
+    const { refreshShopifyConnection } = await import("./shopify-installation");
+    await refreshShopifyConnection(db, siteId, fetch);
+    return getConnectionSummary(db, siteId);
+  }
   if (row.platform !== "wordpress" || row.status !== "active") return getConnectionSummary(db, siteId);
   let password: string;
   try {
@@ -357,8 +379,27 @@ export async function disconnectWordPress(db: Db, siteId: string): Promise<void>
 export async function getConnectionSummary(db: Db, siteId: string): Promise<ConnectionSummary | null> {
   const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
   if (!row) return null;
+  if (row.platform === "shopify") {
+    const shopDomain = row.shopDomain ?? "";
+    const [install] = shopDomain
+      ? await db
+          .select({ shopName: shopifyInstallations.shopName })
+          .from(shopifyInstallations)
+          .where(eq(shopifyInstallations.shopDomain, shopDomain))
+      : [];
+    return {
+      platform: "shopify",
+      status: row.status,
+      shopDomain,
+      shopName: install?.shopName ?? null,
+      capabilities: row.capabilities,
+      lastCheckedAt: row.lastCheckedAt,
+      lastError: row.lastError,
+      note: null,
+    };
+  }
   return {
-    platform: row.platform,
+    platform: "wordpress",
     status: row.status,
     wpUrl: row.wpUrl,
     wpUser: row.wpUser,
@@ -370,6 +411,12 @@ export async function getConnectionSummary(db: Db, siteId: string): Promise<Conn
     lastError: row.lastError,
     note: row.status === "disconnected" ? null : pluginNote(row.pluginVersion),
   };
+}
+
+/** The platform a site's connection row is on (WordPress when it has none): for copy when no connector could be built. */
+export async function connectionPlatform(db: Db, siteId: string): Promise<WritePlatform> {
+  const [row] = await db.select({ platform: connections.platform }).from(connections).where(eq(connections.siteId, siteId));
+  return row?.platform === "shopify" ? "shopify" : "wordpress";
 }
 
 /**

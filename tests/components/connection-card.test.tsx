@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ConnectionSummary } from "@/lib/connectors/connections";
+import type { WordPressSummary } from "@/lib/connectors/connections";
 import type { ChangeType } from "@/lib/queue/types";
 
 const connectWp = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; wpUrl?: string; wpUser?: string }> => ({})));
@@ -22,7 +22,7 @@ const ALL: ChangeType[] = [
   "seo_title", "meta_description", "canonical", "noindex", "schema_jsonld", "slug_change",
   "redirect", "robots_txt", "llms_txt", "site_tagline", "seo_template",
 ];
-const connected = (over: Partial<ConnectionSummary> = {}): ConnectionSummary => ({
+const connected = (over: Partial<WordPressSummary> = {}): WordPressSummary => ({
   platform: "wordpress", status: "active", wpUrl: "https://shop.example", wpUser: "hui",
   pluginInstalled: true, pluginVersion: "1.1.0", seoPlugin: "yoast", capabilities: ALL,
   lastCheckedAt: new Date("2026-12-14T09:00:00Z"), lastError: null, note: null,
@@ -30,7 +30,7 @@ const connected = (over: Partial<ConnectionSummary> = {}): ConnectionSummary => 
 });
 /** The one-click address field is first; the manual form's (inside "instead") second. */
 const addressFields = () => screen.getAllByLabelText("WordPress address") as HTMLInputElement[];
-const card = (summary: ConnectionSummary | null) =>
+const card = (summary: WordPressSummary | null) =>
   render(<ConnectionCard siteId="s1" siteUrl="https://shop.example/" summary={summary} />);
 
 describe("ConnectionCard", () => {

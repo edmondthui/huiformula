@@ -1,14 +1,20 @@
-/** Picks the connector for a site: its active WordPress connection, else the manual connector. */
+/**
+ * Picks the connector for a site: its active WordPress connection, its active Shopify connection
+ * whose installation is active, else the manual connector.
+ */
 import { and, eq } from "drizzle-orm";
 import { readBody } from "@/lib/crawl/read-body";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { canonicalizeLink, isSameSite } from "@/lib/crawl/url";
 import { decryptAndUpgrade, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections } from "@/lib/db/schema";
+import { connections, shopifyInstallations } from "@/lib/db/schema";
 import { SITE_WIDE } from "@/lib/queue/types";
 import { markConnectionError } from "./connections";
 import { manualConnector } from "./manual";
+import { shopifyConnector } from "./shopify";
+import { parseScopes } from "./shopify-oauth";
+import { shopifyStoreClient } from "./shopify-tokens";
 import type { Connector } from "./types";
 import { wordpressConnector } from "./wordpress";
 import { CONNECTOR_USER_AGENT } from "./wp-client";
@@ -50,7 +56,25 @@ export function livePageFetcher(fetch: FetchLike = safeFetch): (url: string) => 
 export async function connectorForSite(db: Db, siteId: string, fetch: FetchLike = safeFetch): Promise<Connector> {
   const manual = () => manualConnector(livePageFetcher(fetch));
   const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
-  if (!row || row.platform !== "wordpress" || row.status !== "active") return manual();
+  if (!row || row.status !== "active") return manual();
+  if (row.platform === "shopify") {
+    const shopDomain = row.shopDomain;
+    if (!shopDomain) return manual();
+    const [install] = await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain));
+    if (!install || install.status !== "active") return manual();
+    return shopifyConnector(
+      {
+        shopDomain,
+        primaryHost: install.shopPrimaryHost ?? shopDomain,
+        shopName: install.shopName ?? shopDomain,
+        scopes: parseScopes(install.scopes ?? ""),
+        capabilities: row.capabilities,
+      },
+      // Tokens come from the token store; a 401 Shopify keeps giving after a refresh marks the store.
+      shopifyStoreClient(db, shopDomain, { fetch }),
+    );
+  }
+  if (row.platform !== "wordpress") return manual();
   let opened: { plain: string; upgraded: string | null };
   try {
     opened = decryptAndUpgrade(row.secretEnc, SECRET_CONTEXT.wpPassword(siteId));

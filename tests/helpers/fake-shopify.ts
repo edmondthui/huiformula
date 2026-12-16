@@ -97,6 +97,8 @@ export interface FakeStore {
   objects: Map<string, FakeObject>;
   /** What the store keeps of a body it is sent (a store that changes HTML on save); null keeps it as sent. */
   bodyFilter: ((html: string) => string) | null;
+  /** What `shop { … }` answers (`HuiShopIdentity`, `HuiShopCheck`, `HuiShopRefresh`). */
+  shopInfo: { id: string; name: string; myshopifyDomain: string; primaryHost: string };
   /** Free space for the objects later tasks keep. */
   data: Record<string, unknown>;
 }
@@ -153,6 +155,12 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     userErrors: {},
     objects: new Map<string, FakeObject>(),
     bodyFilter: null,
+    shopInfo: {
+      id: "gid://shopify/Shop/1",
+      name: "HUI Dev Test",
+      myshopifyDomain: opts.shop ?? "hui-dev-test.myshopify.com",
+      primaryHost: "hui-dev-test.example",
+    },
     data: {},
   };
   const calls: FakeShopifyCall[] = [];
@@ -287,6 +295,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
 
   registerConnectorOperations(handlers);
   registerContentOperations(handlers);
+  registerShopOperations(handlers);
 
   return {
     fetch,
@@ -330,6 +339,19 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     tokenCalls: () => calls.filter((c) => c.kind === "oauth"),
     graphqlCalls: () => calls.filter((c) => c.kind === "graphql"),
   };
+}
+
+/** The store itself: who it is (`saveInstallation`), a check that the token works, and a re-read of its name and domain. */
+function registerShopOperations(handlers: Map<string, FakeOperationHandler>): void {
+  const shop: FakeOperationHandler = ({ store }) => ({
+    shop: {
+      id: store.shopInfo.id,
+      name: store.shopInfo.name,
+      myshopifyDomain: store.shopInfo.myshopifyDomain,
+      primaryDomain: { host: store.shopInfo.primaryHost },
+    },
+  });
+  for (const name of ["HuiShopIdentity", "HuiShopCheck", "HuiShopRefresh"]) handlers.set(name, shop);
 }
 
 /** `handle:<h>` as Shopify's search reads it: a prefix match on the handle, so `about` also finds `about-us`. */

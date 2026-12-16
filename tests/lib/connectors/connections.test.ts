@@ -17,6 +17,7 @@ import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
 import { AUTH_MESSAGE, FIREWALL_MESSAGE } from "@/lib/connectors/wp-client";
 import { createTestDb } from "../../helpers/db";
+import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 import { fakeWordPress } from "../../helpers/fake-wp";
 
 let db: Db;
@@ -515,5 +516,71 @@ describe("settleWpUrl", () => {
     expect(await settleWpUrl(keep, answer(301, "https://www.shop.example:8443/wp-json/"))).toBe(keep);
     expect(await settleWpUrl(keep, answer(302, "/wp-json/?x=1"))).toBe(keep);
     expect(await settleWpUrl(keep, async () => { throw new Error("offline"); })).toBe(keep);
+  });
+});
+
+describe("a Shopify connection", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  let shop: FakeShopify;
+
+  beforeEach(async () => {
+    shop = fakeShopify();
+    vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
+    shop.store.shopInfo.primaryHost = "shop.example";
+    const now = new Date();
+    await db.insert(shopifyInstallations).values({
+      shopDomain: SHOP,
+      appId: shop.store.clientId,
+      scopes: shop.store.scope,
+      status: "active",
+      installedAt: now,
+      shopName: "HUI Dev Test",
+      shopPrimaryHost: "shop.example",
+      accessEnc: encryptSecret(shop.store.accessToken, SECRET_CONTEXT.shopifyAccessToken(SHOP)),
+      refreshEnc: encryptSecret(shop.store.refreshToken, SECRET_CONTEXT.shopifyRefreshToken(SHOP)),
+      tokenExpiresAt: new Date(now.getTime() + 3600_000),
+      refreshExpiresAt: new Date(now.getTime() + 80 * 86_400_000),
+    });
+    await db.insert(connections).values({
+      siteId,
+      platform: "shopify",
+      status: "active",
+      shopDomain: SHOP,
+      secretEnc: "",
+      capabilities: ["seo_title"],
+    });
+  });
+
+  it("refreshConnection re-checks it through Shopify and summarizes it", async () => {
+    shop.store.shopInfo.name = "Renamed";
+    const summary = await refreshConnection(db, siteId, shop.fetch);
+    expect(shop.graphqlCalls().map((c) => c.operation)).toEqual(["HuiShopRefresh"]);
+    expect(summary).toMatchObject({ platform: "shopify", status: "active", shopDomain: SHOP, shopName: "Renamed" });
+    expect(summary!.lastCheckedAt).toBeInstanceOf(Date);
+  });
+
+  it("a 401 after a successful token refresh marks the installation and the connection broken", async () => {
+    shop.addObject({ type: "product", id: 7, handle: "bear" });
+    // Shopify refuses every token, even the one a refresh just issued.
+    shop.setIntercept((call) => (call.kind === "graphql" ? new Response("{}", { status: 401 }) : undefined));
+    const c = await connectorForSite(db, siteId, shop.fetch);
+    expect(c.platform).toBe("shopify");
+    await expect(c.resolve("https://shop.example/products/bear")).rejects.toMatchObject({ authFailed: true });
+    expect(shop.tokenCalls()).toHaveLength(1);
+    const install = (await db.select().from(shopifyInstallations))[0];
+    expect(install.status).toBe("error");
+    expect(install.lastError).not.toContain(shop.store.accessToken);
+    expect((await row()).status).toBe("error");
+    expect((await connectorForSite(db, siteId, shop.fetch)).platform).toBe("manual");
+  });
+
+  it("a transient Shopify error marks nothing", async () => {
+    shop.addObject({ type: "product", id: 7, handle: "bear" });
+    shop.store.graphqlStatuses.push(503);
+    const c = await connectorForSite(db, siteId, shop.fetch);
+    await expect(c.resolve("https://shop.example/products/bear")).rejects.toMatchObject({ transient: true });
+    expect((await db.select().from(shopifyInstallations))[0].status).toBe("active");
+    expect((await row()).status).toBe("active");
   });
 });

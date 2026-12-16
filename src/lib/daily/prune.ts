@@ -1,7 +1,11 @@
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
+import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
+import { refreshShopifyConnection, SHOPIFY_RECHECK_LIMIT } from "@/lib/connectors/shopify-installation";
+import { keepShopifyTokensFresh } from "@/lib/connectors/shopify-tokens";
 import type { Db } from "@/lib/db/client";
 import {
   articles,
+  connections,
   dailyReadouts,
   freeAuditClaims,
   gscDailyTotals,
@@ -10,6 +14,7 @@ import {
   pageSnapshots,
   runs,
   session,
+  shopifyWebhookEvents,
   verification,
 } from "@/lib/db/schema";
 
@@ -22,6 +27,8 @@ const TRANSCRIPT_RETENTION_DAYS = 90;
 const GSC_TOTALS_RETENTION_DAYS = 480;
 /** Free audit claims hold the requester's IP address: kept 12 months. */
 const CLAIMS_RETENTION_DAYS = 365;
+/** Handled Shopify webhook ids: Shopify retries a delivery for up to 48 hours, so 30 days is plenty. */
+const WEBHOOK_EVENTS_RETENTION_DAYS = 30;
 
 /**
  * Audit runs whose snapshots are kept: each site's 2 most recent audit runs, by when they started
@@ -84,13 +91,24 @@ async function untilEmpty(deleteBatch: () => Promise<number>): Promise<number> {
  * reads them), page changes and daily readouts older than 90 days (keeping each site's latest
  * readout), Search Console daily totals older than 480 days, free audit claims older than 12 months,
  * Better Auth sessions and verification tokens that have expired, interview transcripts of articles
- * published more than 90 days ago (the article row stays), and unfinished interviews untouched for
- * 90 days (deleted with their article row, which frees the topic).
+ * published more than 90 days ago (the article row stays), unfinished interviews untouched for
+ * 90 days (deleted with their article row, which frees the topic), and handled Shopify webhook ids
+ * older than 30 days. Database only: the Shopify calls are `shopifyDaily`'s.
  */
 export async function pruneSiteData(
   db: Db,
   now: Date,
-): Promise<{ snapshots: number; changes: number; readouts: number; claims: number; sessions: number; verifications: number; transcripts: number; interviews: number }> {
+): Promise<{
+  snapshots: number;
+  changes: number;
+  readouts: number;
+  claims: number;
+  sessions: number;
+  verifications: number;
+  transcripts: number;
+  interviews: number;
+  webhookEvents: number;
+}> {
   const cutoff = (days: number) => new Date(now.getTime() - days * DAY_MS);
 
   const snapshots = await untilEmpty(async () => {
@@ -206,5 +224,50 @@ export async function pruneSiteData(
     if (deleted === 0) break;
   }
 
-  return { snapshots, changes, readouts, claims, sessions, verifications, transcripts, interviews };
+  const webhookCutoff = cutoff(WEBHOOK_EVENTS_RETENTION_DAYS);
+  const webhookEvents = await untilEmpty(async () => {
+    const rows = await db
+      .delete(shopifyWebhookEvents)
+      .where(
+        inArray(
+          shopifyWebhookEvents.id,
+          db.select({ id: shopifyWebhookEvents.id }).from(shopifyWebhookEvents).where(lt(shopifyWebhookEvents.receivedAt, webhookCutoff)).limit(BATCH),
+        ),
+      )
+      .returning({ id: shopifyWebhookEvents.id });
+    return rows.length;
+  });
+
+  return { snapshots, changes, readouts, claims, sessions, verifications, transcripts, interviews, webhookEvents };
+}
+
+/**
+ * The daily Shopify upkeep, run by the prune task after `pruneSiteData`: refreshes tokens whose
+ * refresh token ends within 30 days (`keepShopifyTokensFresh`), then re-checks active Shopify
+ * connections, least recently checked first and at most `SHOPIFY_RECHECK_LIMIT` per run (the
+ * worker's daily Admin API call). One store's failure never stops the rest; logs carry an
+ * error's name only.
+ */
+export async function shopifyDaily(
+  db: Db,
+  now: Date,
+  fetch: FetchLike = safeFetch,
+): Promise<{ refreshed: number; failed: number; checked: number }> {
+  const { refreshed, failed } = await keepShopifyTokensFresh(db, now, fetch);
+  const due = await db
+    .select({ siteId: connections.siteId })
+    .from(connections)
+    .where(and(eq(connections.platform, "shopify"), eq(connections.status, "active")))
+    .orderBy(sql`${connections.lastCheckedAt} asc nulls first`, asc(connections.siteId))
+    .limit(SHOPIFY_RECHECK_LIMIT);
+  let checked = 0;
+  for (const { siteId } of due) {
+    try {
+      await refreshShopifyConnection(db, siteId, fetch, now);
+      checked += 1;
+    } catch (err) {
+      console.error(`shopify daily check failed: ${err instanceof Error ? err.name : "unknown error"}`);
+    }
+  }
+  return { refreshed, failed, checked };
 }
