@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "HUIbot | HUI" };
 
 export default function BotPage() {
   return (
-    <LegalPage title="HUIbot">
+    <LegalPage title="HUIbot" updated="December 14, 2026">
       <p>
         HUIbot is the crawler behind HUI&apos;s automated SEO audits. It only fetches public pages, and only when someone asks HUI to
         audit that site. It does not crawl the web at large.

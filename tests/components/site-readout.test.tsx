@@ -42,6 +42,22 @@ describe("DailyReadoutView", () => {
     expect(screen.getByText(/could not reach your site/i)).toBeInTheDocument();
   });
 
+  it("a password-locked storefront's headline says so and points to Settings, not a blocked crawler", () => {
+    const LOCKED = "This store's storefront is behind a password. Enter the storefront password (Shopify admin → Online Store → Preferences) so HUI can read your pages.";
+    const { unmount } = render(
+      <DailyReadoutView
+        readout={readout({ reachability: "blocked", notMeasured: [{ what: "Site checks", reason: LOCKED }], score: { score: null, partial: true, categories, carried: [] } })}
+      />,
+    );
+    expect(screen.getByText(/storefront is password-protected/i)).toBeInTheDocument();
+    expect(screen.getByText(/storefront is password-protected/i).textContent).toMatch(/Settings/);
+    expect(screen.queryByText(/blocked HUI's crawler/)).toBeNull();
+    unmount();
+    // Any other block keeps its headline.
+    render(<DailyReadoutView readout={readout({ reachability: "blocked", score: { score: null, partial: true, categories, carried: [] } })} />);
+    expect(screen.getByText(/blocked HUI's crawler/)).toBeInTheDocument();
+  });
+
   it("lists articles ready as links to the article page, and nothing when absent", () => {
     const { unmount } = render(<DailyReadoutView readout={readout()} siteId="s1" />);
     expect(screen.queryByText(/New article ready/)).toBeNull();

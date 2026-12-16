@@ -240,6 +240,7 @@ export async function SettingsContent({
                   articlePublishStatus={writing.articlePublishStatus}
                   articleLanguage={writing.articleLanguage}
                   detectedLanguage={detectedLanguage}
+                  shopify={!!shop}
                 />
               </Section>
               <Section title="Voice and story" description="HUI reads both before every article. Edit them any time.">

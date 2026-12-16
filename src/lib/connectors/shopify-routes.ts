@@ -30,8 +30,19 @@ export function cookieValue(req: Request, name: string): string | undefined {
   return undefined;
 }
 
-/** HUI's own address: the configured one, else the request's (development). */
-export const appBase = (req: Request) => process.env.BETTER_AUTH_URL || new URL(req.url).origin;
+/**
+ * HUI's own address: the configured `BETTER_AUTH_URL`, else the request's origin in development.
+ * Null in production without it: a redirect URI is never built from a request's Host header, so
+ * the route answers 503 (`NOT_CONFIGURED`).
+ */
+export function appBase(req: Request): string | null {
+  const configured = process.env.BETTER_AUTH_URL?.trim();
+  if (configured) return configured;
+  return process.env.NODE_ENV === "production" ? null : new URL(req.url).origin;
+}
+
+/** The answer when HUI's own address isn't configured in production. */
+export const NOT_CONFIGURED = "HUI for Shopify isn't available right now.";
 
 /** A plain-text answer that sets no cookie (bad or unsigned request, app not configured). */
 export const plain = (status: number, text: string) =>

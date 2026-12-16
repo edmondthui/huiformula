@@ -8,8 +8,9 @@ import { Button } from "@/components/ui/button";
 export const INTERVIEW_HELP = "Off means HUI drafts one article a day from your accepted topics.";
 
 /**
- * Settings → Writing: interview first or draft by itself, what Approve creates in WordPress, and
- * the article language (empty = the site's own, shown as the placeholder).
+ * Settings → Writing: interview first or draft by itself, what Approve creates (a WordPress draft,
+ * or on a Shopify store a hidden blog post), and the article language (empty = the site's own,
+ * shown as the placeholder).
  */
 export function WritingSettings({
   siteId,
@@ -17,12 +18,15 @@ export function WritingSettings({
   articlePublishStatus,
   articleLanguage,
   detectedLanguage,
+  shopify = false,
 }: {
   siteId: string;
   interviewsEnabled: boolean;
   articlePublishStatus: "draft" | "publish";
   articleLanguage: string | null;
   detectedLanguage: string;
+  /** The site is linked to a Shopify store: "draft" means a hidden blog post there. */
+  shopify?: boolean;
 }) {
   const [, action, pending] = useActionState(async (_prev: null, formData: FormData) => {
     await saveWritingSettings(siteId, {
@@ -45,7 +49,7 @@ export function WritingSettings({
       <div className="space-y-1.5">
         <label htmlFor="article-publish-status" className="block text-sm font-medium text-fog-100">When you approve an article</label>
         <select id="article-publish-status" name="articlePublishStatus" defaultValue={articlePublishStatus} className={`${SELECT} w-full sm:w-72`}>
-          <option value="draft">Save as a WordPress draft</option>
+          <option value="draft">{shopify ? "Save as a hidden blog post" : "Save as a WordPress draft"}</option>
           <option value="publish">Publish right away</option>
         </select>
       </div>

@@ -152,6 +152,12 @@ export async function saveInstallation(
     installedAt: now,
     uninstalledAt: null,
     lastError: null,
+    // A new grant (a reinstall, maybe after a lost uninstall webhook) asks the Partner API afresh:
+    // no stored plan answer and no recent attempt, so the next check goes out at once.
+    billingStatus: "none" as const,
+    billingPlan: null,
+    billingCheckedAt: null,
+    billingAttemptedAt: null,
     updatedAt: new Date(),
   };
   await db

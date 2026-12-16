@@ -17,12 +17,22 @@ const state = vi.hoisted(() => ({
   db: null as unknown,
   fetch: null as unknown,
   session: vi.fn(async () => null),
+  saveThrows: false,
 }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: state.session }));
 vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
   const orig = await importOriginal<typeof import("@/lib/crawl/safe-fetch")>();
   return { ...orig, safeFetch: ((url, init) => (state.fetch as FetchLike)(url, init)) as FetchLike };
+});
+
+vi.mock("@/lib/connectors/shopify-installation", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@/lib/connectors/shopify-installation")>();
+  return {
+    ...orig,
+    saveInstallation: (...args: Parameters<typeof orig.saveInstallation>) =>
+      state.saveThrows ? Promise.reject(new TypeError("database down")) : orig.saveInstallation(...args),
+  };
 });
 
 import { GET } from "@/app/api/shopify/callback/route";
@@ -40,6 +50,7 @@ beforeEach(async () => {
   shop = fakeShopify();
   state.fetch = shop.fetch;
   state.session.mockClear();
+  state.saveThrows = false;
   vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
   vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
 });
@@ -154,6 +165,25 @@ describe("GET /api/shopify/callback", () => {
     for (const args of error.mock.calls) {
       const line = args.map(String).join(" ");
       for (const secret of [code, hmac, shop.store.clientSecret, shop.store.accessToken]) expect(line).not.toContain(secret);
+    }
+    error.mockRestore();
+  });
+
+  it("a thrown saveInstallation is a failed install, not a raw 500, and logs name and shop only", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    state.saveThrows = true;
+    const { code, hmac, res } = callback();
+    const r = await res;
+    expect(r.status).toBe(303);
+    expect(r.headers.get("location")).toBe("https://huiformula.com/shopify/link?problem=failed");
+    expectStateCleared(r);
+    expect(cookieOf(r, SHOPIFY_PASS_COOKIE)).toBeNull();
+    const lines = error.mock.calls.map((c) => c.map(String).join(" "));
+    expect(lines.some((l) => l.includes("TypeError") && l.includes(SHOP))).toBe(true);
+    for (const l of lines) {
+      expect(l).not.toContain(code);
+      expect(l).not.toContain(hmac);
+      expect(l).not.toContain("shpat_");
     }
     error.mockRestore();
   });

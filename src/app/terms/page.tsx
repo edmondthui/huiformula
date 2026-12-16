@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "Terms of Service | HUI" };
 
 export default function TermsPage() {
   return (
-    <LegalPage title="Terms of Service">
+    <LegalPage title="Terms of Service" updated="December 14, 2026">
       <p>
         These terms govern your use of HUI, a service operated by Post-Earth Holdings LLC, a New Jersey limited liability company (&quot;we&quot;, &quot;us&quot;), at huiformula.com. By creating an account or using HUI you
         agree to them and to our <Link href="/privacy">Privacy Policy</Link>.

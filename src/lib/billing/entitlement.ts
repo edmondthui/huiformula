@@ -1,5 +1,4 @@
 import { and, desc, eq, inArray, ne, notInArray, sql, type SQL } from "drizzle-orm";
-import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { isBetaUser } from "@/lib/beta";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
@@ -74,13 +73,15 @@ export async function getAccountEntitlementById(db: Db, accountId: string): Prom
 }
 
 /**
- * True (as SQL) when the site in `siteId` is linked to a store whose HUI plan in Shopify is active:
- * a live Shopify connection (not disconnected) whose installation's `billingStatus` is `active`
- * (what the Partner API last said). For use inside other queries.
+ * True (as SQL) when the row's site (`"sites"."id"`, so the query must select from `sites`) is
+ * linked to a store whose HUI plan in Shopify is active: a live Shopify connection (not
+ * disconnected) whose installation's `billingStatus` is `active` (what the Partner API last said).
+ * For use inside other queries.
  */
-export function shopifyPlanActiveSql(siteId: AnyPgColumn): SQL {
-  // Qualified by hand: Drizzle renders columns unqualified in a single-table select.
-  return sql`exists (select 1 from "connections" c inner join "shopify_installations" i on i.shop_domain = c.shop_domain where c.site_id = ${siteId} and c.platform = 'shopify' and c.status <> 'disconnected' and i.billing_status = 'active')`;
+export function shopifyPlanActiveSql(): SQL {
+  // Qualified by hand: Drizzle renders `sites.id` as a bare "id" in a single-table select, which
+  // inside this subquery would bind to the connection's own id.
+  return sql`exists (select 1 from "connections" c inner join "shopify_installations" i on i.shop_domain = c.shop_domain where c.site_id = "sites"."id" and c.platform = 'shopify' and c.status <> 'disconnected' and i.billing_status = 'active')`;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

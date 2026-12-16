@@ -265,6 +265,23 @@ describe("a HUI key problem is not the store's fault", () => {
     }
   });
 
+  it("a token HUI can't decrypt is logged by error name and shop, nothing secret", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await install(shop, { tokenExpiresAt: new Date(NOW.getTime() + 30 * MINUTE) });
+    await link();
+    const enc = (await installation()).accessEnc;
+    breakKey();
+    await getShopifyAccessToken(db, SHOP, { fetch: shop.fetch, now: NOW }).catch(() => undefined);
+    const lines = error.mock.calls.map((c) => c.map(String).join(" "));
+    expect(lines.some((l) => l.includes(SHOP) && /token decrypt failed/.test(l))).toBe(true);
+    for (const l of lines) {
+      expect(l).not.toContain(enc);
+      expect(l).not.toContain("shpat_");
+      expect(l).not.toContain("shprt_");
+    }
+    error.mockRestore();
+  });
+
   it("keepalive with a broken key marks nothing", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     await install(shop, { refreshExpiresAt: new Date(NOW.getTime() + DAY) });

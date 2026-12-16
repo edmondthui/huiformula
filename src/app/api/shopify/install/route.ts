@@ -8,7 +8,7 @@ import {
   shopifyRedirectUri,
   verifyQueryHmac,
 } from "@/lib/connectors/shopify-oauth";
-import { appBase, plain, seeOther, setStateCookie, setStorePass, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
+import { appBase, NOT_CONFIGURED, plain, seeOther, setStateCookie, setStorePass, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
 import { db } from "@/lib/db/client";
 
 /**
@@ -30,6 +30,7 @@ export async function GET(req: Request): Promise<Response> {
     return plain(400, "This request didn't come from Shopify.");
   }
   const base = appBase(req);
+  if (!base) return plain(503, NOT_CONFIGURED);
 
   const { works, installedAt } = await installationWorks(db, shop);
   if (works && installedAt) {

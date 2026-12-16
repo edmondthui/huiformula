@@ -38,13 +38,15 @@ type Installation = typeof shopifyInstallations.$inferSelect;
 
 /**
  * The stored secret; null when the row holds none. A blob that is there but won't decrypt is
- * HUI's key problem, not Shopify's answer: transient, and never a reason to mark the store.
+ * HUI's key problem, not Shopify's answer: transient, and never a reason to mark the store. It is
+ * logged (the error's name and the shop only) so a store stuck on a bad blob is visible.
  */
-function open(enc: string | null, context: string): string | null {
+function open(enc: string | null, context: string, shopDomain: string): string | null {
   if (!enc) return null;
   try {
     return decryptSecret(enc, context);
-  } catch {
+  } catch (err) {
+    console.error(`shopify token decrypt failed: ${err instanceof Error ? err.name : "unknown error"} ${shopDomain}`);
     throw new ConnectorError(HUI_SIDE_MESSAGE, { transient: true });
   }
 }
@@ -93,12 +95,12 @@ async function tokenUnderLock(
       .for("update");
     if (!row || row.status !== "active") throw new ConnectorError(notConnectedItemMessage("shopify"));
 
-    const access = open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain));
+    const access = open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain), shopDomain);
     if (access !== null && !expiring(row, now) && !mustRefresh(row, access)) return { token: access, refreshed: false };
 
     const app = shopifyApp();
     if (!app) throw new ConnectorError(HUI_SIDE_MESSAGE, { transient: true });
-    const refresh = open(row.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(shopDomain));
+    const refresh = open(row.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(shopDomain), shopDomain);
     // No refresh token (with no recorded expiry: a legacy non-expiring token) is treated as broken: the callback always sends `expiring=1`, so HUI never stores one.
     if (refresh === null || (row.refreshExpiresAt && row.refreshExpiresAt.getTime() <= now.getTime())) {
       throw new RefreshRejected(reconnect(), row.refreshEnc);
@@ -166,7 +168,7 @@ export async function getShopifyAccessToken(
     const [row] = await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain));
     if (!row || row.status !== "active") throw new ConnectorError(notConnectedItemMessage("shopify"));
     if (!expiring(row, now)) {
-      const access = open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain));
+      const access = open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain), shopDomain);
       if (access !== null) return access;
     }
   }

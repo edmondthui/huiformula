@@ -81,6 +81,8 @@ describe("Settings tab", () => {
     expect((screen.getByRole("button", { name: "Remove this site" }) as HTMLButtonElement).disabled).toBe(true);
     const sections = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
     expect(sections).toEqual(["Connection", "AI key", "Automatic fixes", "Writing", "Voice and story", "Search Console", "Remove site"]);
+    // A site that isn't on Shopify keeps the WordPress wording.
+    expect(screen.getByRole("option", { name: "Save as a WordPress draft" })).toBeTruthy();
   });
 
   it("shows the writing settings with the stored values, the detected language and the voice files", async () => {
@@ -229,6 +231,13 @@ describe("Settings for a Shopify-connected site", () => {
     await page();
     expect(screen.getByRole("heading", { name: "Remove site" })).toBeTruthy();
     expect(screen.getByText(/This doesn.t remove the HUI app from your Shopify store or cancel its Shopify charge\. Do that in Shopify admin → Apps\./)).toBeTruthy();
+  });
+
+  it("Writing settings on a paid store say a hidden blog post, not a WordPress draft", async () => {
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: new Date() });
+    await page();
+    expect(screen.getByRole("option", { name: "Save as a hidden blog post" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Save as a WordPress draft" })).toBeNull();
   });
 
   it("Settings still renders when the plan re-check fails", async () => {

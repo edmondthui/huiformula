@@ -3,6 +3,7 @@ import type { PageChange } from "@/lib/daily/diff";
 import type { DailyReadout, GscHeadline } from "@/lib/daily/readout-types";
 import type { SiteView } from "@/lib/daily/view";
 import { AUTOPILOT_SKIP_COPY } from "@/lib/articles/types";
+import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { CHANGE_TYPE_LABEL } from "@/lib/queue/types";
 import { CATEGORY_LABEL, CATEGORY_ORDER } from "@/components/report/labels";
 import { Metric } from "@/components/report/metric";
@@ -19,6 +20,9 @@ export function formatDate(at: string): string {
   if (!day) return at;
   return new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" });
 }
+
+/** A password-protected Shopify storefront: a block, but the merchant's fix is in Settings. */
+export const LOCKED_NO_SCORE_REASON = "Your storefront is password-protected, so no checks ran. Add the storefront password in Settings so HUI can read your pages.";
 
 const NO_SCORE_REASON: Record<DailyReadout["reachability"], string> = {
   ok: "HUI could not measure enough of this site to give a score.",
@@ -71,7 +75,16 @@ function splitKey(key: string): { code: string; url: string | null } {
   return i === -1 ? { code: key, url: null } : { code: key.slice(0, i), url: key.slice(i + 1) || null };
 }
 
-export function ScoreSummary({ score, reachability }: { score: DailyReadout["score"]; reachability: DailyReadout["reachability"] }) {
+export function ScoreSummary({
+  score,
+  reachability,
+  locked = false,
+}: {
+  score: DailyReadout["score"];
+  reachability: DailyReadout["reachability"];
+  /** Blocked by a storefront password (the readout recorded STOREFRONT_LOCKED_MESSAGE). */
+  locked?: boolean;
+}) {
   const value = score.score;
   const carriedBy = new Map(score.carried.map((c) => [c.category, c.from]));
   return (
@@ -86,7 +99,7 @@ export function ScoreSummary({ score, reachability }: { score: DailyReadout["sco
             <ScoreRing value={null} size={112} />
             <div className="max-w-56">
               <p className="text-xl font-semibold text-fog-100">No score today</p>
-              <p className="mt-1 text-sm text-fog-400">{NO_SCORE_REASON[reachability]}</p>
+              <p className="mt-1 text-sm text-fog-400">{locked && reachability === "blocked" ? LOCKED_NO_SCORE_REASON : NO_SCORE_REASON[reachability]}</p>
             </div>
           </div>
         ) : (
@@ -237,7 +250,7 @@ export function DailyReadoutView({ readout, siteId }: { readout: DailyReadout; s
       {readout.baseline ? (
         <Notice tone="info">This is the first daily run, so it is the baseline. Changes appear from tomorrow.</Notice>
       ) : null}
-      <ScoreSummary score={readout.score} reachability={readout.reachability} />
+      <ScoreSummary score={readout.score} reachability={readout.reachability} locked={readout.notMeasured.some((n) => n.reason === STOREFRONT_LOCKED_MESSAGE)} />
 
       {readout.autoApplied && readout.autoApplied.length > 0 ? (
         <section aria-label="Applied automatically" className={cn(PANEL, "border-emerald-400/20 px-5 py-4 text-sm")}>

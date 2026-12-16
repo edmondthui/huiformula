@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import { normalizeShop } from "@/lib/connectors/shopify-oauth";
-import { appBase, seeOther, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
+import { appBase, NOT_CONFIGURED, plain, seeOther, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
 import { db } from "@/lib/db/client";
 import { shopifyInstallations } from "@/lib/db/schema";
 import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enqueue";
@@ -25,6 +25,7 @@ import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enque
  */
 export async function GET(req: Request): Promise<Response> {
   const base = appBase(req);
+  if (!base) return plain(503, NOT_CONFIGURED);
   const shop = normalizeShop(new URL(req.url).searchParams.get("shop"));
   if (!shop) return seeOther("/dashboard", base);
   const [install] = await db

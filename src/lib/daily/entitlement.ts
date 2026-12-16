@@ -18,7 +18,7 @@ export async function isSiteEntitled(db: Db, siteId: string): Promise<boolean> {
       email: user.email,
       emailVerified: user.emailVerified,
       hasSubscription: sql<boolean>`exists (select 1 from ${subscriptions} where ${subscriptions.accountId} = ${sites.accountId} and ${inArray(subscriptions.status, [...ACCESS_STATUSES])})`,
-      shopifyPaid: sql<boolean>`${shopifyPlanActiveSql(sites.id)}`,
+      shopifyPaid: sql<boolean>`${shopifyPlanActiveSql()}`,
     })
     .from(sites)
     .leftJoin(user, eq(user.id, sites.accountId))

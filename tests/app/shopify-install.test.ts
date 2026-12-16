@@ -82,6 +82,16 @@ async function install(now = new Date()) {
 }
 
 describe("GET /api/shopify/install", () => {
+  it("in production without BETTER_AUTH_URL it answers 503 and never trusts the Host header", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("BETTER_AUTH_URL", "");
+    const res = await call(installQuery());
+    expect(res.status).toBe(503);
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.headers.getSetCookie()).toEqual([]);
+    expect(shop.calls).toHaveLength(0);
+  });
+
   it("a new store goes straight to Shopify's authorize page with a state cookie and no HTML", async () => {
     const res = await call(installQuery());
     expect(res.status).toBe(303);

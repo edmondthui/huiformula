@@ -10,7 +10,7 @@ import {
   verifyQueryHmac,
   type ShopifyTokens,
 } from "@/lib/connectors/shopify-oauth";
-import { appBase, clearStateCookie, cookieValue, seeOther, setStorePass, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
+import { appBase, clearStateCookie, cookieValue, NOT_CONFIGURED, plain, seeOther, setStorePass, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
 import { db } from "@/lib/db/client";
 
 const MAX_CODE = 300;
@@ -27,6 +27,7 @@ const MAX_CODE = 300;
  */
 export async function GET(req: Request): Promise<Response> {
   const base = appBase(req);
+  if (!base) return plain(503, NOT_CONFIGURED);
   const done = (problem?: "expired" | "failed", pass?: { shop: string; installedAt: Date }) => {
     const res = seeOther(problem ? `${SHOPIFY_LINK_PATH}?problem=${problem}` : SHOPIFY_LINK_PATH, base);
     clearStateCookie(res);
@@ -54,7 +55,13 @@ export async function GET(req: Request): Promise<Response> {
     console.error(`shopify callback: code exchange failed (${err instanceof Error ? err.name : "unknown error"}) for ${shop}`);
     return done("failed");
   }
-  const saved = await saveInstallation(db, { shop, tokens, appId: app.clientId });
+  let saved: Awaited<ReturnType<typeof saveInstallation>>;
+  try {
+    saved = await saveInstallation(db, { shop, tokens, appId: app.clientId });
+  } catch (err) {
+    console.error(`shopify callback: saving the installation failed (${err instanceof Error ? err.name : "unknown error"}) for ${shop}`);
+    return done("failed");
+  }
   if (!saved.ok) {
     console.error(`shopify callback: installation refused for ${shop}`);
     return done("failed");

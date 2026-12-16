@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "Privacy Policy | HUI" };
 
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy">
+    <LegalPage title="Privacy Policy" updated="December 16, 2026">
       <p>
         This policy explains what personal data HUI, operated by Post-Earth Holdings LLC (&quot;we&quot;, &quot;us&quot;), collects at huiformula.com, why, and what you can do about it.
         Questions: <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>.

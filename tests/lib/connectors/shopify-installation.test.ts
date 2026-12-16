@@ -133,11 +133,13 @@ describe("saveInstallation", () => {
     expect(await installation()).toBeUndefined();
   });
 
-  it("a reinstall keeps the billing columns", async () => {
+  it("a reinstall clears the stored plan answer so the Partner API is asked again", async () => {
+    // A reinstall whose uninstall webhook was lost must not read as paid until the next check.
     await save();
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "growth" });
+    const earlier = new Date(now.getTime() - HOUR);
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "growth", billingCheckedAt: earlier, billingAttemptedAt: earlier });
     await save();
-    expect(await installation()).toMatchObject({ status: "active", billingStatus: "active", billingPlan: "growth" });
+    expect(await installation()).toMatchObject({ status: "active", billingStatus: "none", billingPlan: null, billingCheckedAt: null, billingAttemptedAt: null });
   });
 });
 
@@ -374,7 +376,8 @@ describe("uninstall and reinstall", () => {
     })) as unknown as typeof db.update);
     await markUninstalled(db, SHOP, at);
     const row = await installation();
-    expect(row).toMatchObject({ status: "active", installedAt: now, uninstalledAt: null, billingStatus: "active" });
+    // The reinstall itself clears the plan answer (asked again); the uninstall wrote nothing: still active, tokens readable.
+    expect(row).toMatchObject({ status: "active", installedAt: now, uninstalledAt: null, billingStatus: "none", billingCheckedAt: null });
     expect(decryptSecret(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(SHOP))).toBe(shop.store.accessToken);
     expect(await connectionOf(siteId)).toMatchObject({ status: "active", lastError: null });
   });

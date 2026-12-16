@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
@@ -10,6 +11,7 @@ import {
   getSiteEntitlementById,
   hasPaidAccess,
   latestSubscription,
+  shopifyPlanActiveSql,
   shopifyWriteAllowed,
 } from "@/lib/billing/entitlement";
 import type { Interval, PlanId } from "@/lib/billing/plans";
@@ -34,6 +36,22 @@ afterEach(() => {
 async function sub(id: string, accountId: string, status: string, plan: PlanId, updatedAt = new Date(), interval: Interval = "month") {
   await db.insert(subscriptions).values({ id, accountId, status, plan, interval, updatedAt });
 }
+
+describe("shopifyPlanActiveSql", () => {
+  it("names the site by \"sites\".\"id\" itself, so a single-table select of sites works", async () => {
+    const [paid, other] = await db
+      .insert(sites)
+      .values([
+        { accountId: "plain", url: "https://paid.example/", domain: "paid.example" },
+        { accountId: "plain", url: "https://other.example/", domain: "other.example" },
+      ])
+      .returning();
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "fake", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await db.insert(connections).values({ siteId: paid.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    const rows = await db.select({ id: sites.id, shopifyPaid: sql<boolean>`${shopifyPlanActiveSql()}` }).from(sites);
+    expect(Object.fromEntries(rows.map((r) => [r.id, r.shopifyPaid]))).toEqual({ [paid.id]: true, [other.id]: false });
+  });
+});
 
 describe("getAccountEntitlementById", () => {
   it("no subscription and non-beta is none", async () => {
