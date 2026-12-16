@@ -16,7 +16,7 @@ import {
 import type { ProviderConfig } from "@/lib/ai/providers";
 import { TESTED_MODELS } from "@/lib/ai/tested-models";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, runSteps, runs, sites, user } from "@/lib/db/schema";
+import { aiCredentials, connections, runSteps, runs, shopifyInstallations, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -354,6 +354,42 @@ describe("HUI's key for a paying account with no key of its own", () => {
     await db.insert(user).values({ id: "acc1", name: "Free", email: "free@example.com", emailVerified: true });
     expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
     expect(await getActiveKey(db, "acc1")).toBeNull();
+  });
+
+  describe("an account paid only through Shopify", () => {
+    const SHOP = "hui-dev-test.myshopify.com";
+    /** A non-beta account with one site linked to a store whose HUI plan in Shopify is `billing`. */
+    const addShopifyMerchant = async (billing: "active" | "none", linkStatus: "active" | "error" | "disconnected" = "active") => {
+      vi.stubEnv("HUI_BETA_EMAILS", "");
+      await db.insert(user).values({ id: "acc1", name: "Merchant", email: "merchant@example.com", emailVerified: true });
+      const s = await mkSite("acc1", "hui-dev-test.example");
+      await db.insert(shopifyInstallations).values({ shopDomain: SHOP, appId: "app", status: "active", installedAt: new Date(), accessEnc: "x", billingStatus: billing });
+      await db.insert(connections).values({ siteId: s.id, platform: "shopify", status: linkStatus, shopDomain: SHOP, secretEnc: "", capabilities: [] });
+    };
+
+    it("a store on an active plan gets HUI's key exactly as a Stripe-paying account does, at HUI's monthly limit", async () => {
+      stubHouse();
+      vi.stubEnv("HUI_HOUSE_MONTHLY_TOKEN_CAP", "250000");
+      await addShopifyMerchant("active");
+      expect(await getActiveKey(db, "acc1")).toEqual({ source: "house", model: "gemini-free", writerModel: null, cap: 250_000 });
+      expect(await loadProviderConfig(db, "acc1", "writer")).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
+    });
+
+    it("a store still in error (token rejected, plan active) keeps HUI's key", async () => {
+      stubHouse();
+      await addShopifyMerchant("active", "error");
+      expect((await getActiveKey(db, "acc1"))?.source).toBe("house");
+    });
+
+    it.each([
+      ["no plan", "none", "active"],
+      ["an unlinked store", "active", "disconnected"],
+    ] as const)("%s gets no key", async (_label, billing, link) => {
+      stubHouse();
+      await addShopifyMerchant(billing, link);
+      expect(await getActiveKey(db, "acc1")).toBeNull();
+      expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
+    });
   });
 
   it("without HUI's key configured, a paying account has no key", async () => {

@@ -39,6 +39,7 @@ async function addRun(status: "succeeded" | "failed" = "succeeded") {
 const readoutOf = async (id: string) => ((await db.select().from(dailyReadouts).where(eq(dailyReadouts.runId, id)))[0].data as { articleAutopilot?: unknown });
 
 beforeEach(async () => {
+  vi.unstubAllEnvs();
   db = await createTestDb();
   enqueue.mockClear();
   vi.stubEnv("HUI_BETA_EMAILS", "owner@shop.example");
@@ -126,6 +127,18 @@ describe("articleAfterRun", () => {
     await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
     await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
     expect(await articleAfterRun(db, await addRun(), NOW, enqueue)).toMatchObject({ outcome: "enqueued" });
+  });
+
+  it("a Shopify-paid site of an account with no Stripe plan and no key of its own drafts on HUI's free key", async () => {
+    await addTopic(new Date());
+    vi.stubEnv("HUI_BETA_EMAILS", "");
+    vi.stubEnv("HUI_FREE_PROVIDER", "google");
+    vi.stubEnv("HUI_FREE_MODEL", "gemini-free");
+    vi.stubEnv("HUI_FREE_API_KEY", "AIza-house-key");
+    await db.delete(aiCredentials);
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    expect(await articleAfterRun(db, runId, NOW, enqueue)).toMatchObject({ outcome: "enqueued" });
   });
 
   it("skips without a key", async () => {

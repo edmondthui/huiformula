@@ -5,7 +5,7 @@ import { BASE_URL_BLOCKED, BASE_URL_PROVIDERS, getFreeTierConfig, validateCreden
 import { defaultModel } from "@/lib/ai/model-options";
 import { modelTiers } from "@/lib/ai/model-tiers";
 import { isTestedModel } from "@/lib/ai/tested-models";
-import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getAccountEntitlementById, hasAnyShopifyPaidSite, hasPaidAccess } from "@/lib/billing/entitlement";
 import { decryptAndUpgrade, decryptSecret, encryptSecret, maskSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, runSteps, runs, sites, type RunType } from "@/lib/db/schema";
@@ -196,10 +196,14 @@ export function houseMonthlyTokenCap(env: Record<string, string | undefined> = p
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_HOUSE_MONTHLY_TOKEN_CAP;
 }
 
-/** A paying account (subscription or beta) with no key of its own runs on HUI's key, when one is configured. */
+/**
+ * A paying account with no key of its own runs on HUI's key, when one is configured: a
+ * subscription or the beta list, or any site linked to a store whose HUI plan in Shopify is
+ * active (a store's plan pays for HUI's AI the same way; the monthly cap is the same).
+ */
 async function usesHouseKey(db: Db, accountId: string): Promise<boolean> {
   if (!houseConfig()) return false;
-  return hasPaidAccess(await getAccountEntitlementById(db, accountId));
+  return hasPaidAccess(await getAccountEntitlementById(db, accountId)) || (await hasAnyShopifyPaidSite(db, accountId));
 }
 
 /**

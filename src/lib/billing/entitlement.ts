@@ -107,7 +107,8 @@ export async function shopifyPlanActive(db: Db, siteId: string): Promise<boolean
 /**
  * Whether any site of the account is linked to a store whose HUI plan in Shopify is active. Only
  * for account-level settings a store's plan needs to work (the AI key HUI runs that site's work
- * on); it never raises the account's own entitlement.
+ * on: the owner's own, else HUI's free key, see `getActiveKey`); it never raises the account's
+ * own entitlement.
  */
 export async function hasAnyShopifyPaidSite(db: Db, accountId: string): Promise<boolean> {
   const [row] = await db
@@ -130,7 +131,7 @@ export async function hasAnyShopifyPaidSite(db: Db, accountId: string): Promise<
 /**
  * Whether the account may save, test and remove its own AI key: a paid account (Stripe or beta),
  * or one that owns a site whose store pays through Shopify (that site's audits, proposals and
- * articles run on this key).
+ * articles run on this key, or on HUI's free key while there is none).
  */
 export async function aiKeyAllowed(db: Db, u: { id: string; email: string; emailVerified: boolean }): Promise<boolean> {
   return hasPaidAccess(await getAccountEntitlement(db, u)) || (await hasAnyShopifyPaidSite(db, u.id));

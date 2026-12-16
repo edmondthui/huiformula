@@ -24,6 +24,7 @@ async function addRun(type: "audit" | "daily" | "topics", mode: "free" | "beta" 
 }
 
 beforeEach(async () => {
+  vi.unstubAllEnvs();
   db = await createTestDb();
   h.trigger.mockReset();
   h.create.mockClear();
@@ -185,6 +186,19 @@ describe("topicsAfterRun", () => {
     vi.stubEnv("HUI_FREE_PROVIDER", "google");
     vi.stubEnv("HUI_FREE_MODEL", "gemini-free");
     vi.stubEnv("HUI_FREE_API_KEY", "AIza-house-key");
+    const trigger = vi.fn(async () => {});
+    expect(await topicsAfterRun(db, runId, trigger)).toBe(true);
+    expect(trigger).toHaveBeenCalledWith(siteId);
+  });
+
+  it("a Shopify-paid site of an account with no Stripe plan and no key of its own: enqueues on HUI's free key", async () => {
+    vi.stubEnv("HUI_BETA_EMAILS", "");
+    await db.delete(aiCredentials).where(eq(aiCredentials.accountId, "acct"));
+    vi.stubEnv("HUI_FREE_PROVIDER", "google");
+    vi.stubEnv("HUI_FREE_MODEL", "gemini-free");
+    vi.stubEnv("HUI_FREE_API_KEY", "AIza-house-key");
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
     const trigger = vi.fn(async () => {});
     expect(await topicsAfterRun(db, runId, trigger)).toBe(true);
     expect(trigger).toHaveBeenCalledWith(siteId);

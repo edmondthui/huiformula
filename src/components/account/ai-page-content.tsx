@@ -14,7 +14,7 @@ export async function AiPageContent({ searchParams }: { searchParams: Promise<{ 
   const { ai } = await searchParams;
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent("/account/ai")}`);
-  // A store that pays through Shopify needs its owner's key too: its site's AI work runs on it.
+  // A store that pays through Shopify opens this page too: its site's AI work runs on the owner's key, else HUI's.
   if (!(await aiKeyAllowed(db, user))) {
     const { inactive } = await getPaidState(db, user);
     return <LockedTab title="Your AI key" inactive={inactive} />;

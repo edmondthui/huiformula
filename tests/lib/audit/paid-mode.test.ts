@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, freeAuditClaims, platformSpendDaily, runs, runSteps, sites, user } from "@/lib/db/schema";
+import { aiCredentials, connections, freeAuditClaims, platformSpendDaily, runs, runSteps, shopifyInstallations, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 const h = vi.hoisted(() => ({
@@ -139,6 +139,17 @@ describe("audit-run worker, paid mode", () => {
     expect(h.getModel).toHaveBeenCalledWith({ provider: "anthropic", apiKey: "sk-hui-free-key", model: "hui-model" });
     expect(await getRun(runId)).toMatchObject({ status: "succeeded", spendReserved: false });
     expect(await h.db.select().from(platformSpendDaily)).toHaveLength(0);
+  });
+
+  it("an owner paying only through the site's Shopify store, with no key: runs on HUI's key", async () => {
+    vi.stubEnv("HUI_BETA_EMAILS", "");
+    const runId = await addRun("paid");
+    const [run] = await h.db.select({ siteId: runs.siteId }).from(runs).where(eq(runs.id, runId));
+    await h.db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await h.db.insert(connections).values({ siteId: run.siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    await task.run({ runId }, ctx());
+    expect(h.getModel).toHaveBeenCalledWith({ provider: "anthropic", apiKey: "sk-hui-free-key", model: "hui-model" });
+    expect(await getRun(runId)).toMatchObject({ status: "succeeded" });
   });
 
   it("a paying owner with no key, HUI's key not configured: fails with the no-key copy", async () => {
