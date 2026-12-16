@@ -65,9 +65,9 @@ describe("shopify schema", () => {
 
   it("webhook ids are indexed by shop domain (deletion and shop/redact delete by it)", async () => {
     const db = await createTestDb();
-    const { rows } = await db.execute<{ indexdef: string }>(
+    const result = (await db.execute(
       sql`select indexdef from pg_indexes where tablename = 'shopify_webhook_events' and indexname = 'shopify_webhook_events_shop_domain_idx'`,
-    );
-    expect(rows.map((r) => r.indexdef)).toEqual([expect.stringContaining("(shop_domain)")]);
+    )) as unknown as { rows: { indexdef: string }[] };
+    expect(result.rows.map((r) => r.indexdef)).toEqual([expect.stringContaining("(shop_domain)")]);
   });
 });
