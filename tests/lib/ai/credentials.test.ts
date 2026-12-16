@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_HOUSE_MONTHLY_TOKEN_CAP,
   NO_AUTO_MODELS,
+  testCredential,
   deleteCredential,
   getActiveKey,
   getCredentialSummary,
@@ -393,5 +394,26 @@ describe("automatic models", () => {
     await saveCredential(db, "acc1", anthropic, ok);
     await saveCredential(db, "acc1", { provider: "anthropic", model: "claude-sonnet-5-5", writerModel: "", autoModels: false }, ok);
     expect(await getCredentialSummary(db, "acc1")).toMatchObject({ autoModels: false, model: "claude-sonnet-5-5", writerModel: null });
+  });
+});
+
+describe("testCredential (Test key)", () => {
+  it("tries the typed key on the provider's default model, saving nothing", async () => {
+    const validate = vi.fn(ok);
+    expect(await testCredential({ provider: "anthropic", apiKey: " sk-ant-typed " }, validate)).toEqual({ ok: true });
+    expect(validate).toHaveBeenCalledWith(expect.objectContaining({ provider: "anthropic", apiKey: "sk-ant-typed", model: "claude-haiku-5-5" }));
+    expect(await db.select().from(aiCredentials)).toHaveLength(0);
+  });
+  it("passes the provider's refusal back", async () => {
+    const validate = vi.fn(async () => ({ ok: false as const, error: "The provider rejected this API key." }));
+    expect(await testCredential({ provider: "google", apiKey: "bad" }, validate)).toEqual({ ok: false, error: "The provider rejected this API key." });
+  });
+  it("checks the address and a model name for OpenAI-compatible, before any request", async () => {
+    const validate = vi.fn(ok);
+    expect((await testCredential({ provider: "openai_compatible", apiKey: "k", model: "m" }, validate)).ok).toBe(false);
+    expect((await testCredential({ provider: "openai_compatible", apiKey: "k", baseUrl: "http://x.example", model: "m" }, validate)).ok).toBe(false);
+    expect(await testCredential({ provider: "openai_compatible", apiKey: "k", baseUrl: "https://llm.example.com/v1" }, validate)).toEqual({ ok: false, error: "Enter the model name to test with." });
+    expect(await testCredential({ provider: "anthropic", apiKey: "  " }, validate)).toEqual({ ok: false, error: "Enter your API key." });
+    expect(validate).not.toHaveBeenCalled();
   });
 });

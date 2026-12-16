@@ -2,6 +2,7 @@ import { and, desc, eq, gte, inArray, isNotNull, lt, ne, sql } from "drizzle-orm
 import { estimateCostUsd } from "@/lib/ai/prices";
 import { isAllowedBaseUrl } from "@/lib/ai/base-url";
 import { BASE_URL_BLOCKED, BASE_URL_PROVIDERS, getFreeTierConfig, validateCredential, type ProviderConfig, type ProviderId } from "@/lib/ai/providers";
+import { defaultModel } from "@/lib/ai/model-options";
 import { modelTiers } from "@/lib/ai/model-tiers";
 import { isTestedModel } from "@/lib/ai/tested-models";
 import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
@@ -43,34 +44,57 @@ async function findRow(db: Db, accountId: string) {
   return row ?? null;
 }
 
+/** Why HUI won't send requests to this address, or null when it will. */
+function checkAddress(provider: ProviderId, baseUrl: string | undefined): string | null {
+  // An address is only taken for providers that need one; for the rest HUI uses the provider's own.
+  if (baseUrl && !BASE_URL_PROVIDERS.includes(provider)) return NO_BASE_URL;
+  if (provider === "openai_compatible" && !baseUrl) return "A base URL is required for OpenAI-compatible providers.";
+  // Whatever the provider: an address HUI will send requests to must be a public https host.
+  if (baseUrl) {
+    if (!/^https:\/\//i.test(baseUrl)) return "The base URL must start with https://.";
+    if (!isAllowedBaseUrl(baseUrl)) return BASE_URL_BLOCKED;
+  }
+  return null;
+}
+
+/**
+ * "Test key": one tiny request with a key that hasn't been saved, on the provider's default model
+ * (or the model named for an OpenAI-compatible address). Saves nothing and never returns the key.
+ */
+export async function testCredential(
+  input: { provider: ProviderId; apiKey: string; baseUrl?: string; model?: string },
+  validate: Validate = validateCredential,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const apiKey = input.apiKey.trim();
+  if (!apiKey) return { ok: false, error: "Enter your API key." };
+  const baseUrl = input.baseUrl?.trim() || undefined;
+  const addressError = checkAddress(input.provider, baseUrl);
+  if (addressError) return { ok: false, error: addressError };
+  const model = defaultModel(input.provider) ?? input.model?.trim();
+  if (!model) return { ok: false, error: "Enter the model name to test with." };
+  return validate({ provider: input.provider, apiKey, model, ...(baseUrl ? { baseUrl } : {}), guardBaseUrl: true });
+}
+
 export async function saveCredential(
   db: Db,
   accountId: string,
   input: CredentialInput,
   validate: Validate = validateCredential,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  const existing = await findRow(db, accountId);
   const tiers = input.autoModels ? modelTiers(input.provider) : null;
   if (input.autoModels && !tiers) return { ok: false, error: NO_AUTO_MODELS };
   const model = tiers ? tiers.efficient : input.model.trim();
   if (!model) return { ok: false, error: "Choose a model." };
   const baseUrl = input.baseUrl?.trim() || undefined;
-  // An address is only taken for providers that need one; for the rest HUI uses the provider's own.
-  if (baseUrl && !BASE_URL_PROVIDERS.includes(input.provider)) return { ok: false, error: NO_BASE_URL };
-  if (input.provider === "openai_compatible" && !baseUrl) {
-    return { ok: false, error: "A base URL is required for OpenAI-compatible providers." };
-  }
-  // Whatever the provider: an address HUI will send requests to must be a public https host.
-  if (baseUrl) {
-    if (!/^https:\/\//i.test(baseUrl)) return { ok: false, error: "The base URL must start with https://." };
-    if (!isAllowedBaseUrl(baseUrl)) return { ok: false, error: BASE_URL_BLOCKED };
-  }
+  const addressError = checkAddress(input.provider, baseUrl);
+  if (addressError) return { ok: false, error: addressError };
   const cap = input.monthlyTokenCap ?? null;
   if (cap !== null && (!Number.isInteger(cap) || cap <= 0)) {
     return { ok: false, error: "Monthly token limit must be a whole number above 0." };
   }
   const writerModel = tiers ? tiers.strong : input.writerModel?.trim() || null;
 
-  const existing = await findRow(db, accountId);
   let apiKey = input.apiKey?.trim();
   if (!apiKey) {
     if (!existing) return { ok: false, error: "Enter your API key." };

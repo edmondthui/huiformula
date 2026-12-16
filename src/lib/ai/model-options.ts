@@ -35,6 +35,11 @@ export const MODEL_OPTIONS: Record<ProviderId, readonly ModelOption[]> = {
   openai_compatible: [],
 };
 
+/** The model a first key starts on: the provider's first (cheapest) listed model; null when it has no list. */
+export function defaultModel(provider: ProviderId): string | null {
+  return MODEL_OPTIONS[provider][0]?.id ?? null;
+}
+
 export function isListedModel(provider: ProviderId, model: string): boolean {
   return MODEL_OPTIONS[provider].some((m) => m.id === model);
 }

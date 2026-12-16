@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { AiKeyPanel } from "@/components/account/ai-key-form";
 import type { CredentialSummary, KeyRun } from "@/lib/ai/credentials";
 
-vi.mock("@/app/(app)/account/ai/actions", () => ({ saveAiKey: async () => ({}), removeAiKey: async () => {} }));
+const testAiKey = vi.hoisted(() => vi.fn(async (_input: { provider: string; apiKey: string }) => ({ ok: true }) as { ok: true } | { ok: false; error: string }));
+vi.mock("@/app/(app)/account/ai/actions", () => ({ saveAiKey: async () => ({}), removeAiKey: async () => {}, testAiKey }));
 
 const summary: CredentialSummary = {
   provider: "anthropic", model: "claude-sonnet-4-5", writerModel: null, baseUrl: null,
@@ -46,8 +47,33 @@ describe("AiKeyPanel", () => {
     expect(container.innerHTML).not.toMatch(/sk-/);
     expect(screen.getByRole("button", { name: /Remove key/ })).toBeTruthy();
   });
-  it("Optimize models automatically: hides the pickers and says which model does what; off for OpenAI-compatible", () => {
+  it("no saved key: models, Optimize and save stay greyed out until the key passes Test key", async () => {
     render(<AiKeyPanel {...base} />);
+    const model = screen.getByLabelText("Model") as HTMLSelectElement;
+    const toggle = screen.getByRole("switch", { name: /Optimize models automatically/ }) as HTMLInputElement;
+    const save = screen.getByRole("button", { name: "Check and save" }) as HTMLButtonElement;
+    const testBtn = screen.getByRole("button", { name: "Test key" }) as HTMLButtonElement;
+    expect([model.disabled, toggle.disabled, save.disabled, testBtn.disabled]).toEqual([true, true, true, true]);
+    expect(screen.getByText("Test your key to choose models.")).toBeTruthy();
+
+    testAiKey.mockResolvedValueOnce({ ok: false, error: "The provider rejected this API key." });
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-ant-typed-1234" } });
+    fireEvent.click(testBtn);
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", "The provider rejected this API key.");
+    expect(model.disabled).toBe(true);
+
+    fireEvent.click(testBtn);
+    expect(await screen.findByText(/Your key works with Anthropic/)).toBeTruthy();
+    expect(testAiKey).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "anthropic", apiKey: "sk-ant-typed-1234" }));
+    expect([(screen.getByLabelText("Model") as HTMLSelectElement).disabled, toggle.disabled, save.disabled]).toEqual([false, false, false]);
+
+    // Changing the key (or the provider) locks the models again until it is tested.
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-ant-other-9999" } });
+    expect((screen.getByLabelText("Model") as HTMLSelectElement).disabled).toBe(true);
+    expect(save.disabled).toBe(true);
+  });
+  it("Optimize models automatically: hides the pickers and says which model does what; off for OpenAI-compatible", () => {
+    render(<AiKeyPanel {...base} summary={summary} />);
     const toggle = screen.getByRole("switch", { name: /Optimize models automatically/ }) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);

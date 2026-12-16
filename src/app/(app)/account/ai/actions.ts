@@ -2,7 +2,7 @@
 
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { deleteCredential, saveCredential } from "@/lib/ai/credentials";
+import { deleteCredential, saveCredential, testCredential } from "@/lib/ai/credentials";
 import type { ProviderId } from "@/lib/ai/providers";
 import { getSessionUser } from "@/lib/auth/auth";
 import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
@@ -65,4 +65,22 @@ export async function removeAiKey(): Promise<void> {
   const accountId = await requirePaid();
   await deleteCredential(db, accountId);
   redirect(`${PAGE}?ai=removed`);
+}
+
+export type TestAiKeyResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * "Test key": checks a key the owner typed against the chosen provider before anything is saved,
+ * so the form can unlock model choice. One tiny request; nothing stored; the key never comes back.
+ */
+export async function testAiKey(input: { provider: string; apiKey: string; baseUrl?: string; model?: string }): Promise<TestAiKeyResult> {
+  await requirePaid();
+  const provider = typeof input?.provider === "string" ? input.provider : "";
+  const apiKey = typeof input?.apiKey === "string" ? input.apiKey : "";
+  const baseUrl = typeof input?.baseUrl === "string" ? input.baseUrl : "";
+  const model = typeof input?.model === "string" ? input.model : "";
+  if (!PROVIDERS.includes(provider as ProviderId) || apiKey.length > 500 || baseUrl.length > 300 || model.length > 200) {
+    return { ok: false, error: "Those settings were not valid." };
+  }
+  return testCredential({ provider: provider as ProviderId, apiKey, baseUrl, model });
 }
