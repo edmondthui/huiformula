@@ -6,7 +6,14 @@ import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, shopifyPlanRemainders, sites, user } from "@/lib/db/schema";
 import type { Interval, PlanId } from "@/lib/billing/plans";
-import { cancelShopifyCharge, createShopifyCharge, readShopifyCharge, ShopifyChargeError } from "@/lib/billing/shopify-charge";
+import {
+  cancelShopifyCharge,
+  createShopifyCharge,
+  readShopifyCharge,
+  ShopifyChargeError,
+  shopifyPendingElsewhereMessage,
+  type ShopifyChargeResult,
+} from "@/lib/billing/shopify-charge";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 
@@ -76,6 +83,12 @@ async function refusal(p: Promise<unknown>): Promise<ShopifyChargeError> {
   return err as ShopifyChargeError;
 }
 
+/** The approval page of a created charge (fails the test on a `kept` result). */
+function urlOf(r: ShopifyChargeResult): string {
+  if (!("confirmationUrl" in r)) throw new Error(`expected a confirmation URL, got ${JSON.stringify(r)}`);
+  return r.confirmationUrl;
+}
+
 const createVars = (fake = shop) => fake.billingCalls("HuiAppSubscriptionCreate").map((c) => c.variables);
 
 beforeEach(async () => {
@@ -102,7 +115,7 @@ describe("createShopifyCharge", () => {
   it("creates the charge with the PLANS price and returns Shopify's confirmation URL", async () => {
     await install(shop);
     await link(await site("acct", "a.example"), SHOP);
-    const { confirmationUrl } = await create({ plan: "pro", interval: "year" });
+    const confirmationUrl = urlOf(await create({ plan: "pro", interval: "year" }));
     const [vars] = createVars();
     expect(vars).toEqual({
       name: "HUI Pro (annual)",
@@ -149,18 +162,35 @@ describe("createShopifyCharge", () => {
     const created = shop.store.billing.subscriptions.at(-1)!;
     const after = await installation();
     expect(after.billingPendingSubscriptionId).toBe(created.id);
-    const unchanged = (r: typeof after) => ({ ...r, billingPendingSubscriptionId: null, updatedAt: null });
+    const unchanged = (r: typeof after) => ({ ...r, billingPendingSubscriptionId: null, billingPendingCreatedAt: null, updatedAt: null });
     expect(unchanged(after)).toEqual(unchanged(before));
     expect(after).toMatchObject({ billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingSubscriptionId: SUB_ID });
     expect((await db.select({ pausedAt: sites.pausedAt }).from(sites).where(eq(sites.id, s)))[0].pausedAt).toBeNull();
     expect(await db.select().from(shopifyPlanRemainders)).toEqual([]);
   });
 
-  it("a first charge records no pending change", async () => {
+  it("a first charge records its id and creation time as pending and grants nothing", async () => {
     await install(shop);
     await link(await site("acct", "a.example"), SHOP);
     await create();
-    expect(await installation()).toMatchObject({ billingPendingSubscriptionId: null, billingStatus: "none", billingSubscriptionId: null });
+    expect(await installation()).toMatchObject({
+      billingPendingSubscriptionId: shop.store.billing.subscriptions.at(-1)!.id,
+      billingPendingCreatedAt: NOW,
+      billingStatus: "none",
+      billingPlan: null,
+      billingSubscriptionId: null,
+    });
+    expect(await db.select().from(shopifyPlanRemainders)).toEqual([]);
+  });
+
+  it("a second first charge in the same store replaces the pending one and cancels it", async () => {
+    await install(shop);
+    await link(await site("acct", "a.example"), SHOP);
+    await create({ plan: "pro" });
+    const first = shop.store.billing.subscriptions.at(-1)!;
+    await create({ plan: "agency" });
+    expect(shop.appSubscription(first.id)?.status).toBe("CANCELLED");
+    expect((await installation()).billingPendingSubscriptionId).toBe(shop.store.billing.subscriptions.at(-1)!.id);
   });
 
   it("a second change replaces the pending one and cancels its subscription", async () => {
@@ -192,6 +222,25 @@ describe("createShopifyCharge", () => {
     expect(shop.billingCalls("HuiAppSubscriptionCancel")).toHaveLength(1);
     expect((await installation()).billingPendingSubscriptionId).toBe(shop.store.billing.subscriptions.at(-1)!.id);
     expect(errors.mock.calls.flat().join(" ")).not.toContain("27000000009");
+  });
+
+  it("choosing the current plan while a change is pending withdraws the change", async () => {
+    await install(shop, paying("pro", "month"));
+    await link(await site("acct", "a.example"), SHOP);
+    await create({ plan: "starter", interval: "month" });
+    const pending = shop.store.billing.subscriptions.at(-1)!;
+    const result = await create({ plan: "pro", interval: "month" });
+    expect(result).toEqual({ kept: "pro", message: "Your plan stays Pro." });
+    expect(shop.billingCalls("HuiAppSubscriptionCreate")).toHaveLength(1);
+    expect(shop.billingCalls("HuiAppSubscriptionCancel").map((c) => c.variables)).toEqual([{ id: pending.id, prorate: false }]);
+    expect(shop.appSubscription(pending.id)?.status).toBe("CANCELLED");
+    expect(await installation()).toMatchObject({
+      billingPendingSubscriptionId: null,
+      billingPendingCreatedAt: null,
+      billingStatus: "active",
+      billingPlan: "pro",
+      billingSubscriptionId: SUB_ID,
+    });
   });
 
   it("choosing the current plan makes no request", async () => {
@@ -250,7 +299,7 @@ describe("createShopifyCharge", () => {
   });
 
   it("two concurrent posts for two stores create one charge", async () => {
-    await install(shop, paying("pro", "month"));
+    await install(shop);
     await install(shopB);
     await link(await site("acct", "a.example"), SHOP);
     await link(await site("acct", "b.example"), SHOP_B);
@@ -259,7 +308,43 @@ describe("createShopifyCharge", () => {
       create({ shopDomain: SHOP_B, plan: "agency", interval: "month" }),
     ]);
     expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const rejected = results.find((r) => r.status === "rejected");
+    expect((rejected as PromiseRejectedResult).reason).toBeInstanceOf(ShopifyChargeError);
+    expect(((rejected as PromiseRejectedResult).reason as ShopifyChargeError).code).toBe("other_store_billed");
     expect(createVars(shop).length + createVars(shopB).length).toBe(1);
+  });
+
+  it("a pending first charge in another store blocks a charge here, naming that store", async () => {
+    await install(shop, { shopName: "Dev Test A" });
+    await install(shopB);
+    await link(await site("acct", "a.example"), SHOP);
+    await link(await site("acct", "b.example"), SHOP_B);
+    await create();
+    const err = await refusal(create({ shopDomain: SHOP_B }));
+    expect(err.code).toBe("other_store_billed");
+    expect(err.message).toBe(shopifyPendingElsewhereMessage("Dev Test A"));
+    expect(err.message).toBe(
+      "A plan was started in Dev Test A and is waiting for approval there. Approve it in that store, or wait up to two days for it to expire.",
+    );
+    expect(shopB.calls).toEqual([]);
+  });
+
+  it("a pending first charge older than 48 hours no longer blocks another store", async () => {
+    await install(shop, { billingPendingSubscriptionId: "gid://shopify/AppSubscription/27000000001", billingPendingCreatedAt: new Date(NOW.getTime() - 48 * 60 * 60_000 - 1000) });
+    await install(shopB);
+    await link(await site("acct", "a.example"), SHOP);
+    await link(await site("acct", "b.example"), SHOP_B);
+    await create({ shopDomain: SHOP_B });
+    expect(createVars(shopB)).toHaveLength(1);
+  });
+
+  it("a pending charge in an uninstalled store does not block another store", async () => {
+    await install(shop, { status: "uninstalled", billingPendingSubscriptionId: "gid://shopify/AppSubscription/27000000001", billingPendingCreatedAt: NOW });
+    await install(shopB);
+    await link(await site("acct", "a.example"), SHOP);
+    await link(await site("acct", "b.example"), SHOP_B);
+    await create({ shopDomain: SHOP_B });
+    expect(createVars(shopB)).toHaveLength(1);
   });
 
   it("Agency for an account with 12 active sites needs the confirmation", async () => {
@@ -309,7 +394,7 @@ describe("createShopifyCharge", () => {
     await install(shop);
     await link(await site("acct", "a.example"), SHOP);
     shop.store.billing.confirmationUrl = () => `https://${SHOP}/admin/charges/1/confirm?signature=x`;
-    expect((await create()).confirmationUrl).toBe(`https://${SHOP}/admin/charges/1/confirm?signature=x`);
+    expect(urlOf(await create())).toBe(`https://${SHOP}/admin/charges/1/confirm?signature=x`);
   });
 
   it("an Admin API failure is unavailable and records nothing", async () => {
@@ -426,7 +511,7 @@ describe("secrets", () => {
     const thrown: string[] = [];
     const record = (p: Promise<unknown>) => p.catch((e: unknown) => thrown.push(e instanceof Error ? `${e.name} ${e.message}` : String(e)));
 
-    const { confirmationUrl } = await create({ plan: "pro" });
+    const confirmationUrl = urlOf(await create({ plan: "pro" }));
     shop.store.userErrors.HuiAppSubscriptionCreate = [{ field: null, message: `bad ${SUB_ID}` }];
     await record(create({ plan: "starter" }));
     delete shop.store.userErrors.HuiAppSubscriptionCreate;

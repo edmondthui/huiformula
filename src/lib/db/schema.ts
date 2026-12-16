@@ -513,6 +513,8 @@ export const shopifyInstallations = pgTable("shopify_installations", {
    * subscription id, tier and interval. Display only ("Changes to <Tier> on <date>"); grants nothing.
    */
   billingPendingSubscriptionId: text("billing_pending_subscription_id"),
+  /** When HUI created that pending charge: an unapproved first charge blocks other stores for 48 hours (Shopify expires it after about two days). */
+  billingPendingCreatedAt: timestamp("billing_pending_created_at", { withTimezone: true }),
   billingPendingPlan: text("billing_pending_plan").$type<PlanId>(),
   billingPendingInterval: text("billing_pending_interval").$type<Interval>(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

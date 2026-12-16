@@ -1,5 +1,5 @@
 {
-  "id": "883dbf96-ec40-4dcf-99dc-9fefd86084b9",
+  "id": "51580f52-18f2-4f90-9aa7-9b525fbc62a9",
   "prevId": "8ad46f7b-61d8-4163-b12a-950355bb1b09",
   "version": "7",
   "dialect": "postgresql",
@@ -2869,6 +2869,12 @@
         "billing_pending_subscription_id": {
           "name": "billing_pending_subscription_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "billing_pending_created_at": {
+          "name": "billing_pending_created_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

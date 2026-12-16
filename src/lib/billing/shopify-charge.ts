@@ -9,7 +9,7 @@
  * Every thrown message is fixed copy. Logs carry the error's name and the shop domain only: never
  * a token, a subscription id or a `confirmationUrl` (it carries a signature).
  */
-import { and, count, eq, isNull, sql } from "drizzle-orm";
+import { and, count, eq, gt, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
@@ -33,6 +33,19 @@ const MESSAGES: Record<ShopifyChargeErrorCode, string> = {
 
 /** Choosing the plan and interval the store already pays for. */
 export const SHOPIFY_CURRENT_PLAN_MESSAGE = "This is already your plan.";
+
+/** Choosing the current plan while a change is waiting for approval: the change is withdrawn. */
+export const shopifyPlanKeptMessage = (plan: PlanId) => `Your plan stays ${PLANS[plan].name}.`;
+
+/** Another store of the account has a first charge waiting for the merchant's approval. */
+export const shopifyPendingElsewhereMessage = (store: string) =>
+  `A plan was started in ${store} and is waiting for approval there. Approve it in that store, or wait up to two days for it to expire.`;
+
+/**
+ * How long a charge HUI created and the merchant hasn't approved holds the account's billing
+ * store: Shopify expires an unapproved charge after about two days.
+ */
+export const SHOPIFY_PENDING_HOLD_MS = 48 * 60 * 60_000;
 
 /** Fixed copy only: nothing of a reply, a URL or a network error is kept. */
 export class ShopifyChargeError extends Error {
@@ -198,27 +211,33 @@ async function cancelById(client: ShopifyClient, id: string, prorate: boolean): 
   checkUserErrors(isObject(data) ? data.appSubscriptionCancel : undefined);
 }
 
-type Outcome = { ok: true; confirmationUrl: string } | { ok: false; error: unknown };
+export type ShopifyChargeResult = { confirmationUrl: string } | { kept: PlanId; message: string };
+
+type Outcome = { ok: true; result: ShopifyChargeResult } | { ok: false; error: unknown };
 
 /**
  * Creates the HUI charge for `plan` / `interval` in the store and returns Shopify's approval page.
  * Refuses (`ShopifyChargeError`): a store not live-linked to a site of the account (`not_linked`)
  * or not installed (`not_installed`); then, under the account's charge lock, a store that isn't the
- * account's billing store while another one pays (`other_store_billed`), Agency for an account with
+ * account's billing store while another one pays, or while another one has a charge HUI created
+ * less than 48 hours ago that waits for approval (`other_store_billed`), Agency for an account with
  * more unpaused sites than Agency includes without `confirmPause` (`confirm_pause_required`), the
  * plan the store already pays for, a `userErrors` reply or an approval page HUI doesn't recognise
  * (`refused`), and any Admin API failure (`unavailable`).
  *
  * A downgrade from the store's stored active charge starts at the next billing cycle; a first
  * charge and an upgrade are `STANDARD`. A development store's charge is a test charge. A change of
- * plan records the new subscription's id as pending (an earlier pending one is cancelled first,
- * best effort, unless it is the active charge); a first charge records nothing. Nothing is granted.
+ * Every created charge (a first one too) records its subscription id and creation time as pending; an
+ * earlier pending one in the store is then cancelled, best effort, unless it is the active charge.
+ * Choosing the plan the store already pays for withdraws a pending change (`{ kept }`), or is
+ * refused when there is none. Nothing is granted.
  */
 export async function createShopifyCharge(
   db: Db,
   args: { accountId: string; shopDomain: string; plan: PlanId; interval: Interval; confirmPause?: boolean; origin: string },
   deps: { fetch?: FetchLike; now?: Date } = {},
-): Promise<{ confirmationUrl: string }> {
+): Promise<ShopifyChargeResult> {
+  const now = deps.now ?? new Date();
   const { accountId, shopDomain, plan, interval } = args;
   if (!isShopDomain(shopDomain)) throw new ShopifyChargeError("not_linked");
   if (!Object.hasOwn(PLAN_RANK, plan) || (interval !== "month" && interval !== "year")) throw new ShopifyChargeError("refused");
@@ -238,8 +257,9 @@ export async function createShopifyCharge(
     .where(eq(shopifyInstallations.shopDomain, shopDomain));
   if (!installed || installed.status !== "active") throw new ShopifyChargeError("not_installed");
 
-  // Nothing thrown out of the transaction once a request was sent: a token refreshed on the way
-  // (refresh tokens rotate) must be committed whatever Shopify answers next.
+  // A Shopify refusal or failure is returned from the transaction, not thrown, so a token refreshed
+  // on the way (refresh tokens rotate) is committed whatever Shopify answers. A database error
+  // still rolls everything back, the refreshed token included (the store then needs reconnecting).
   const outcome: Outcome = await db.transaction(async (tx): Promise<Outcome> => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shopify-charge:${accountId}`}))`);
     const t = tx as unknown as Db;
@@ -247,10 +267,49 @@ export async function createShopifyCharge(
 
     const account = await getShopifyAccountPlan(t, accountId);
     if (account && account.billing.shopDomain !== shopDomain) return fail(new ShopifyChargeError("other_store_billed"));
+    if (!account) {
+      const [waiting] = await t
+        .select({ shopDomain: shopifyInstallations.shopDomain, shopName: shopifyInstallations.shopName })
+        .from(sites)
+        .innerJoin(connections, eq(connections.siteId, sites.id))
+        .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
+        .where(
+          and(
+            eq(sites.accountId, accountId),
+            liveShopifyLink(),
+            ne(shopifyInstallations.shopDomain, shopDomain),
+            ne(shopifyInstallations.status, "uninstalled"),
+            isNotNull(shopifyInstallations.billingPendingSubscriptionId),
+            gt(shopifyInstallations.billingPendingCreatedAt, new Date(now.getTime() - SHOPIFY_PENDING_HOLD_MS)),
+          ),
+        )
+        .limit(1);
+      if (waiting) return fail(new ShopifyChargeError("other_store_billed", shopifyPendingElsewhereMessage(waiting.shopName || waiting.shopDomain)));
+    }
     const [row] = await t.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain));
     if (!row || row.status !== "active") return fail(new ShopifyChargeError("not_installed"));
     const stored = row.billingStatus === "active" ? { plan: tierOrStarter(row.billingPlan), interval: row.billingInterval } : null;
-    if (stored && stored.plan === plan && stored.interval === interval) return fail(new ShopifyChargeError("refused", SHOPIFY_CURRENT_PLAN_MESSAGE));
+    const earlier = row.billingPendingSubscriptionId && row.billingPendingSubscriptionId !== row.billingSubscriptionId ? row.billingPendingSubscriptionId : null;
+    const clearPending = () =>
+      t
+        .update(shopifyInstallations)
+        .set({ billingPendingSubscriptionId: null, billingPendingCreatedAt: null, updatedAt: new Date() })
+        .where(eq(shopifyInstallations.shopDomain, shopDomain));
+
+    if (stored && stored.plan === plan && stored.interval === interval) {
+      if (!earlier) {
+        // A leftover pending id that is the active charge itself: nothing to withdraw.
+        if (row.billingPendingSubscriptionId) await clearPending();
+        return fail(new ShopifyChargeError("refused", SHOPIFY_CURRENT_PLAN_MESSAGE));
+      }
+      try {
+        await cancelById(shopifyStoreClient(t, shopDomain, deps), earlier, false);
+      } catch (err) {
+        return fail(err);
+      }
+      await clearPending();
+      return { ok: true, result: { kept: plan, message: shopifyPlanKeptMessage(plan) } };
+    }
 
     if (plan === "agency" && args.confirmPause !== true) {
       const [{ n }] = await t
@@ -284,25 +343,22 @@ export async function createShopifyCharge(
       return fail(err);
     }
 
-    if (stored) {
-      const earlier = row.billingPendingSubscriptionId;
-      if (earlier && earlier !== row.billingSubscriptionId && earlier !== created.id) {
-        try {
-          await cancelById(client, earlier, false);
-        } catch (err) {
-          logFailure("cancel of an earlier pending change", err, shopDomain);
-        }
+    if (earlier && earlier !== created.id) {
+      try {
+        await cancelById(client, earlier, false);
+      } catch (err) {
+        logFailure("cancel of an earlier pending change", err, shopDomain);
       }
-      await t
-        .update(shopifyInstallations)
-        .set({ billingPendingSubscriptionId: created.id, updatedAt: new Date() })
-        .where(eq(shopifyInstallations.shopDomain, shopDomain));
     }
-    return { ok: true, confirmationUrl: created.confirmationUrl };
+    await t
+      .update(shopifyInstallations)
+      .set({ billingPendingSubscriptionId: created.id, billingPendingCreatedAt: now, updatedAt: new Date() })
+      .where(eq(shopifyInstallations.shopDomain, shopDomain));
+    return { ok: true, result: { confirmationUrl: created.confirmationUrl } };
   });
 
   if (!outcome.ok) throw asChargeError("create", outcome.error, shopDomain);
-  return { confirmationUrl: outcome.confirmationUrl };
+  return outcome.result;
 }
 
 /**
