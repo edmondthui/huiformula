@@ -18,7 +18,7 @@
  * Errors kept or returned pass `sanitizeError` with both tokens; logs carry an error's name
  * and the shop only.
  */
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { afterShopifyLinkChange, type StartAudit } from "@/lib/billing/shopify-billing";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
@@ -258,17 +258,25 @@ export async function linkShopifyStore(
     pluginVersion: null,
     seoPlugin: null,
   };
+  let written: { siteId: string }[];
   try {
-    await db
+    written = await db
       .insert(connections)
       .values({ siteId: site.id, ...values })
-      .onConflictDoUpdate({ target: connections.siteId, set: values });
+      .onConflictDoUpdate({
+        target: connections.siteId,
+        set: values,
+        // Checked again in the write: a WordPress connection made meanwhile (another tab) is kept.
+        setWhere: sql`not (${connections.platform} = 'wordpress' and ${connections.status} <> 'disconnected')`,
+      })
+      .returning({ siteId: connections.siteId });
   } catch (err) {
     // Another link of the same store won the race (`connections_shop_uq`).
     const raced = await heldElsewhere(db, shop, site.id, input.accountId);
     if (raced) return { ok: false, error: raced };
     throw err;
   }
+  if (written.length === 0) return { ok: false, error: WORDPRESS_FIRST_MESSAGE };
   await keepAllowedAutoTypes(db, site.id);
   // Committed: the site left the Stripe count, and a store already on a plan starts its first audit.
   await afterShopifyLinkChange(db, site.id, { startAudit: opts.startAudit });

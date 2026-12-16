@@ -9,6 +9,7 @@ import {
   PLUGIN_UPDATE_MESSAGE,
   refreshConnection,
   settleWpUrl,
+  SHOPIFY_FIRST_MESSAGE,
 } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
 import { createSafeFetch } from "@/lib/crawl/safe-fetch";
@@ -110,6 +111,18 @@ describe("connectWordPress", () => {
     for (const type of ["robots_txt", "llms_txt", "site_tagline", "seo_template", "redirect"]) {
       expect(stored.capabilities).toContain(type);
     }
+  });
+
+  it("a Shopify link made in another tab while WordPress was being checked is kept", async () => {
+    const wp = fakeWordPress();
+    const racing: typeof wp.fetch = async (url, init) => {
+      if (String(url).includes("/wp/v2/posts")) {
+        await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+      }
+      return wp.fetch(url, init);
+    };
+    expect(await connectWordPress(db, siteId, input(wp), racing)).toEqual({ ok: false, error: SHOPIFY_FIRST_MESSAGE });
+    expect(await row()).toMatchObject({ platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "" });
   });
 
   it("normalizes the address to https://host and accepts the www twin", async () => {

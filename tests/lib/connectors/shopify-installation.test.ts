@@ -267,22 +267,40 @@ describe("linkShopifyStore", () => {
     expect(await connectionOf(second)).toBeUndefined();
   });
 
-  it("a competing link that lands between the check and the write gets the right copy", async () => {
-    const theirs = await addSite("acc2", "hui-dev-test.example");
+  /** Runs `before` just before linkShopifyStore's connection upsert reaches the database. */
+  function landBeforeUpsert(before: (realInsert: typeof db.insert) => Promise<unknown>) {
     const realInsert = db.insert.bind(db);
     vi.spyOn(db, "insert").mockImplementationOnce(((table: Parameters<typeof realInsert>[0]) => ({
       values: (v: Parameters<ReturnType<typeof realInsert>["values"]>[0]) => ({
         onConflictDoUpdate: (c: Parameters<ReturnType<ReturnType<typeof realInsert>["values"]>["onConflictDoUpdate"]>[0]) => ({
-          then: (res: (x: unknown) => unknown, rej: (e: unknown) => unknown) =>
-            realInsert(connections)
-              .values({ siteId: theirs, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] })
-              .then(() => realInsert(table).values(v).onConflictDoUpdate(c))
-              .then(res, rej),
+          returning: (r: Record<string, never>) => ({
+            then: (res: (x: unknown) => unknown, rej: (e: unknown) => unknown) =>
+              before(realInsert)
+                .then(() => realInsert(table).values(v).onConflictDoUpdate(c).returning(r))
+                .then(res, rej),
+          }),
         }),
       }),
     })) as unknown as typeof db.insert);
+  }
+
+  it("a competing link that lands between the check and the write gets the right copy", async () => {
+    const theirs = await addSite("acc2", "hui-dev-test.example");
+    landBeforeUpsert((realInsert) =>
+      realInsert(connections).values({ siteId: theirs, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] }),
+    );
     expect(await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP })).toEqual({ ok: false, error: STORE_TAKEN_MESSAGE });
     expect(await connectionOf(siteId)).toBeUndefined();
+  });
+
+  it("a WordPress connection made in another tab between the check and the write is kept", async () => {
+    landBeforeUpsert((realInsert) =>
+      realInsert(connections).values({
+        siteId, platform: "wordpress", status: "active", wpUrl: "https://hui-dev-test.example", wpUser: "hui", secretEnc: "enc", capabilities: ["seo_title"],
+      }),
+    );
+    expect(await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP })).toEqual({ ok: false, error: WORDPRESS_FIRST_MESSAGE });
+    expect(await connectionOf(siteId)).toMatchObject({ platform: "wordpress", status: "active", secretEnc: "enc", shopDomain: null });
   });
 
   it("refuses a site with an active WordPress connection", async () => {

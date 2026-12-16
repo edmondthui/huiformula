@@ -319,10 +319,17 @@ export async function connectWordPress(
     lastCheckedAt: new Date(),
     lastError: null,
   };
-  await db
+  const written = await db
     .insert(connections)
     .values({ siteId, ...values })
-    .onConflictDoUpdate({ target: connections.siteId, set: values });
+    .onConflictDoUpdate({
+      target: connections.siteId,
+      set: values,
+      // Checked again in the write: a Shopify link made meanwhile (another tab) is kept.
+      setWhere: sql`not (${connections.platform} = 'shopify' and ${connections.status} <> 'disconnected')`,
+    })
+    .returning({ siteId: connections.siteId });
+  if (written.length === 0) return { ok: false, error: SHOPIFY_FIRST_MESSAGE };
   const pluginInstalled = status.pluginVersion !== null;
   return { ok: true, pluginInstalled, message: pluginInstalled ? pluginNote(status.pluginVersion) : PLUGIN_MISSING_MESSAGE };
 }
