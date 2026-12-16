@@ -65,10 +65,9 @@ export const topicSchema = z.object({
         kind: z.enum(TOPIC_KINDS),
         existingUrl: z.string().nullable(),
       }),
-    )
-    .min(1)
-    // Room above the 25 asked for, so one extra item does not discard a paid batch; only the first 25 are kept.
-    .max(40),
+    ),
+  // No min/max on the list: Gemini refuses a bounded array of objects ("too many states for serving").
+  // Only the first TOPICS_MAX_PER_RUN are kept, and an empty list fails the run (suggestTopics).
 });
 
 /** The most topics one run stores. */
@@ -436,7 +435,7 @@ export async function suggestTopics(db: Db, opts: SuggestTopicsOptions): Promise
   if (res.status !== "ok") return none("failed");
   // The SDK validates against the schema; checked again here so nothing unexpected gets through.
   const parsed = topicSchema.safeParse(res.value);
-  if (!parsed.success) return none("failed");
+  if (!parsed.success || parsed.data.topics.length === 0) return none("failed");
 
   const topics = validateTopics(parsed.data.topics, ctx).slice(0, TOPICS_MAX_PER_RUN);
   if (topics.length === 0) return { outcome: "ran", inserted: 0 };
