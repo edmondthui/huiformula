@@ -1,9 +1,9 @@
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, not, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { runs, shopifyInstallations, sites } from "@/lib/db/schema";
 import { getAccountEntitlement } from "@/lib/billing/entitlement";
 import { PLANS } from "@/lib/billing/plans";
-import { siteLockKey } from "@/lib/billing/site-limit";
+import { shopifyLinkedSite, siteLockKey } from "@/lib/billing/site-limit";
 import { BETA_SAMPLE_SIZE, estimateAuditTokens } from "@/lib/audit/estimate";
 import { InvalidUrlError, normalizeInputUrl } from "@/lib/crawl/url";
 import { releaseSpend, reserveSpend, utcDay } from "@/lib/free-audit/spend";
@@ -30,8 +30,9 @@ export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason
  * Over the cap the run is left queued for the hourly release. Enqueue happens after commit; if it
  * fails the reservation is given back and the run waits for the hourly release. No free-audit claim row.
  *
- * Access comes from the account's entitlement (subscription or beta). The plan's limit counts ALL
- * the account's sites, paused or not, under the per-account lock enforceSiteLimit also takes:
+ * Access comes from the account's entitlement (subscription or beta). The plan's limit counts all
+ * the account's sites, paused or not, except those linked to a Shopify store (billed by Shopify),
+ * under the per-account lock enforceSiteLimit also takes:
  * enforceSiteLimit keeps the oldest N sites active (paused ones included), and a new site is the
  * newest, so it stays active only if the account has fewer than N sites. A site accepted here is
  * never paused by the next enforceSiteLimit run on the same plan. Agency has no cap but
@@ -46,7 +47,7 @@ export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason
  * Agency extra-site charge don't apply; the duplicate check under the lock still does. It never
  * starts an audit on HUI's key, whatever the account's plan (`{ kind: "added" }`, no run, no spend
  * reserved): the store's own Shopify plan pays for this site, and its first audit comes once that
- * plan is active.
+ * plan is active (`refreshShopifyBilling` starts it).
  */
 export async function addSite(args: {
   db: Db;
@@ -92,7 +93,8 @@ export async function addSite(args: {
     if (existing) return { denied: { kind: "denied", reason: "already_added", siteId: existing.id } };
     let billedExtra = false;
     if (!viaShopify) {
-      const [{ n }] = await tx.select({ n: count() }).from(sites).where(eq(sites.accountId, user.id));
+      // Sites linked to a Shopify store are billed by Shopify: outside the Stripe count.
+      const [{ n }] = await tx.select({ n: count() }).from(sites).where(and(eq(sites.accountId, user.id), not(shopifyLinkedSite)));
       if (entitlement.siteLimit !== null && n >= entitlement.siteLimit) {
         return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit } };
       }
@@ -106,13 +108,8 @@ export async function addSite(args: {
       .returning({ id: sites.id });
     // Never an audit on HUI's own key for a site added from a store pass.
     if (viaShopify) return { siteId: site.id, runId: null, reserved: false, billedExtra: false };
-    const [run] = await tx
-      .insert(runs)
-      .values({ siteId: site.id, type: "audit", mode: "beta", status: "queued", tokenBudget: BETA_TOKEN_BUDGET })
-      .returning({ id: runs.id });
-    const reserved = await reserveSpend(tx as unknown as Db, day, BETA_TOKEN_BUDGET, dailyTokenCap);
-    if (reserved) await tx.update(runs).set({ spendReserved: true, spendDay: day }).where(eq(runs.id, run.id));
-    return { siteId: site.id, runId: run.id, reserved, billedExtra };
+    const { runId, reserved } = await queueFirstAudit(tx as unknown as Db, site.id, day, dailyTokenCap);
+    return { siteId: site.id, runId, reserved, billedExtra };
   });
 
   if ("denied" in result) return result.denied;
@@ -126,17 +123,46 @@ export async function addSite(args: {
       console.error("extra-site sync after add failed:", err instanceof Error ? err.name : "unknown error");
     }
   }
-  if (!result.reserved) return { kind: "queued", siteId, runId };
+  const handed = await handOffFirstAudit(db, { runId, reserved: result.reserved }, day, enqueue);
+  return { kind: handed, siteId, runId };
+}
+
+/**
+ * A site's first audit (mode 'beta', HUI's own key), inside the caller's transaction: the queued
+ * run, with its budget reserved against today's platform cap when it fits (else it waits for the
+ * hourly release). Hand it off with `handOffFirstAudit` after commit.
+ */
+export async function queueFirstAudit(tx: Db, siteId: string, day: string, dailyTokenCap: number): Promise<{ runId: string; reserved: boolean }> {
+  const [run] = await tx
+    .insert(runs)
+    .values({ siteId, type: "audit", mode: "beta", status: "queued", tokenBudget: BETA_TOKEN_BUDGET })
+    .returning({ id: runs.id });
+  const reserved = await reserveSpend(tx, day, BETA_TOKEN_BUDGET, dailyTokenCap);
+  if (reserved) await tx.update(runs).set({ spendReserved: true, spendDay: day }).where(eq(runs.id, run.id));
+  return { runId: run.id, reserved };
+}
+
+/**
+ * After commit: enqueues a first audit whose budget was reserved (`"started"`). Unreserved, or the
+ * enqueue failed (the reservation is given back), it stays queued for the hourly release (`"queued"`).
+ */
+export async function handOffFirstAudit(
+  db: Db,
+  queued: { runId: string; reserved: boolean },
+  day: string,
+  enqueue: (runId: string) => Promise<void>,
+): Promise<"started" | "queued"> {
+  if (!queued.reserved) return "queued";
   try {
-    await enqueue(runId);
+    await enqueue(queued.runId);
   } catch {
     await db.transaction(async (tx) => {
-      await tx.update(runs).set({ spendReserved: false, spendDay: null }).where(eq(runs.id, runId));
+      await tx.update(runs).set({ spendReserved: false, spendDay: null }).where(eq(runs.id, queued.runId));
       await releaseSpend(tx as unknown as Db, day, BETA_TOKEN_BUDGET);
     });
-    return { kind: "queued", siteId, runId };
+    return "queued";
   }
-  return { kind: "started", siteId, runId };
+  return "started";
 }
 
 /** Same rule as `normalizeWpUrl`: lowercase, no trailing dot, no leading `www.`. */

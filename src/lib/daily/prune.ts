@@ -1,4 +1,5 @@
 import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
+import { refreshStaleShopifyBilling } from "@/lib/billing/shopify-billing";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { refreshShopifyConnection, SHOPIFY_RECHECK_LIMIT } from "@/lib/connectors/shopify-installation";
 import { keepShopifyTokensFresh } from "@/lib/connectors/shopify-tokens";
@@ -245,14 +246,15 @@ export async function pruneSiteData(
  * The daily Shopify upkeep, run by the prune task after `pruneSiteData`: refreshes tokens whose
  * refresh token ends within 30 days (`keepShopifyTokensFresh`), then re-checks active Shopify
  * connections, least recently checked first and at most `SHOPIFY_RECHECK_LIMIT` per run (the
- * worker's daily Admin API call). One store's failure never stops the rest; logs carry an
- * error's name only.
+ * worker's daily Admin API call), then re-asks the Partner API about each store whose plan answer
+ * is older than six hours (`refreshStaleShopifyBilling`). One store's failure never stops the
+ * rest; logs carry an error's name only.
  */
 export async function shopifyDaily(
   db: Db,
   now: Date,
   fetch: FetchLike = safeFetch,
-): Promise<{ refreshed: number; failed: number; checked: number }> {
+): Promise<{ refreshed: number; failed: number; checked: number; billingChecked: number; billingFailed: number }> {
   const { refreshed, failed } = await keepShopifyTokensFresh(db, now, fetch);
   const due = await db
     .select({ siteId: connections.siteId })
@@ -269,5 +271,6 @@ export async function shopifyDaily(
       console.error(`shopify daily check failed: ${err instanceof Error ? err.name : "unknown error"}`);
     }
   }
-  return { refreshed, failed, checked };
+  const billing = await refreshStaleShopifyBilling(db, now, fetch);
+  return { refreshed, failed, checked, billingChecked: billing.checked, billingFailed: billing.failed };
 }

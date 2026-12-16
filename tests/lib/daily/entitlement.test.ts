@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { sites, subscriptions, user } from "@/lib/db/schema";
+import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import { isSiteEntitled } from "@/lib/daily/entitlement";
 import { createTestDb } from "../../helpers/db";
 
@@ -43,6 +43,18 @@ describe("isSiteEntitled", () => {
   });
   it("paused site is not entitled even when daily is on and the owner has access", async () => {
     expect(await isSiteEntitled(db, await addSite("beta", true, new Date()))).toBe(false);
+  });
+  it("a site whose store has an active Shopify plan is entitled; paused or daily off is not", async () => {
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "none" });
+    const siteId = await addSite("plain", true);
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    expect(await isSiteEntitled(db, siteId)).toBe(false);
+    await db.update(shopifyInstallations).set({ billingStatus: "active" });
+    expect(await isSiteEntitled(db, siteId)).toBe(true);
+    // Another site of the same account is not.
+    expect(await isSiteEntitled(db, await addSite("plain", true))).toBe(false);
+    await db.update(sites).set({ pausedAt: new Date() });
+    expect(await isSiteEntitled(db, siteId)).toBe(false);
   });
   it("active Starter owner's unpaused site with daily on is entitled", async () => {
     await db.insert(subscriptions).values({ id: "s1", accountId: "plain", status: "active", plan: "starter", interval: "month" });

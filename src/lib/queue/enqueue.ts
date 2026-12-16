@@ -1,7 +1,7 @@
 import { idempotencyKeys, tasks } from "@trigger.dev/sdk";
 import { eq } from "drizzle-orm";
 import { db as defaultDb, type Db } from "@/lib/db/client";
-import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
 import { changeItems, runs, sites } from "@/lib/db/schema";
 import type { changeItem } from "@/trigger/change-item";
 import type { proposeChangesTask } from "@/trigger/propose-changes";
@@ -64,7 +64,7 @@ export async function proposeAfterRun(
       .where(eq(runs.id, runId));
     if (!row || row.status !== "succeeded" || row.pausedAt !== null) return false;
     const eligible = row.type === "daily" || (row.type === "audit" && (row.mode === "beta" || row.mode === "paid"));
-    if (!eligible || !hasPaidAccess(await getAccountEntitlementById(database, row.accountId))) return false;
+    if (!eligible || !hasPaidAccess(await getSiteEntitlementById(database, row.accountId, row.siteId))) return false;
     await trigger(row.siteId, runId);
     return true;
   } catch (err) {

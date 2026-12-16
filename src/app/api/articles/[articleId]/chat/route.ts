@@ -6,7 +6,7 @@ import { getModel } from "@/lib/ai/providers";
 import { finishTurn, prepareTurn, type TurnRefusal } from "@/lib/articles/interview";
 import { INTERVIEW_REPLY_TOKENS } from "@/lib/articles/types";
 import { getSessionUser } from "@/lib/auth/auth";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { db } from "@/lib/db/client";
 import { articles, sites } from "@/lib/db/schema";
 import { rejectUnlessJsonSameOrigin } from "@/lib/http/request";
@@ -78,7 +78,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/articles/[artic
     .innerJoin(sites, eq(sites.id, articles.siteId))
     .where(and(eq(articles.id, articleId), eq(sites.accountId, user.id)));
   if (!owned) return error("not_found", 404);
-  if (!hasPaidAccess(await getAccountEntitlement(db, user))) return error("unpaid", 403);
+  if (!hasPaidAccess(await getSiteEntitlement(db, user, owned.siteId))) return error("unpaid", 403);
 
   const body = await readMessage(req);
   if (!body) return error("invalid", 400);

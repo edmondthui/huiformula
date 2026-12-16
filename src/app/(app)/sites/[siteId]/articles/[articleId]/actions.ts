@@ -9,7 +9,7 @@ import { abandonPublish, markPublishedManually, markUnpublishedManually, startPu
 import { PARTIAL_PUBLISH_COPY } from "@/lib/articles/types";
 import { META_MAX, TITLE_MAX } from "@/lib/articles/write";
 import { getSessionUser } from "@/lib/auth/auth";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { sanitizePlainText, sanitizeSectionHtml, sanitizeSlug } from "@/lib/connectors/sanitize";
 import { db } from "@/lib/db/client";
 import { articles, connections, runSteps, runs } from "@/lib/db/schema";
@@ -40,7 +40,7 @@ async function requireArticle(siteId: string, articleId: unknown, allowPaused = 
   if (typeof articleId !== "string" || !UUID.test(articleId)) notFound();
   const [row] = await db.select({ id: articles.id }).from(articles).where(and(eq(articles.id, articleId), eq(articles.siteId, siteId)));
   if (!row) notFound();
-  if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(`/sites/${siteId}/articles`);
+  if (!hasPaidAccess(await getSiteEntitlement(db, user, siteId))) redirect(`/sites/${siteId}/articles`);
   if (site.pausedAt && !allowPaused) back(siteId, row.id, "paused");
   return row.id;
 }

@@ -1,0 +1,266 @@
+/**
+ * Billing for stores that pay for HUI through Shopify (Shopify App Pricing).
+ *
+ * Whether a store pays is what the Partner API's `activeSubscription(appId:, shopId:)` last said,
+ * stored on the installation (`billingStatus`, `billingPlan`, `billingCheckedAt`). Nothing else
+ * grants it: not a URL parameter, not a webhook payload. A Partner API failure never changes the
+ * stored answer; an error is never read as "no subscription".
+ *
+ * The Partner API token is a server secret: it is sent only in the request header to
+ * `partners.shopify.com`, and never appears in a thrown message or a log (logs carry the error's
+ * name and the shop domain only).
+ */
+import { and, asc, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
+import { readBody } from "@/lib/crawl/read-body";
+import { SHOPIFY_API_VERSION, SHOPIFY_TIMEOUT_MS } from "@/lib/connectors/shopify-client";
+import { CONNECTOR_USER_AGENT } from "@/lib/connectors/wp-client";
+import type { Db } from "@/lib/db/client";
+import { connections, runs, shopifyInstallations, sites } from "@/lib/db/schema";
+import { enforceSiteLimit, siteLockKey } from "./site-limit";
+import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
+import { utcDay } from "@/lib/free-audit/spend";
+
+export { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
+
+/** A stored answer older than this is re-checked by the daily sweep. */
+export const SHOPIFY_BILLING_STALE_MS = 6 * 60 * 60_000;
+/** Never ask the Partner API about one store more often than this. */
+export const SHOPIFY_BILLING_MIN_GAP_MS = 30_000;
+/** How many stores one sweep checks (the Partner API allows 4 requests a second per client). */
+export const SHOPIFY_BILLING_SWEEP_LIMIT = 200;
+
+const PARTNER_HOST = "partners.shopify.com";
+const MAX_BYTES = 1_000_000;
+
+const ACTIVE_SUBSCRIPTION = `query HuiActiveSubscription($appId: ID!, $shopId: ID!) {
+  activeSubscription(appId: $appId, shopId: $shopId) { trialEndsAt cancelAtEndOfCycle items { handle } }
+}`;
+
+/** Every thrown message is fixed copy: nothing of a reply or a network error (which could carry the token) is kept. */
+export class ShopifyBillingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ShopifyBillingError";
+  }
+}
+
+export type ShopifyPartnerConfig = { orgId: string; appId: string; appHandle: string; token: string };
+
+/** The Partner API settings from the environment; null when any is unset. */
+export function shopifyPartner(): ShopifyPartnerConfig | null {
+  const orgId = process.env.SHOPIFY_PARTNER_ORG_ID?.trim();
+  const appId = process.env.SHOPIFY_PARTNER_APP_ID?.trim();
+  const appHandle = process.env.SHOPIFY_APP_HANDLE?.trim();
+  const token = process.env.SHOPIFY_PARTNER_API_TOKEN?.trim();
+  if (!orgId || !appId || !appHandle || !token) return null;
+  return { orgId, appId, appHandle, token };
+}
+
+/** Shopify's hosted plan page for this store: `https://admin.shopify.com/store/:store_handle/charges/:app_handle/pricing_plans`. */
+export function planSelectionUrl(shopDomain: string, appHandle: string): string {
+  const store = shopDomain.toLowerCase().replace(/\.myshopify\.com$/, "");
+  return `https://admin.shopify.com/store/${encodeURIComponent(store)}/charges/${encodeURIComponent(appHandle)}/pricing_plans`;
+}
+
+export interface ShopifyPlan {
+  planHandle: string;
+  trialEndsAt: Date | null;
+  cancelAtEndOfCycle: boolean;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** A numeric id or a `gid://shopify/<type>/<n>` gid, as a gid; null for anything else. */
+function gidOf(type: "App" | "Shop", id: string): string | null {
+  if (/^\d+$/.test(id)) return `gid://shopify/${type}/${id}`;
+  return new RegExp(`^gid://shopify/${type}/\\d+$`).test(id) ? id : null;
+}
+
+/**
+ * The store's active HUI subscription from the Partner API (`activeSubscription`); null when
+ * Shopify says it has none. Any HTTP error, GraphQL error, redirect or unreadable reply throws a
+ * `ShopifyBillingError` with fixed copy.
+ */
+export async function fetchActiveSubscription(
+  shopGid: string,
+  cfg: ShopifyPartnerConfig,
+  fetch: FetchLike = safeFetch,
+): Promise<ShopifyPlan | null> {
+  const appId = gidOf("App", cfg.appId);
+  const shopId = gidOf("Shop", shopGid);
+  if (!/^\d+$/.test(cfg.orgId) || !appId || !shopId) throw new ShopifyBillingError("The Partner API settings or the store id are not valid.");
+  const endpoint = `https://${PARTNER_HOST}/${cfg.orgId}/api/${SHOPIFY_API_VERSION}/graphql.json`;
+
+  let status: number;
+  let text: string;
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(SHOPIFY_TIMEOUT_MS),
+      headers: {
+        "X-Shopify-Access-Token": cfg.token,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "User-Agent": CONNECTOR_USER_AGENT,
+      },
+      body: JSON.stringify({ query: ACTIVE_SUBSCRIPTION, variables: { appId, shopId } }),
+    });
+    status = res.status;
+    if (status < 200 || status >= 300) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new ShopifyBillingError(`The Partner API answered HTTP ${status}.`);
+    }
+    const body = await readBody(res, MAX_BYTES);
+    if (body.truncated) throw new ShopifyBillingError("The Partner API reply was too large.");
+    text = body.text;
+  } catch (err) {
+    if (err instanceof ShopifyBillingError) throw err;
+    throw new ShopifyBillingError("The Partner API could not be reached.");
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ShopifyBillingError("The Partner API reply was not readable.");
+  }
+  if (!isRecord(parsed)) throw new ShopifyBillingError("The Partner API reply was not readable.");
+  if (Array.isArray(parsed.errors) && parsed.errors.length > 0) throw new ShopifyBillingError("The Partner API refused the billing query.");
+  const data = parsed.data;
+  if (!isRecord(data) || !("activeSubscription" in data)) throw new ShopifyBillingError("The Partner API reply had no subscription field.");
+  const sub = data.activeSubscription;
+  if (sub === null) return null;
+  if (!isRecord(sub)) throw new ShopifyBillingError("The Partner API reply was not readable.");
+  const items = Array.isArray(sub.items) ? sub.items : [];
+  const handle = items.map((i) => (isRecord(i) && typeof i.handle === "string" ? i.handle.trim() : "")).find((h) => h !== "") ?? "";
+  const trial = typeof sub.trialEndsAt === "string" ? new Date(sub.trialEndsAt) : null;
+  return {
+    planHandle: handle,
+    trialEndsAt: trial && !Number.isNaN(trial.getTime()) ? trial : null,
+    cancelAtEndOfCycle: sub.cancelAtEndOfCycle === true,
+  };
+}
+
+export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Promise<void> };
+
+/**
+ * Asks the Partner API whether the store pays for HUI now and stores the answer.
+ *
+ * - no `active` installation, no store id, or the Partner API not configured → `"unknown"`, nothing written;
+ * - checked less than `maxAgeMs` ago (default and minimum `SHOPIFY_BILLING_MIN_GAP_MS`) → the stored answer, no request;
+ * - the request fails → `"unknown"`, the stored answer untouched, the error's name logged with the shop;
+ * - else the answer is written (an older answer never overwrites a newer one). When it changed,
+ *   `enforceSiteLimit` runs for the account of the store's linked site; when the store's plan just
+ *   became active and that site never had a run, its first audit is created (the same audit
+ *   "Add a site" starts) and handed off with `startAudit`, or left queued for the hourly release.
+ */
+export async function refreshShopifyBilling(
+  db: Db,
+  shopDomain: string,
+  opts: { fetch?: FetchLike; now?: Date; maxAgeMs?: number; startAudit?: StartAudit } = {},
+): Promise<"active" | "none" | "unknown"> {
+  const now = opts.now ?? new Date();
+  const [install] = await db
+    .select({ status: shopifyInstallations.status, shopGid: shopifyInstallations.shopGid, billingStatus: shopifyInstallations.billingStatus, billingCheckedAt: shopifyInstallations.billingCheckedAt })
+    .from(shopifyInstallations)
+    .where(eq(shopifyInstallations.shopDomain, shopDomain));
+  const cfg = shopifyPartner();
+  if (!install || install.status !== "active" || !install.shopGid || !cfg) return "unknown";
+
+  const maxAge = Math.max(opts.maxAgeMs ?? SHOPIFY_BILLING_MIN_GAP_MS, SHOPIFY_BILLING_MIN_GAP_MS);
+  if (install.billingCheckedAt && now.getTime() - install.billingCheckedAt.getTime() < maxAge) return install.billingStatus;
+
+  let plan: ShopifyPlan | null;
+  try {
+    plan = await fetchActiveSubscription(install.shopGid, cfg, opts.fetch);
+  } catch (err) {
+    console.error(`shopify billing check failed: ${err instanceof Error ? err.name : "unknown error"} ${shopDomain}`);
+    return "unknown";
+  }
+  const status = plan ? "active" : "none";
+
+  const changed = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ billingStatus: shopifyInstallations.billingStatus, billingCheckedAt: shopifyInstallations.billingCheckedAt })
+      .from(shopifyInstallations)
+      .where(eq(shopifyInstallations.shopDomain, shopDomain))
+      .for("update");
+    // Uninstalled meanwhile, or a newer answer was stored: keep it.
+    if (!row || (row.billingCheckedAt && row.billingCheckedAt.getTime() >= now.getTime())) return null;
+    await tx
+      .update(shopifyInstallations)
+      .set({ billingStatus: status, billingPlan: plan?.planHandle || null, billingCheckedAt: now, updatedAt: now })
+      .where(and(eq(shopifyInstallations.shopDomain, shopDomain), eq(shopifyInstallations.status, "active")));
+    return row.billingStatus !== status;
+  });
+  if (changed === null) return status;
+  if (changed) await afterBillingChange(db, shopDomain, status, now, opts.startAudit);
+  return status;
+}
+
+/** The store's plan changed: re-apply the account's site limit, and start a newly paid site's first audit. */
+async function afterBillingChange(db: Db, shopDomain: string, status: "active" | "none", now: Date, startAudit: StartAudit | undefined): Promise<void> {
+  const [linked] = await db
+    .select({ siteId: connections.siteId, accountId: sites.accountId })
+    .from(connections)
+    .innerJoin(sites, eq(sites.id, connections.siteId))
+    .where(and(eq(connections.shopDomain, shopDomain), eq(connections.platform, "shopify"), ne(connections.status, "disconnected")));
+  if (!linked) return;
+  try {
+    await enforceSiteLimit(db, linked.accountId);
+  } catch (err) {
+    console.error(`shopify billing site limit failed: ${err instanceof Error ? err.name : "unknown error"} ${shopDomain}`);
+  }
+  if (status !== "active") return;
+
+  const day = utcDay(now);
+  const cap = startAudit?.dailyTokenCap ?? 0;
+  const queued = await db.transaction(async (tx) => {
+    // The same lock "Add a site" takes: the site can't be removed or audited twice under us.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${siteLockKey(linked.accountId)}))`);
+    const t = tx as unknown as Db;
+    const [site] = await t.select({ pausedAt: sites.pausedAt }).from(sites).where(eq(sites.id, linked.siteId));
+    if (!site || site.pausedAt !== null) return null;
+    const [any] = await t.select({ id: runs.id }).from(runs).where(eq(runs.siteId, linked.siteId)).limit(1);
+    if (any) return null;
+    return queueFirstAudit(t, linked.siteId, day, cap);
+  });
+  if (!queued || !startAudit) return;
+  await handOffFirstAudit(db, queued, day, startAudit.enqueue);
+}
+
+/**
+ * The daily sweep: re-checks active installations whose answer is older than
+ * `SHOPIFY_BILLING_STALE_MS` (never checked first), at most `SHOPIFY_BILLING_SWEEP_LIMIT` per run.
+ * A failed check is counted and the rest go on.
+ */
+export async function refreshStaleShopifyBilling(db: Db, now: Date, fetch?: FetchLike): Promise<{ checked: number; failed: number }> {
+  if (!shopifyPartner()) return { checked: 0, failed: 0 };
+  const cutoff = new Date(now.getTime() - SHOPIFY_BILLING_STALE_MS);
+  const due = await db
+    .select({ shopDomain: shopifyInstallations.shopDomain })
+    .from(shopifyInstallations)
+    .where(
+      and(
+        eq(shopifyInstallations.status, "active"),
+        or(isNull(shopifyInstallations.billingCheckedAt), lt(shopifyInstallations.billingCheckedAt, cutoff)),
+      ),
+    )
+    .orderBy(sql`${shopifyInstallations.billingCheckedAt} asc nulls first`, asc(shopifyInstallations.shopDomain))
+    .limit(SHOPIFY_BILLING_SWEEP_LIMIT);
+  let checked = 0;
+  let failed = 0;
+  for (const { shopDomain } of due) {
+    try {
+      const result = await refreshShopifyBilling(db, shopDomain, { fetch, now, maxAgeMs: SHOPIFY_BILLING_STALE_MS });
+      if (result === "unknown") failed += 1;
+      else checked += 1;
+    } catch (err) {
+      failed += 1;
+      console.error(`shopify billing sweep failed: ${err instanceof Error ? err.name : "unknown error"} ${shopDomain}`);
+    }
+  }
+  return { checked, failed };
+}

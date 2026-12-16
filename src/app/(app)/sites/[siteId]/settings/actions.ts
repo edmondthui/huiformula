@@ -8,7 +8,7 @@ import { getSessionUser } from "@/lib/auth/auth";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import { enqueueBuildVoice } from "@/lib/articles/enqueue";
 import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import {
   connectWordPress,
   disconnectWordPress,
@@ -60,7 +60,7 @@ async function requirePaidOwner(siteId: string, pausedFlag: "wp" | "auto" | "voi
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(settingsPath(siteId))}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
-  if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(settingsPath(siteId));
+  if (!hasPaidAccess(await getSiteEntitlement(db, user, siteId))) redirect(settingsPath(siteId));
   if (site.pausedAt && !allowPaused) redirect(`${settingsPath(siteId)}?${pausedFlag}=paused`);
   return { id: user.id, paused: site.pausedAt !== null };
 }

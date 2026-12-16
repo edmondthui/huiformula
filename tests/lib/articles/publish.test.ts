@@ -19,7 +19,7 @@ import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/c
 import { FORBIDDEN_MESSAGE } from "@/lib/connectors/wp-client";
 import type { Db } from "@/lib/db/client";
 import type { ChangeTarget } from "@/lib/queue/types";
-import { articleTopics, articles, connections, sites, user } from "@/lib/db/schema";
+import { articleTopics, articles, connections, shopifyInstallations, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeWordPress } from "../../helpers/fake-wp";
 
@@ -71,7 +71,17 @@ beforeEach(async () => {
   siteId = s.id;
 });
 
+/** Links the site to a store; `billingStatus` is what the Partner API last said about its HUI plan. */
+async function linkStore(billingStatus: "active" | "none") {
+  await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", shopGid: "gid://shopify/Shop/1", appId: "id", status: "active", installedAt: new Date(), billingStatus });
+  await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+}
+
 describe("publishArticle on Shopify", () => {
+  beforeEach(async () => {
+    await linkStore("active");
+  });
+
   it("publishes through a shopify connector and writes the meta description to an article target", async () => {
     const { c, writes } = shopify();
     const id = await addArticle("publishing");
@@ -92,6 +102,44 @@ describe("publishArticle on Shopify", () => {
     expect(await publishArticle(db, id, c)).toBe("failed");
     expect((await article(id)).error).toBe(publishCopy("shopify").notConnected);
     expect((await article(id)).error).toContain("Shopify");
+  });
+});
+
+describe("the Shopify plan gate", () => {
+  beforeEach(async () => {
+    await linkStore("none");
+  });
+
+  it("an article is not published to an unpaid store", async () => {
+    let created = 0;
+    const { c, writes } = shopify({
+      createPost: async () => {
+        created += 1;
+        return { id: 900, link: "https://shop.example/blogs/news/wash-a-plush", status: "draft" };
+      },
+      findPostBySlug: async () => {
+        throw new Error("Shopify was called");
+      },
+    });
+    const id = await addArticle("publishing");
+    expect(await publishArticle(db, id, c)).toBe("failed");
+    expect(created).toBe(0);
+    expect(writes).toEqual([]);
+    expect(await article(id)).toMatchObject({ status: "ready", error: publishCopy("shopify").planNeeded, wpPostId: null });
+  });
+
+  it("Retry meta waits for the store's plan", async () => {
+    const id = await addArticle("published", { wpPostId: 900, wpPostUrl: "https://shop.example/blogs/news/wash-a-plush", publishNote: PARTIAL_PUBLISH_COPY });
+    const { c, writes } = shopify();
+    expect(await retryPublishMeta(db, id, c)).toBe("partial");
+    expect(writes).toEqual([]);
+    expect(await article(id)).toMatchObject({ status: "published", publishNote: PARTIAL_PUBLISH_COPY, error: publishCopy("shopify").planNeeded });
+  });
+
+  it("an unpaid store can still take HUI's article out of view", async () => {
+    const id = await addArticle("published", { wpPostId: 900, wpPostUrl: "https://shop.example/blogs/news/wash-a-plush", wpPostStatus: "publish" });
+    const { c } = shopify({ trashPost: async () => "trashed" });
+    expect(await unpublishArticle(db, id, c)).toBe("unpublished");
   });
 });
 

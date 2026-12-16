@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { connectionPlatform, markConnectionError } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
@@ -58,7 +58,7 @@ async function requirePaidOwner(siteId: string, allowPaused = false): Promise<{ 
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/sites/${siteId}/queue`)}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
-  if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(`/sites/${siteId}/queue`);
+  if (!hasPaidAccess(await getSiteEntitlement(db, user, siteId))) redirect(`/sites/${siteId}/queue`);
   if (site.pausedAt && !allowPaused) redirect(`/sites/${siteId}/queue?q=paused`);
   return { userId: user.id };
 }

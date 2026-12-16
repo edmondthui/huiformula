@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { enqueueDailyRun } from "@/lib/daily/enqueue";
 import { validTimeZone } from "@/lib/daily/enable-args";
 import { db } from "@/lib/db/client";
@@ -21,7 +21,7 @@ async function requirePaidOwner(siteId: string): Promise<void> {
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/sites/${siteId}/loop`)}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
-  if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(`/sites/${siteId}/loop`);
+  if (!hasPaidAccess(await getSiteEntitlement(db, user, siteId))) redirect(`/sites/${siteId}/loop`);
   if (site.pausedAt) redirect(`/sites/${siteId}/loop?loop=paused`);
 }
 

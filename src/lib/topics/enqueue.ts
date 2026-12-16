@@ -1,6 +1,6 @@
 import { idempotencyKeys, tasks } from "@trigger.dev/sdk";
 import { and, count, eq, gt, inArray, isNull } from "drizzle-orm";
-import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, runs, sites } from "@/lib/db/schema";
 import { TOPICS_FAILED_COPY } from "@/lib/topics/copy";
@@ -80,7 +80,7 @@ export async function topicsAfterRun(
       .where(eq(runs.id, runId));
     if (!row || row.status !== "succeeded" || row.pausedAt !== null) return false;
     const eligible = row.type === "daily" || (row.type === "audit" && (row.mode === "beta" || row.mode === "paid"));
-    if (!eligible || !hasPaidAccess(await getAccountEntitlementById(database, row.accountId))) return false;
+    if (!eligible || !hasPaidAccess(await getSiteEntitlementById(database, row.accountId, row.siteId))) return false;
     const [cred] = await database.select({ id: aiCredentials.accountId }).from(aiCredentials).where(eq(aiCredentials.accountId, row.accountId));
     if (!cred) return false;
     const [blocking] = await database

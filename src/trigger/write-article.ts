@@ -8,7 +8,7 @@ import { markFailed, markWriting } from "@/lib/articles/items";
 import { ARTICLE_TOKEN_BUDGET } from "@/lib/articles/types";
 import { writeArticle } from "@/lib/articles/write";
 import { isRetryableError } from "@/lib/audit/pipeline";
-import { getAccountEntitlementById } from "@/lib/billing/entitlement";
+import { getSiteEntitlementById } from "@/lib/billing/entitlement";
 import { db } from "@/lib/db/client";
 import { articles, runs, sites } from "@/lib/db/schema";
 
@@ -114,7 +114,7 @@ export const writeArticleTask = task({
     }
     const runId = await articleRun(found.siteId, payload.articleId, ctx.run.id);
     try {
-      const { articlesPerSite } = await getAccountEntitlementById(db, found.accountId);
+      const { articlesPerSite } = await getSiteEntitlementById(db, found.accountId, found.siteId);
       const started = await markWriting(db, payload.articleId, runId, new Date(), articlesPerSite);
       if (started === "not_writable") {
         await failRun(runId, "not_writable");

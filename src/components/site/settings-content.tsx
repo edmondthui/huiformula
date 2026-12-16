@@ -133,7 +133,7 @@ export async function SettingsContent({
 }) {
   const [{ siteId }, query] = await Promise.all([params, searchParams]);
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/settings`);
-  const { paid, inactive } = await getPaidState(db, user);
+  const { paid, inactive } = await getPaidState(db, user, siteId);
   const paused = site.pausedAt !== null;
   const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, paid);
   if (!view) notFound();

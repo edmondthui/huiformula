@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleCapUses, articleTopics, articles, dailyReadouts, runs, sites, user } from "@/lib/db/schema";
+import { aiCredentials, articleCapUses, articleTopics, articles, connections, dailyReadouts, runs, shopifyInstallations, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 vi.mock("@trigger.dev/sdk", () => ({
@@ -117,6 +117,15 @@ describe("articleAfterRun", () => {
     vi.stubEnv("HUI_BETA_EMAILS", "");
     expect(await articleAfterRun(db, runId, NOW, enqueue)).toEqual({ outcome: "skipped", reason: "inactive" });
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a Shopify-paid site of an account with no Stripe plan gets autopilot articles", async () => {
+    await addTopic(new Date());
+    vi.stubEnv("HUI_BETA_EMAILS", "");
+    expect(await articleAfterRun(db, runId, NOW, enqueue)).toEqual({ outcome: "skipped", reason: "inactive" });
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    expect(await articleAfterRun(db, await addRun(), NOW, enqueue)).toMatchObject({ outcome: "enqueued" });
   });
 
   it("skips without a key", async () => {

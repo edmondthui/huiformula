@@ -5,12 +5,17 @@
  * `ready` (the article stays `published` until that has happened). Sites HUI can't publish to are
  * marked published (and unpublished) by the owner.
  *
+ * A Shopify publish (and Retry meta) needs the store's HUI plan in Shopify to be active, or a beta
+ * owner (`shopifyWriteAllowed`), checked before anything is sent to Shopify. Unpublish is not
+ * gated: it only takes HUI's own article out of view.
+ *
  * Every state change is a guarded UPDATE on the status it expects, so a late or duplicate task
  * run changes nothing. Errors shown to the owner are WordPress's (already fixed or scrubbed by the
  * client) scrubbed again of the site's password, or fixed copy. Nothing here logs article text.
  */
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
+import { shopifyWriteAllowed } from "@/lib/billing/entitlement";
 import { markConnectionError, secretsFor } from "@/lib/connectors/connections";
 import { connectionAuthMessage, publishCopy, writePlatformOf, type WritePlatform } from "@/lib/connectors/platform-copy";
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
@@ -158,6 +163,7 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
   if (connector.platform === "manual" || !connector.createPost) return backToReady(publishCopy(writePlatformOf(connector)).notConnected);
   const platform = writePlatformOf(connector);
   const copy = publishCopy(platform);
+  if (platform === "shopify" && !(await shopifyWriteAllowed(db, row.siteId))) return backToReady(copy.planNeeded ?? copy.failed);
   const html = row.html ? sanitizeSectionHtml(row.html) : "";
   if (!row.title || !row.metaDescription || !row.slug || html.trim() === "") return backToReady(copy.incomplete);
 
@@ -221,7 +227,15 @@ export async function retryPublishMeta(db: Db, articleId: string, connector: Con
   if (!row || row.status !== "published" || row.wpPostId === null) return "failed";
   if (row.publishNote !== PARTIAL_PUBLISH_COPY) return "published";
   if (!row.wpPostUrl || !row.metaDescription) return "partial";
-  const outcome = await writeMeta(db, row.siteId, connector, writePlatformOf(connector), { id: row.wpPostId, url: row.wpPostUrl }, row.metaDescription, true);
+  const platform = writePlatformOf(connector);
+  if (platform === "shopify" && !(await shopifyWriteAllowed(db, row.siteId))) {
+    await db
+      .update(articles)
+      .set({ error: publishCopy(platform).planNeeded, updatedAt: new Date() })
+      .where(and(eq(articles.id, articleId), eq(articles.status, "published")));
+    return "partial";
+  }
+  const outcome = await writeMeta(db, row.siteId, connector, platform, { id: row.wpPostId, url: row.wpPostUrl }, row.metaDescription, true);
   if (outcome === "failed") return "partial";
   await db
     .update(articles)

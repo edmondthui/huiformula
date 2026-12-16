@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, runs, sites, subscriptions, user } from "@/lib/db/schema";
+import { aiCredentials, connections, runs, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 const h = vi.hoisted(() => ({
@@ -142,6 +142,15 @@ describe("enqueueing proposals after a run", () => {
     vi.stubEnv("HUI_BETA_EMAILS", "");
     await h.db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
     const trigger = vi.fn(async () => {});
+    expect(await proposeAfterRun(h.db, sourceRunId, trigger)).toBe(true);
+  });
+
+  it("a Shopify-paid site of an account with no Stripe plan gets proposals", async () => {
+    vi.stubEnv("HUI_BETA_EMAILS", "");
+    const trigger = vi.fn(async () => {});
+    expect(await proposeAfterRun(h.db, sourceRunId, trigger)).toBe(false);
+    await h.db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await h.db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
     expect(await proposeAfterRun(h.db, sourceRunId, trigger)).toBe(true);
   });
 

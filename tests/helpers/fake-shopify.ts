@@ -8,6 +8,10 @@ import type { FetchLike } from "@/lib/crawl/safe-fetch";
  * Built in: the connector's handle lookups, SEO metafield reads, `metafieldsSet` and
  * `metafieldsDelete` (see `registerConnectorOperations`); body reads and updates, product media
  * and `fileUpdate` (see `registerContentOperations`).
+ *
+ * The Partner API (`https://partners.shopify.com/<partner id>/api/2026-10/graphql.json`) is
+ * answered too, for the billing check: `store.partner` holds its token, the app and each
+ * shop's `activeSubscription` (by shop gid; missing = no subscription).
  */
 
 export const FAKE_SHOPIFY_API_VERSION = "2026-10";
@@ -17,7 +21,7 @@ export interface FakeShopifyCall {
   url: string;
   host: string;
   path: string;
-  kind: "oauth" | "graphql" | "other";
+  kind: "oauth" | "graphql" | "partner" | "other";
   /** `X-Shopify-Access-Token` as sent. */
   token: string | null;
   /** The form of a token request. */
@@ -41,6 +45,29 @@ export interface FakeThrottle {
   requestedQueryCost: number;
   /** How many of the next GraphQL requests are answered with a `THROTTLED` error. */
   throttledTimes: number;
+}
+
+export const FAKE_PARTNER_HOST = "partners.shopify.com";
+
+/** What the Partner API's `activeSubscription` answers for one shop. */
+export interface FakeSubscription {
+  /** The plan's handle, as `items[0].handle`. */
+  handle: string;
+  trialEndsAt: string | null;
+  cancelAtEndOfCycle: boolean;
+}
+
+export interface FakePartner {
+  orgId: string;
+  appGid: string;
+  /** The only Partner API token accepted. */
+  token: string;
+  /** By shop gid; a shop that isn't here has no subscription (`null`). */
+  subscriptions: Map<string, FakeSubscription>;
+  /** HTTP statuses for the next Partner API requests, one each. */
+  statuses: number[];
+  /** GraphQL `errors` for the next Partner API requests, one list each. */
+  errors: { message: string }[][];
 }
 
 export type FakeObjectType = "product" | "collection" | "page" | "article";
@@ -99,6 +126,8 @@ export interface FakeStore {
   bodyFilter: ((html: string) => string) | null;
   /** What `shop { … }` answers (`HuiShopIdentity`, `HuiShopCheck`, `HuiShopRefresh`). */
   shopInfo: { id: string; name: string; myshopifyDomain: string; primaryHost: string };
+  /** The Partner API side (billing). */
+  partner: FakePartner;
   /** Free space for the objects later tasks keep. */
   data: Record<string, unknown>;
 }
@@ -160,6 +189,14 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
       name: "HUI Dev Test",
       myshopifyDomain: opts.shop ?? "hui-dev-test.myshopify.com",
       primaryHost: "hui-dev-test.example",
+    },
+    partner: {
+      orgId: "1234567",
+      appGid: "gid://shopify/App/7654321",
+      token: "prtapi_fake_partner_token",
+      subscriptions: new Map(),
+      statuses: [],
+      errors: [],
     },
     data: {},
   };
@@ -253,12 +290,47 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     return json(200, { data, extensions: { cost: cost(true) } });
   }
 
+  /** The Partner API: token, then `HuiActiveSubscription` (the only operation HUI sends there). */
+  function partner(call: FakeShopifyCall): Response {
+    const p = store.partner;
+    const status = p.statuses.shift();
+    if (status !== undefined) return json(status, { errors: [{ message: "fake status" }] });
+    if (call.method !== "POST") return json(405, { errors: [{ message: "Method not allowed" }] });
+    if (call.token !== p.token) return json(401, { errors: [{ message: "Invalid access token" }] });
+    const errors = p.errors.shift();
+    if (errors) return json(200, { errors });
+    if (call.operation !== "HuiActiveSubscription") {
+      return json(200, { errors: [{ message: `fake Partner API has no handler for ${call.operation ?? "an anonymous operation"}` }] });
+    }
+    const v = call.variables ?? {};
+    if (v.appId !== p.appGid) return json(200, { data: null, errors: [{ message: "App not found" }] });
+    if (typeof v.shopId !== "string" || !/^gid:\/\/shopify\/Shop\/\d+$/.test(v.shopId)) {
+      return json(200, { data: null, errors: [{ message: "Invalid id" }] });
+    }
+    const sub = p.subscriptions.get(v.shopId);
+    return json(200, {
+      data: {
+        activeSubscription: sub
+          ? {
+              trialEndsAt: sub.trialEndsAt,
+              cancelAtEndOfCycle: sub.cancelAtEndOfCycle,
+              items: [{ handle: sub.handle }],
+            }
+          : null,
+      },
+    });
+  }
+
   const fetch: FetchLike = async (rawUrl, init) => {
     const url = new URL(rawUrl);
     const method = init?.method ?? "GET";
     const headers = Object.fromEntries(Object.entries(init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
     const kind: FakeShopifyCall["kind"] =
-      url.pathname === "/admin/oauth/access_token"
+      url.host === FAKE_PARTNER_HOST
+        ? url.pathname === `/${store.partner.orgId}/api/${FAKE_SHOPIFY_API_VERSION}/graphql.json`
+          ? "partner"
+          : "other"
+        : url.pathname === "/admin/oauth/access_token"
         ? "oauth"
         : url.pathname === `/admin/api/${FAKE_SHOPIFY_API_VERSION}/graphql.json`
           ? "graphql"
@@ -276,20 +348,21 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
       variables: null,
     };
     if (kind === "oauth" && init?.body) call.form = Object.fromEntries(new URLSearchParams(init.body));
-    if (kind === "graphql" && init?.body) {
+    if ((kind === "graphql" || kind === "partner") && init?.body) {
       const body = JSON.parse(init.body) as { query?: unknown; variables?: unknown };
       call.document = typeof body.query === "string" ? body.query : null;
       call.operation = call.document ? operationName(call.document) : null;
       call.variables = (body.variables as Record<string, unknown> | undefined) ?? null;
     }
     calls.push(call);
-    if (url.protocol !== "https:" || url.host !== store.shop) {
+    if (url.protocol !== "https:" || (url.host !== store.shop && url.host !== FAKE_PARTNER_HOST)) {
       throw new Error(`fake Shopify got a request for another origin: ${url.origin}`);
     }
     const injected = intercept?.(call);
     if (injected) return injected;
     if (kind === "oauth") return oauth(call);
     if (kind === "graphql") return graphql(call);
+    if (kind === "partner") return partner(call);
     return json(404, { errors: "Not Found" });
   };
 
@@ -338,6 +411,12 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     },
     tokenCalls: () => calls.filter((c) => c.kind === "oauth"),
     graphqlCalls: () => calls.filter((c) => c.kind === "graphql"),
+    partnerCalls: () => calls.filter((c) => c.kind === "partner"),
+    /** The store has a HUI plan in Shopify (Partner API `activeSubscription`); null takes it away. */
+    setSubscription: (sub: Partial<FakeSubscription> | null, shopGid = store.shopInfo.id) => {
+      if (sub === null) store.partner.subscriptions.delete(shopGid);
+      else store.partner.subscriptions.set(shopGid, { handle: "starter", trialEndsAt: null, cancelAtEndOfCycle: false, ...sub });
+    },
   };
 }
 

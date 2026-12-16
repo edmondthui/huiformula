@@ -10,7 +10,7 @@ import { latestAuditFor } from "@/lib/dashboard/sites";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView, readoutForRun } from "@/lib/daily/view";
 import type { DailyReadout } from "@/lib/daily/readout-types";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { db } from "@/lib/db/client";
 import { notFound } from "next/navigation";
 
@@ -23,7 +23,7 @@ export async function OverviewContent({
 }) {
   const [{ siteId }, query] = await Promise.all([params, searchParams ?? Promise.resolve({} as Record<string, undefined>)]);
   const { user } = await requireSiteContext(siteId, `/sites/${siteId}`);
-  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, hasPaidAccess(await getAccountEntitlement(db, user)));
+  const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, hasPaidAccess(await getSiteEntitlement(db, user, siteId)));
   if (!view) notFound();
   const [audit, traffic] = await Promise.all([latestAuditFor(db, siteId), searchTrafficFor(db, siteId)]);
 

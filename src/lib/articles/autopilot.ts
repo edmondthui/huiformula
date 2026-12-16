@@ -5,7 +5,7 @@
  */
 import { and, asc, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { monthlyTokensCommitted } from "@/lib/ai/credentials";
-import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
 import { localDateAndHour } from "@/lib/daily/dispatch";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, articleTopics, articles, dailyReadouts, runs, sites } from "@/lib/db/schema";
@@ -70,7 +70,7 @@ async function decide(
   enqueue: (articleId: string, key: string) => Promise<void>,
 ): Promise<AutopilotResult> {
   const { siteId, accountId, timezone } = row;
-  const entitlement = await getAccountEntitlementById(db, accountId);
+  const entitlement = await getSiteEntitlementById(db, accountId, siteId);
   if (row.pausedAt !== null || !hasPaidAccess(entitlement)) return skipped("inactive");
 
   const [cred] = await db.select({ cap: aiCredentials.monthlyTokenCap }).from(aiCredentials).where(eq(aiCredentials.accountId, accountId));

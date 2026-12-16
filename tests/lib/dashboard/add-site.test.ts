@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { eq, isNull } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { freeAuditClaims, platformSpendDaily, runs, sites, subscriptions } from "@/lib/db/schema";
+import { connections, freeAuditClaims, platformSpendDaily, runs, sites, subscriptions } from "@/lib/db/schema";
 import { addSite, BETA_MAX_SITES, BETA_TOKEN_BUDGET } from "@/lib/dashboard/add-site";
 import type { PlanId } from "@/lib/billing/plans";
 import { enforceSiteLimit, syncAgencyExtraSites } from "@/lib/billing/site-limit";
@@ -271,6 +271,15 @@ describe("addSite (via a Shopify store pass)", () => {
     expect(await db.select().from(runs)).toHaveLength(0);
     expect(await db.select().from(platformSpendDaily)).toHaveLength(0);
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a site linked to a store leaves the Stripe plan's room for another site", async () => {
+    const payer = { ...merchant, id: "p1", email: "payer@example.com" };
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: payer.id, status: "active", plan: "starter", interval: "month" });
+    const d = await addVia({ user: payer });
+    if (d.kind !== "added") throw new Error(d.kind);
+    await db.insert(connections).values({ siteId: d.siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+    expect(await add({ user: payer, rawUrl: "s1.com" })).toMatchObject({ kind: "started" });
   });
 
   it("a beta account adding its store's domain gets no audit on HUI's key either", async () => {

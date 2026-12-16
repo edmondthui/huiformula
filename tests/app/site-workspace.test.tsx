@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
 import type { OwnedSite } from "@/lib/dashboard/owned-site";
-import { subscriptions } from "@/lib/db/schema";
+import { connections, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({
@@ -162,6 +162,25 @@ describe("gated tabs", () => {
     render(await GatedTab({ params, slug: "loop", title: "Daily loop", children: <p>loop body</p> }));
     expect(screen.getByText("loop body")).toBeTruthy();
     expect(screen.queryByText(LOCKED_COPY)).toBeNull();
+  });
+
+  it("a Shopify-paid site of an account with no Stripe plan gets unlocked tabs", async () => {
+    const [site] = await db.insert(sites).values({ accountId: "u1", url: "https://hui-dev-test.example", domain: "hui-dev-test.example" }).returning();
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await db.insert(connections).values({ siteId: site.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    state.site = { ...SITE, id: site.id, url: site.url, domain: site.domain };
+    const own = Promise.resolve({ siteId: site.id });
+    render(await GatedTab({ params: own, slug: "loop", title: "Daily loop", children: <p>loop body</p> }));
+    expect(screen.getByText("loop body")).toBeTruthy();
+    expect(screen.queryByText(LOCKED_COPY)).toBeNull();
+    // Another site of the same account stays locked.
+    state.site = SITE;
+    render(await GatedTab({ params, slug: "queue", title: "Review queue", children: <p>queue body</p> }));
+    expect(screen.queryByText("queue body")).toBeNull();
+    // Settings shows the Connection card unlocked for the store's site.
+    state.site = { ...SITE, id: site.id, url: site.url, domain: site.domain };
+    render(await SettingsContent({ params: own, searchParams }));
+    expect(screen.getByRole("heading", { name: "AI key" })).toBeTruthy();
   });
 
   it.each(["canceled", "unpaid"])("an owner with a %s subscription sees the inactive copy and Reactivate", async (status) => {

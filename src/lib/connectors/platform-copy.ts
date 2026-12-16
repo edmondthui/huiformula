@@ -14,6 +14,9 @@ export const PLATFORM_NAME: Record<WritePlatform, string> = { wordpress: "WordPr
 export const SHOPIFY_RECONNECT_MESSAGE =
   "Shopify stopped accepting HUI's access. Open HUI from Apps in your Shopify admin to reconnect.";
 
+/** An item for a store without an active HUI plan in Shopify (re-exported by `shopify-billing`). */
+export const SHOPIFY_PLAN_NEEDED_MESSAGE = "This store has no HUI plan yet. Choose a plan in Shopify, then Refresh this item.";
+
 export function authFailedItemMessage(p: WritePlatform): string {
   return p === "shopify"
     ? "Shopify stopped accepting HUI's access. Open HUI from Apps in your Shopify admin to reconnect, then Refresh this item."
@@ -52,9 +55,11 @@ export type PublishCopy = { [K in keyof typeof PUBLISH_COPY]: string } & {
   /** Note shown when an unpublished article is hidden, not removed; null where the platform has no such state. */
   hidden: string | null;
   unpublished: string | null;
+  /** An article that can't be published because the store has no HUI plan yet; null where billing isn't the platform's. */
+  planNeeded: string | null;
 };
 
-const WORDPRESS_PUBLISH_COPY: PublishCopy = { ...PUBLISH_COPY, hidden: null, unpublished: null };
+const WORDPRESS_PUBLISH_COPY: PublishCopy = { ...PUBLISH_COPY, hidden: null, unpublished: null, planNeeded: null };
 
 const SHOPIFY_PUBLISH_COPY: PublishCopy = {
   gone: "This blog post was already removed in Shopify.",
@@ -65,6 +70,7 @@ const SHOPIFY_PUBLISH_COPY: PublishCopy = {
   unpublishFailed: "HUI couldn't hide this blog post in Shopify. Try again.",
   hidden: null,
   unpublished: null,
+  planNeeded: "This store has no HUI plan yet. Choose a plan in Shopify, then try again.",
 };
 
 export function publishCopy(p: WritePlatform): PublishCopy {

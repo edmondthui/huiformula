@@ -14,7 +14,7 @@ import { shopifyClient } from "@/lib/connectors/shopify-client";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
 import type { Db } from "@/lib/db/client";
-import { changeItems, sites } from "@/lib/db/schema";
+import { changeItems, connections, shopifyInstallations, sites } from "@/lib/db/schema";
 import { applyItem, UNDO_CHANGED_MESSAGE, undoItem } from "@/lib/queue/apply";
 import { approveItem, upsertProposal, type ProposalDraft } from "@/lib/queue/items";
 import type { ChangeTarget } from "@/lib/queue/types";
@@ -513,6 +513,9 @@ describe("through the review queue", () => {
       .values({ accountId: "acct", url: `https://${HOST}/`, domain: HOST })
       .returning();
     siteId = site.id;
+    // The store pays for HUI in Shopify (Task 10's plan gate).
+    await db.insert(shopifyInstallations).values({ shopDomain: SHOP, appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
     shop.store.objects.get(GID)!.metafields["global.title_tag"] = "Bear";
   });
 

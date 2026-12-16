@@ -6,7 +6,7 @@ import { notFound, redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
 import { enqueueBuildVoice, enqueueWriteArticle } from "@/lib/articles/enqueue";
 import { markFailed, startArticle } from "@/lib/articles/items";
-import { getAccountEntitlement, hasPaidAccess, type Entitlement } from "@/lib/billing/entitlement";
+import { getSiteEntitlement, hasPaidAccess, type Entitlement } from "@/lib/billing/entitlement";
 import { db } from "@/lib/db/client";
 import { articleTopics, sites } from "@/lib/db/schema";
 import { voiceWait } from "@/lib/dashboard/article";
@@ -58,7 +58,7 @@ async function requirePaidOwner(siteId: string, allowPaused = false): Promise<{ 
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/sites/${siteId}/articles`)}`);
   const site = await getOwnedSite(db, siteId, user.id);
   if (!site) notFound();
-  const entitlement = await getAccountEntitlement(db, user);
+  const entitlement = await getSiteEntitlement(db, user, siteId);
   if (!hasPaidAccess(entitlement)) redirect(`/sites/${siteId}/articles`);
   if (site.pausedAt && !allowPaused) redirect(`/sites/${siteId}/articles?q=paused`);
   return { userId: user.id, entitlement };

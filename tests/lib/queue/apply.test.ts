@@ -1,15 +1,19 @@
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectorError, type Connector, type ReadResult } from "@/lib/connectors/types";
 import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/connectors/wordpress";
 import { encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { changeItems, connections, sites } from "@/lib/db/schema";
+import { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/billing/shopify-billing";
+import { shopifyCapabilities, shopifyConnector } from "@/lib/connectors/shopify";
+import { shopifyClient } from "@/lib/connectors/shopify-client";
+import { changeItems, connections, shopifyInstallations, sites, user } from "@/lib/db/schema";
 import { abandonChangeItem, applyItem, PAUSED_ITEM_MESSAGE, UNDO_CHANGED_MESSAGE, undoItem } from "@/lib/queue/apply";
-import { approveItem, rejectItem, requestUndo, upsertProposal, type ProposalDraft } from "@/lib/queue/items";
+import { approveItem, refreshItem, rejectItem, requestUndo, upsertProposal, type ProposalDraft } from "@/lib/queue/items";
 import type { ChangeTarget } from "@/lib/queue/types";
 import { createTestDb } from "../../helpers/db";
+import { fakeShopify } from "../../helpers/fake-shopify";
 import { fakeWordPress, type FakeWordPress } from "../../helpers/fake-wp";
 
 let db: Db;
@@ -224,8 +228,24 @@ function scripted(opts: {
 }
 const ok = (value: string | null): ReadResult => ({ ok: true, value });
 
+/** The site is linked to a store; `billingStatus` is what the Partner API last said about its HUI plan. */
+async function linkStore(billingStatus: "active" | "none") {
+  await db.insert(shopifyInstallations).values({
+    shopDomain: "hui-dev-test.myshopify.com",
+    shopGid: "gid://shopify/Shop/1",
+    appId: "fake-client-id",
+    status: "active",
+    installedAt: new Date("2026-12-01T00:00:00Z"),
+    billingStatus,
+  });
+  await db.update(connections).set({ platform: "shopify", shopDomain: "hui-dev-test.myshopify.com", wpUrl: "", wpUser: "", secretEnc: "" });
+}
+
 describe("applyItem on Shopify", () => {
   const shopifyTarget: ChangeTarget = { url: "https://shop.example/products/mug", objectType: "product", objectId: 5 };
+  beforeEach(async () => {
+    await linkStore("active");
+  });
 
   it("applies a shopify-mode item through a shopify connector", async () => {
     const id = await approved({ mode: "shopify", target: shopifyTarget });
@@ -251,7 +271,6 @@ describe("applyItem on Shopify", () => {
   });
 
   it("auth failure on a shopify item uses the Shopify reconnect copy", async () => {
-    await db.update(connections).set({ platform: "shopify", shopDomain: "hui-dev-test.myshopify.com" });
     const id = await approved({ mode: "shopify", target: shopifyTarget });
     const shopify = scripted({ platform: "shopify", reads: [new ConnectorError("denied", { authFailed: true })] });
     expect(await applyItem(db, id, shopify, now)).toBe("failed");
@@ -461,5 +480,61 @@ describe("paused sites (over the plan's site limit)", () => {
 
   it("the reason is plain", () => {
     expect(PAUSED_ITEM_MESSAGE).toBe("Paused: this site is over your plan's site limit. Approve it again once your plan allows it.");
+  });
+});
+
+describe("the Shopify plan gate", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  const mugTarget: ChangeTarget = { url: "https://hui-dev-test.example/products/mug", objectType: "product", objectId: 5 };
+  let shop: ReturnType<typeof fakeShopify>;
+  let store: Connector;
+
+  beforeEach(async () => {
+    await db.insert(user).values({ id: "acct", name: "A", email: "a@x.com", emailVerified: true });
+    await linkStore("none");
+    shop = fakeShopify();
+    shop.addObject({ type: "product", id: 5, handle: "mug", metafields: { "global.title_tag": "Old title" } });
+    const scopes = ["write_products", "write_content", "write_files"];
+    store = shopifyConnector(
+      { shopDomain: SHOP, primaryHost: "hui-dev-test.example", shopName: "HUI Dev Test", scopes, capabilities: shopifyCapabilities(scopes) },
+      shopifyClient({ shopDomain: SHOP, getToken: async () => shop.store.accessToken, fetch: shop.fetch, sleep: async () => undefined }),
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("an unpaid store's approved item is not applied and Shopify is never called", async () => {
+    const id = await approved({ mode: "shopify", target: mugTarget });
+    expect(await applyItem(db, id, store, now)).toBe("failed");
+    expect(shop.calls).toEqual([]);
+    expect(await item(id)).toMatchObject({ status: "failed", error: SHOPIFY_PLAN_NEEDED_MESSAGE, appliedAt: null });
+    expect(shop.store.objects.get("gid://shopify/Product/5")!.metafields["global.title_tag"]).toBe("Old title");
+  });
+
+  it("it applies after the plan becomes active and the owner refreshes the item", async () => {
+    const id = await approved({ mode: "shopify", target: mugTarget });
+    expect(await applyItem(db, id, store, now)).toBe("failed");
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
+    expect(await refreshItem(db, id, store)).toBe("pending");
+    expect(await approveItem(db, id, "acct")).toBe(true);
+    expect(await applyItem(db, id, store, now)).toBe("applied");
+    expect(shop.store.objects.get("gid://shopify/Product/5")!.metafields["global.title_tag"]).toBe("Best burr grinders for 2026");
+  });
+
+  it("a beta owner writes without a store plan", async () => {
+    vi.stubEnv("HUI_BETA_EMAILS", "a@x.com");
+    const id = await approved({ mode: "shopify", target: mugTarget });
+    expect(await applyItem(db, id, store, now)).toBe("applied");
+  });
+
+  it("an unpaid store can still undo an item HUI applied earlier", async () => {
+    await db.update(shopifyInstallations).set({ billingStatus: "active" });
+    const id = await approved({ mode: "shopify", target: mugTarget });
+    expect(await applyItem(db, id, store, now)).toBe("applied");
+    await db.update(shopifyInstallations).set({ billingStatus: "none" });
+    expect(await requestUndo(db, id)).toBe(true);
+    expect(await undoItem(db, id, store, now)).toBe("rolled_back");
+    expect(shop.store.objects.get("gid://shopify/Product/5")!.metafields["global.title_tag"]).toBe("Old title");
   });
 });

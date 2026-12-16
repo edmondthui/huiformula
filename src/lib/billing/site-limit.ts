@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, not, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
 import { sites, subscriptions } from "@/lib/db/schema";
@@ -14,6 +14,15 @@ export function siteLockKey(accountId: string): string {
   return `add-site:${accountId}`;
 }
 
+/**
+ * True (as SQL) for a site linked to a Shopify store (a live Shopify connection, whether or not the
+ * store has chosen its plan yet). Such a site is billed by Shopify: it is outside the Stripe site
+ * count, the Agency extra-site quantity and the plan's site limit. Written out qualified: in a
+ * single-table select Drizzle renders columns unqualified, and a bare "id" inside the subquery
+ * would be the connection's.
+ */
+export const shopifyLinkedSite = sql<boolean>`exists (select 1 from "connections" c where c.site_id = "sites"."id" and c.platform = 'shopify' and c.status <> 'disconnected')`;
+
 const errName = (err: unknown): string => (err instanceof Error ? err.name : "unknown");
 
 /**
@@ -21,6 +30,11 @@ const errName = (err: unknown): string => (err instanceof Error ? err.name : "un
  * The oldest L sites (createdAt, then id) stay active; the rest are paused (never deleted,
  * `dailyEnabled` untouched). Unlimited (Agency) resumes everything. An account with no plan is
  * left alone: daily runs are already off, and pausing would scramble the order on re-subscribe.
+ *
+ * A site linked to a Shopify store (a live Shopify connection, whether or not the store has
+ * chosen its plan yet) is billed by Shopify: it is left out of the count, never paused for the
+ * limit, and resumed when it was, whatever the account's own plan. The limit applies to the rest.
+ *
  * Makes no Stripe calls. The webhook mirror calls it inside its transaction (passed as `db`);
  * it opens its own (nested) transaction to hold the per-account site lock. `paused_at` is the
  * database's `now()` (the transaction start), so every write in one transaction shares one time
@@ -30,17 +44,25 @@ export async function enforceSiteLimit(db: Db, accountId: string): Promise<{ pau
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${siteLockKey(accountId)}))`);
     const t = tx as unknown as Db;
-    const e = await getAccountEntitlementById(t, accountId);
-    if (e.source === "none") return { paused: [], resumed: [] };
-
     const owned = await t
-      .select({ id: sites.id, pausedAt: sites.pausedAt })
+      .select({
+        id: sites.id,
+        pausedAt: sites.pausedAt,
+        shopify: shopifyLinkedSite,
+      })
       .from(sites)
       .where(eq(sites.accountId, accountId))
       .orderBy(asc(sites.createdAt), asc(sites.id));
-    const limit = e.siteLimit ?? owned.length;
-    const resumed = owned.slice(0, limit).filter((s) => s.pausedAt !== null).map((s) => s.id);
-    const paused = owned.slice(limit).filter((s) => s.pausedAt === null).map((s) => s.id);
+    const resumed = owned.filter((s) => s.shopify && s.pausedAt !== null).map((s) => s.id);
+    const paused: string[] = [];
+
+    const e = await getAccountEntitlementById(t, accountId);
+    if (e.source !== "none") {
+      const counted = owned.filter((s) => !s.shopify);
+      const limit = e.siteLimit ?? counted.length;
+      resumed.push(...counted.slice(0, limit).filter((s) => s.pausedAt !== null).map((s) => s.id));
+      paused.push(...counted.slice(limit).filter((s) => s.pausedAt === null).map((s) => s.id));
+    }
 
     if (resumed.length > 0) await t.update(sites).set({ pausedAt: null }).where(inArray(sites.id, resumed));
     if (paused.length > 0) await t.update(sites).set({ pausedAt: sql`now()` }).where(inArray(sites.id, paused));
@@ -98,7 +120,7 @@ export async function syncAgencyExtraSites(db: Db, accountId: string, deps: Extr
     const [{ n }] = await t
       .select({ n: sql<number>`count(*)::int` })
       .from(sites)
-      .where(and(eq(sites.accountId, accountId), isNull(sites.pausedAt)));
+      .where(and(eq(sites.accountId, accountId), isNull(sites.pausedAt), not(shopifyLinkedSite)));
     const quantity = extraSitesFor("agency", n);
 
     const live = await deps.stripe.subscriptions.retrieve(sub.id, SUBSCRIPTION_RETRIEVE_PARAMS, IN_LOCK_STRIPE_OPTIONS);
@@ -173,7 +195,7 @@ export async function sweepAgencyExtraSites(
   const active = db
     .select({ accountId: sites.accountId, n: sql<number>`count(*)::int`.as("n") })
     .from(sites)
-    .where(isNull(sites.pausedAt))
+    .where(and(isNull(sites.pausedAt), not(shopifyLinkedSite)))
     .groupBy(sites.accountId)
     .as("active");
   const rows = await db

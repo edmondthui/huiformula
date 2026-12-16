@@ -16,6 +16,7 @@
  */
 import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
+import { shopifyWriteAllowed } from "@/lib/billing/entitlement";
 import { markConnectionError, secretsFor } from "@/lib/connectors/connections";
 import {
   authFailedItemMessage,
@@ -23,6 +24,7 @@ import {
   differentMessage,
   genericItemMessage,
   notConnectedItemMessage,
+  SHOPIFY_PLAN_NEEDED_MESSAGE,
   undoDifferentMessage,
 } from "@/lib/connectors/platform-copy";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
@@ -79,6 +81,10 @@ function canWrite(connector: Connector, item: Item): connector is Connector & { 
  * approve it again once unpaused. A retry whose earlier attempt already sent the write (the claim
  * was kept) still finishes, since HUI's value may be live. Undo is not gated: it puts back the
  * owner's earlier value.
+ *
+ * A Shopify write needs the store's HUI plan in Shopify to be active (or a beta owner): without
+ * it the item fails with SHOPIFY_PLAN_NEEDED_MESSAGE before anything is read from or sent to
+ * Shopify; the owner refreshes it once the plan is active.
  */
 export async function applyItem(
   db: Db,
@@ -142,6 +148,7 @@ export async function applyItem(
   };
 
   if (!canWrite(connector, item)) return fail(notConnectedItemMessage(mode));
+  if (connector.platform === "shopify" && !(await shopifyWriteAllowed(db, item.siteId))) return fail(SHOPIFY_PLAN_NEEDED_MESSAGE);
 
   let before: string | null | undefined;
   let writeSent = false;

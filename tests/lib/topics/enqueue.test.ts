@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, runs, sites, user } from "@/lib/db/schema";
+import { aiCredentials, connections, runs, shopifyInstallations, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 const h = vi.hoisted(() => ({ trigger: vi.fn(), create: vi.fn(async (key: string) => `idem:${key}`) }));
@@ -121,6 +121,15 @@ describe("topicsAfterRun", () => {
     const [row] = await db.select().from(runs).where(eq(runs.type, "topics"));
     expect(row.status).toBe("failed");
     warn.mockRestore();
+  });
+
+  it("a Shopify-paid site of an account with no Stripe plan gets topics", async () => {
+    vi.stubEnv("HUI_BETA_EMAILS", "");
+    const trigger = vi.fn(async () => {});
+    expect(await topicsAfterRun(db, runId, trigger)).toBe(false);
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "active" });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    expect(await topicsAfterRun(db, runId, trigger)).toBe(true);
   });
 
   it("enqueues after a succeeded daily run", async () => {

@@ -1,11 +1,13 @@
 import { asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { sites, subscriptions, user } from "@/lib/db/schema";
+import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import { enforceSiteLimit, sweepAgencyExtraSites, syncAgencyExtraSites } from "@/lib/billing/site-limit";
 import { IN_LOCK_STRIPE_OPTIONS } from "@/lib/billing/checkout";
+import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import { fakeStripeSubscription } from "../../helpers/fake-stripe";
+import { fakeShopify } from "../../helpers/fake-shopify";
 import { createTestDb } from "../../helpers/db";
 
 const T0 = new Date("2026-01-01T00:00:00Z").getTime();
@@ -421,5 +423,49 @@ describe("sweepAgencyExtraSites: time budget and order", () => {
     }
     expect(reached).toEqual(new Set(["sub_a1", "sub_a2", "sub_a3"]));
     log.mockRestore();
+  });
+});
+
+describe("enforceSiteLimit with Shopify-billed sites", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+
+  async function linkStore(siteId: string, billingStatus: "active" | "none") {
+    await db.insert(shopifyInstallations).values({ shopDomain: SHOP, shopGid: "gid://shopify/Shop/1", appId: "id", status: "active", installedAt: new Date(T0), billingStatus });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+  }
+
+  it("a Shopify-billed site is not counted and not paused", async () => {
+    await setSub("starter");
+    const all = await addSites(3);
+    await linkStore(all[0].id, "active");
+    const r = await enforceSiteLimit(db, "acct");
+    expect(r.paused).toEqual([all[2].id]);
+    expect(await pausedDomains()).toEqual(["site2.com"]);
+  });
+
+  it("a linked store with no plan yet is not counted against the Stripe limit", async () => {
+    await setSub("starter");
+    const all = await addSites(2);
+    await linkStore(all[0].id, "none");
+    expect(await enforceSiteLimit(db, "acct")).toEqual({ paused: [], resumed: [] });
+    expect(await pausedDomains()).toEqual([]);
+  });
+
+  it("a site paused for the limit resumes when its store's plan becomes active", async () => {
+    vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1234567");
+    vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
+    vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
+    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
+    try {
+      // No Stripe plan at all: the account's own entitlement is none.
+      const all = await addSites(2, "acct", { pausedAt: new Date(T0) });
+      await linkStore(all[1].id, "none");
+      const fake = fakeShopify();
+      fake.setSubscription({ handle: "hui-starter" });
+      expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(T0 + 86_400_000) })).toBe("active");
+      expect(await pausedDomains()).toEqual(["site0.com"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

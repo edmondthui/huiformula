@@ -1,0 +1,213 @@
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  fetchActiveSubscription,
+  planSelectionUrl,
+  refreshShopifyBilling,
+  refreshStaleShopifyBilling,
+  shopifyPartner,
+  SHOPIFY_BILLING_MIN_GAP_MS,
+} from "@/lib/billing/shopify-billing";
+import type { Db } from "@/lib/db/client";
+import { connections, runs, shopifyInstallations, sites, user } from "@/lib/db/schema";
+import { createTestDb } from "../../helpers/db";
+import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
+
+const SHOP = "hui-dev-test.myshopify.com";
+const NOW = new Date("2026-12-16T12:00:00Z");
+let db: Db;
+let fake: FakeShopify;
+let siteId: string;
+
+async function installation(shop: string, over: Partial<typeof shopifyInstallations.$inferInsert> = {}) {
+  await db.insert(shopifyInstallations).values({
+    shopDomain: shop,
+    shopGid: "gid://shopify/Shop/1",
+    appId: "fake-client-id",
+    status: "active",
+    installedAt: new Date("2026-12-01T00:00:00Z"),
+    ...over,
+  });
+}
+
+const stored = async (shop = SHOP) => (await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shop)))[0];
+
+beforeEach(async () => {
+  vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1234567");
+  vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
+  vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
+  vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
+  db = await createTestDb();
+  fake = fakeShopify();
+  await db.insert(user).values({ id: "acct", name: "A", email: "a@x.com", emailVerified: true });
+  const [site] = await db.insert(sites).values({ accountId: "acct", url: "https://hui-dev-test.example/", domain: "hui-dev-test.example" }).returning();
+  siteId = site.id;
+  await installation(SHOP);
+  await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe("refreshShopifyBilling", () => {
+  it("an active subscription is stored with its plan handle", async () => {
+    fake.setSubscription({ handle: "hui-starter" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: NOW });
+    const [call] = fake.partnerCalls();
+    expect(call.url).toBe("https://partners.shopify.com/1234567/api/2026-10/graphql.json");
+    expect(call.token).toBe("prtapi_fake_partner_token");
+    expect(call.variables).toEqual({ appId: "gid://shopify/App/7654321", shopId: "gid://shopify/Shop/1" });
+  });
+
+  it("no subscription is stored as none", async () => {
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
+    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
+  });
+
+  it("a Partner API failure keeps the last known answer", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const earlier = new Date(NOW.getTime() - 60 * 60_000);
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier });
+    fake.store.partner.statuses.push(503);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("unknown");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier });
+
+    await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null });
+    fake.setSubscription({ handle: "hui-starter" });
+    fake.store.partner.errors.push([{ message: "Internal error" }]);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("unknown");
+    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: earlier });
+
+    // Logged by error name and shop only.
+    for (const [line] of error.mock.calls) {
+      expect(String(line)).not.toContain("prtapi_");
+      expect(String(line)).toContain(SHOP);
+    }
+  });
+
+  it("a second check within the gap makes no request", async () => {
+    fake.setSubscription({ handle: "hui-starter" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    fake.setSubscription(null);
+    const soon = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: soon, maxAgeMs: 0 })).toBe("active");
+    expect(fake.partnerCalls()).toHaveLength(1);
+    // Past the gap it asks again.
+    const later = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS + 1000);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: later, maxAgeMs: 0 })).toBe("none");
+    expect(fake.partnerCalls()).toHaveLength(2);
+  });
+
+  it("is unknown with nothing written when the store isn't installed or the Partner API isn't configured", async () => {
+    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "");
+    expect(shopifyPartner()).toBeNull();
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("unknown");
+    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
+    await db.update(shopifyInstallations).set({ status: "uninstalled" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("unknown");
+    expect(await refreshShopifyBilling(db, "other-store.myshopify.com", { fetch: fake.fetch, now: NOW })).toBe("unknown");
+    expect(fake.partnerCalls()).toHaveLength(0);
+    expect((await stored()).billingCheckedAt).toBeNull();
+  });
+
+  it("a store's first active plan starts its site's first audit", async () => {
+    fake.setSubscription({ handle: "hui-starter" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    const made = await db.select().from(runs).where(eq(runs.siteId, siteId));
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ type: "audit", mode: "beta", status: "queued" });
+  });
+
+  it("a later refresh does not start another", async () => {
+    fake.setSubscription({ handle: "hui-starter" });
+    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW });
+    // Lapses, then comes back: the site already had its first audit.
+    fake.setSubscription(null);
+    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 60 * 60_000) });
+    fake.setSubscription({ handle: "hui-starter" });
+    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 2 * 60 * 60_000) });
+    expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(1);
+  });
+
+  it("hands the first audit off when a starter is given", async () => {
+    fake.setSubscription({ handle: "hui-starter" });
+    const enqueue = vi.fn(async () => undefined);
+    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, startAudit: { dailyTokenCap: 10_000_000, enqueue } });
+    const [run] = await db.select().from(runs).where(eq(runs.siteId, siteId));
+    expect(enqueue).toHaveBeenCalledWith(run.id);
+    expect(run.spendReserved).toBe(true);
+  });
+});
+
+describe("planSelectionUrl", () => {
+  it("the plan page URL uses the store handle and the app handle", () => {
+    expect(planSelectionUrl(SHOP, "hui-seo")).toBe("https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans");
+  });
+});
+
+describe("fetchActiveSubscription", () => {
+  const cfg = () => shopifyPartner()!;
+
+  it("reads the plan, trial end and cancel flag", async () => {
+    fake.setSubscription({ handle: "hui-starter", trialEndsAt: "2026-12-30T00:00:00Z", cancelAtEndOfCycle: true });
+    expect(await fetchActiveSubscription("gid://shopify/Shop/1", cfg(), fake.fetch)).toEqual({
+      planHandle: "hui-starter",
+      trialEndsAt: new Date("2026-12-30T00:00:00Z"),
+      cancelAtEndOfCycle: true,
+    });
+    expect(await fetchActiveSubscription("gid://shopify/Shop/2", cfg(), fake.fetch)).toBeNull();
+  });
+
+  it("no token in a thrown message", async () => {
+    const token = "prtapi_fake_partner_token";
+    const messages: string[] = [];
+    const attempt = async (f: typeof fake.fetch) => {
+      try {
+        await fetchActiveSubscription("gid://shopify/Shop/1", cfg(), f);
+        throw new Error("expected a throw");
+      } catch (err) {
+        messages.push(err instanceof Error ? `${err.name} ${err.message} ${String(err.cause ?? "")}` : String(err));
+      }
+    };
+    fake.store.partner.errors.push([{ message: `Token ${token} is not allowed` }]);
+    await attempt(fake.fetch);
+    await attempt(async () => {
+      throw new Error(`connect failed for ${token}`);
+    });
+    await attempt(async () => new Response(`denied ${token}`, { status: 401 }));
+    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "wrong-token");
+    await attempt(fake.fetch);
+    expect(messages).toHaveLength(4);
+    for (const m of messages) expect(m).not.toContain(token);
+  });
+
+  it("an error is never read as no subscription", async () => {
+    await expect(fetchActiveSubscription("gid://shopify/Shop/1", cfg(), async () => new Response("{}", { status: 200 }))).rejects.toThrow();
+    await expect(fetchActiveSubscription("gid://shopify/Shop/1", cfg(), async () => new Response("not json", { status: 200 }))).rejects.toThrow();
+    await expect(fetchActiveSubscription("not-a-gid", cfg(), fake.fetch)).rejects.toThrow();
+  });
+});
+
+describe("refreshStaleShopifyBilling", () => {
+  it("the stale sweep checks only installations older than six hours", async () => {
+    await db.update(shopifyInstallations).set({ billingCheckedAt: new Date(NOW.getTime() - 7 * 60 * 60_000) });
+    await installation("fresh-store.myshopify.com", { shopGid: "gid://shopify/Shop/2", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
+    await installation("never-store.myshopify.com", { shopGid: "gid://shopify/Shop/3" });
+    await installation("gone-store.myshopify.com", { shopGid: "gid://shopify/Shop/4", status: "uninstalled" });
+    fake.setSubscription({ handle: "hui-starter" }, "gid://shopify/Shop/3");
+    expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 2, failed: 0 });
+    expect(fake.partnerCalls().map((c) => c.variables?.shopId).sort()).toEqual(["gid://shopify/Shop/1", "gid://shopify/Shop/3"]);
+    expect((await stored("never-store.myshopify.com")).billingStatus).toBe("active");
+    expect((await stored("fresh-store.myshopify.com")).billingCheckedAt).toEqual(new Date(NOW.getTime() - 60 * 60_000));
+  });
+
+  it("counts a failed check and goes on", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await installation("never-store.myshopify.com", { shopGid: "gid://shopify/Shop/3" });
+    fake.store.partner.statuses.push(500);
+    expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 1, failed: 1 });
+  });
+});
