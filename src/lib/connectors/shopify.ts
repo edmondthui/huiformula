@@ -400,6 +400,13 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
 
   // -------------------------------------------------------------- resolve
 
+  /**
+   * The search for one handle, quoted so it can't widen to a prefix: unquoted, siblings such as
+   * `faq-shipping` could fill the page and push `faq` itself out (a false "unmapped").
+   * `HANDLE_RE` already refused any handle with a quote in it.
+   */
+  const handleQuery = (handle: string) => `handle:"${handle}"`;
+
   /** Ids of the objects of `lookup`'s type whose handle (and blog) is exactly the one asked for. */
   async function exactMatches(lookup: Lookup): Promise<string[]> {
     const node = (v: unknown): string[] =>
@@ -409,7 +416,7 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     if (lookup.objectType === "article") {
       // The same handle can exist in several blogs: only the one in the URL's blog counts.
       const { blog } = lookup;
-      const data = await client.query<{ articles?: unknown }>(ARTICLES_BY_HANDLE, { query: `handle:${lookup.handle}` });
+      const data = await client.query<{ articles?: unknown }>(ARTICLES_BY_HANDLE, { query: handleQuery(lookup.handle) });
       return nodes(data.articles)
         .filter((n) => isRecord(n) && isRecord(n.blog) && n.blog.handle === blog)
         .flatMap(node);
@@ -422,7 +429,7 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
       const data = await client.query<{ collectionByIdentifier?: unknown }>(COLLECTION_BY_HANDLE, { handle: lookup.handle });
       return node(data.collectionByIdentifier);
     }
-    const data = await client.query<{ pages?: unknown }>(PAGES_BY_HANDLE, { query: `handle:${lookup.handle}` });
+    const data = await client.query<{ pages?: unknown }>(PAGES_BY_HANDLE, { query: handleQuery(lookup.handle) });
     return nodes(data.pages).flatMap(node);
   }
 

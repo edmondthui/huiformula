@@ -198,10 +198,10 @@ describe("resolve", () => {
     expect(calls[1].document).toContain("collectionByIdentifier(identifier: { handle: $handle })");
     expect(calls[1].variables).toEqual({ handle: "toys" });
     expect(calls[2].document).toContain("pages(first: 5, query: $query)");
-    expect(calls[2].variables).toEqual({ query: "handle:about" });
+    expect(calls[2].variables).toEqual({ query: 'handle:"about"' });
     expect(calls[3].document).toContain("articles(first: 10, query: $query)");
     expect(calls[3].document).toContain("blog { handle }");
-    expect(calls[3].variables).toEqual({ query: "handle:gift-guide" });
+    expect(calls[3].variables).toEqual({ query: 'handle:"gift-guide"' });
   });
 
   it("asks Shopify nothing for a path that can't be an object", async () => {
@@ -209,6 +209,18 @@ describe("resolve", () => {
       expect(await c.resolve(at(path)), path).toEqual(unmapped(at(path)));
     }
     expect(shop.calls).toHaveLength(0);
+  });
+
+  it("prefix siblings never push the exact page or article out of the search", async () => {
+    // Added before the exact ones, so a prefix search fills its page with them first.
+    for (let i = 0; i < 12; i++) {
+      shop.addObject({ type: "page", id: 600 + i, handle: `faq-${i}` });
+      shop.addObject({ type: "article", id: 700 + i, handle: `faq-${i}`, blog: "news" });
+    }
+    shop.addObject({ type: "page", id: 699, handle: "faq" });
+    shop.addObject({ type: "article", id: 799, handle: "faq", blog: "news" });
+    expect(await c.resolve(`https://${HOST}/pages/faq`)).toEqual({ url: `https://${HOST}/pages/faq`, objectType: "page", objectId: 699 });
+    expect(await c.resolve(`https://${HOST}/blogs/news/faq`)).toEqual({ url: `https://${HOST}/blogs/news/faq`, objectType: "article", objectId: 799 });
   });
 
   it("a URL with a query string is another address: unmapped", async () => {
