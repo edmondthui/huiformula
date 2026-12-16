@@ -1,6 +1,6 @@
 # HUI — Shopify plans are HUI account plans — Design addendum
 
-Status: **revised 2026-12-16 (second revision)** after Edmond's decision that billing has one source of truth, HUI's own plans, pushed to Shopify as charges (D12). D1–D11 were confirmed by Edmond earlier the same day; D1, D3, D4, D5, D7, D9, D10 and §8 are changed by D12 as marked. Addendum to `2026-12-15-shopify-connector-design.md` (the "connector spec"). Where the two disagree about billing, this document wins. Implementation plan: `docs/superpowers/plans/2026-12-16-hui-plan-11b-shopify-plan-sync.md` (Tasks 1–4 were built before this revision; Task 5 adjusts them).
+Status: **revised 2026-12-16 (second revision)** after Edmond's decision that billing has one source of truth, HUI's own plans, pushed to Shopify as charges (D12). D1–D11 were confirmed by Edmond earlier the same day; D1, D3, D4, D5, D7, D9, D10 and §8 are changed by D12 as marked. **Edmond confirmed the revised decisions on 2026-12-16:** he switches the app to manual pricing himself; Cancel keeps the plan to the end of the paid cycle; **every downgrade takes effect at the end of the current cycle**; development stores get test charges and his live stores stay on the beta list; a duplicate charge is cancelled with a prorated credit; the charge names; the listing's pricing text is the one hand-typed copy. Addendum to `2026-12-15-shopify-connector-design.md` (the "connector spec"). Where the two disagree about billing, this document wins. Implementation plan: `docs/superpowers/plans/2026-12-16-hui-plan-11b-shopify-plan-sync.md` (Tasks 1–4 were built before this revision; Task 5 adjusts them).
 
 ## 1. Goal
 
@@ -18,19 +18,19 @@ What is deployed today: a store's Shopify plan pays for that one site at Starter
 
 ### D12. HUI defines the plans and creates the Shopify charge (new; replaces Shopify App Pricing)
 
-**Decided by Edmond.** The app's pricing method is **manual pricing (Billing API)**, not Shopify App Pricing. App Store requirement 1.2.1 allows either: "Your app must use Shopify App Pricing or the Shopify Billing API for any app charges."
+**Decided by Edmond, who sets the pricing method to "Manual pricing (legacy)" himself before any plan exists.** The app's pricing method is **manual pricing (Billing API)**, not Shopify App Pricing. App Store requirement 1.2.1 allows either: "Your app must use Shopify App Pricing or the Shopify Billing API for any app charges."
 
-- **Creating a charge.** The owner picks a plan and interval in HUI's own picker (D10). HUI calls Admin GraphQL `appSubscriptionCreate` with the store's token: `name` and one `lineItems[].plan.appRecurringPricingDetails { price { amount, currencyCode: USD }, interval: EVERY_30_DAYS | ANNUAL }` built by one function from `PLANS`; `returnUrl` = `https://huiformula.com/api/shopify/billing/return?shop=<shop>`; `replacementBehavior: STANDARD`; no `trialDays` (D11); `test` per D9. HUI redirects the owner to the returned `confirmationUrl`, where the merchant approves or declines on Shopify's page.
+- **Creating a charge.** The owner picks a plan and interval in HUI's own picker (D10). HUI calls Admin GraphQL `appSubscriptionCreate` with the store's token: `name` and one `lineItems[].plan.appRecurringPricingDetails { price { amount, currencyCode: USD }, interval: EVERY_30_DAYS | ANNUAL }` built by one function from `PLANS`; `returnUrl` = `https://huiformula.com/api/shopify/billing/return?shop=<shop>`; `replacementBehavior` `STANDARD` for a first charge or an upgrade and `APPLY_ON_NEXT_BILLING_CYCLE` for a downgrade (D4); no `trialDays` (D11); `test` per D9. HUI redirects the owner to the returned `confirmationUrl`, where the merchant approves or declines on Shopify's page.
 - **Charge names:** `HUI Starter`, `HUI Pro`, `HUI Agency`, with ` (annual)` appended for yearly. The name is what the merchant sees on the Shopify invoice.
 - **Reading the state.** The return link and every later check ask the Admin API with the store's token: `currentAppInstallation { activeSubscriptions { id name status test currentPeriodEnd lineItems { plan { pricingDetails { ... on AppRecurringPricing { interval price { amount currencyCode } } } } } } }` plus `shop { plan { partnerDevelopment } }`. Only `status: ACTIVE` counts. Nothing is granted from a URL parameter or a webhook body. An Admin API failure keeps the stored answer.
 - **Tier of a charge:** from its name (the names above), else from its price and interval matched against `PLANS`, else **Starter** with one log line (shop only), so a paying store is never locked out. A later price change in `PLANS` applies to new charges only; an existing charge keeps the price the merchant approved and still maps by name.
-- **What HUI stores (one record per store, as today):** status, tier, interval, cycle end (`currentPeriodEnd`), the subscription id, and whether it is a test charge. The account's plan stays derived (D7).
+- **What HUI stores (one record per store, as today):** status, tier, interval, cycle end (`currentPeriodEnd`), the subscription id, whether it is a test charge, and, for display only, the id, tier and interval of an approved change that has not started yet (D4). The account's plan stays derived (D7).
 - **Webhook `app_subscriptions/update`** (already subscribed) is only a signal to re-read the Admin API. Shopify documents it as "Triggered when the status, or capped amount, of an AppSubscription object is changed".
 - **Partner API (`activeSubscription`)**: no longer the source. Shopify's docs say it also answers for Billing API subscriptions, but it carries no charge name or price, and after an uninstall the subscription is cancelled so it answers "none". It is kept only as a fallback for an installed store whose token HUI cannot use (installation status `error`): "still active or not" and the cycle end; the tier is the stored one. If that proves unreliable on the development store, the fallback is dropped and such a store keeps its stored answer until its token works again.
 
 **Cost if wrong:** manual pricing is labelled "legacy" by Shopify, and Shopify App Pricing is "the default for new public apps". If the Partner Dashboard does not let this app select manual pricing, or review pushes back, the fallback is the first revision of this document (Shopify App Pricing plans typed from `shopifyListingPlans()`), which keeps Tasks 1–4 as built. Once an app opts in to Shopify App Pricing it "can't create new recurring application charges using the Billing API", so the pricing method is checked **before** any code (plan 11b, Before executing).
 
-### D1. Which store carries the plan; no second charge (changed)
+### D1. Which store carries the plan; no second charge (changed; confirmed)
 
 The account's Shopify plan is still **derived**: among the stores linked to the account's sites that hold an active charge, the highest tier wins (tie: the store installed first); that is the "billing store". Plans never add up.
 
@@ -46,13 +46,13 @@ Strict rule unchanged: reads, audits, proposals and drafts run on the Stripe pla
 
 ### D3. An account on a Shopify plan opens the website's billing or pricing page (changed)
 
-No Stripe checkout and no Stripe portal. `/dashboard/billing` shows: plan, "Monthly" or "Annual", "Billed through Shopify in <store>", sites used, the date the cycle ends, and two controls that are HUI's own: **Change plan** (the picker) and **Cancel plan**. Every charge and change is approved on Shopify's confirmation page; cancelling needs no approval. This meets 1.2.3 (upgrade and downgrade without support or reinstall). `/pricing` "Subscribe" for such an account never reaches Stripe: the action creates a Shopify charge or sends the account to the picker.
+No Stripe checkout and no Stripe portal. `/dashboard/billing` shows: plan, "Monthly" or "Annual", "Billed through Shopify in <store>", sites used, the date the cycle ends, "Changes to <Tier> on <date>" when a downgrade is waiting (D4), and two controls that are HUI's own: **Change plan** (the picker) and **Cancel plan**. Every charge and change is approved on Shopify's confirmation page; cancelling needs no approval. This meets 1.2.3 (upgrade and downgrade without support or reinstall). `/pricing` "Subscribe" for such an account never reaches Stripe: the action creates a Shopify charge or sends the account to the picker.
 
-### D4. Change, cancel, uninstall (changed)
+### D4. Change, cancel, uninstall (changed; confirmed)
 
-- **Upgrade** (higher price, or monthly to annual): immediate once approved; Shopify prorates the charge. Paused sites that fit again resume.
-- **Downgrade:** monthly to a lower monthly plan is immediate and Shopify issues a prorated credit. From an annual plan (to a lower annual plan or to monthly) Shopify defers the new charge to the end of the paid year; HUI shows the current plan until Shopify reports the new one active, and the billing page says so. On the tier change `enforceSiteLimit` pauses the newest sites over the limit. Nothing is deleted.
-- **Cancel in HUI:** HUI cancels the charge at once, without proration (the Billing API's cancel stops future billing; a credit is issued only if the app asks for proration), **and keeps the account's plan as a paid remainder until the stored cycle end**: the merchant is not billed again and keeps what was paid for. Choosing a plan again before that date starts a new charge and cycle that day; the picker says so.
+- **Upgrade** (a higher tier, or the same tier from monthly to annual): `STANDARD`; immediate once approved; Shopify prorates the charge. Paused sites that fit again resume. (Where Shopify's `STANDARD` itself defers a change, for example a higher tier from annual to monthly, the pending rule below applies.)
+- **Downgrade** (a lower tier at any interval, or the same tier from annual to monthly) **takes effect at the end of the current cycle, like Stripe (Edmond's decision):** HUI creates the new charge with `APPLY_ON_NEXT_BILLING_CYCLE`, which "Defers canceling the merchant's current app subscription and applying the newly created app subscription until the start of the next billing cycle". No credit is involved. **Until then the account keeps the higher tier**, because the Admin API still reports the old charge active, and the billing page says **"Changes to <Tier> on <date>"** (the stored cycle end). HUI records the approved change (subscription id, tier, interval) on the store for that line only; it never grants or removes anything. When Shopify reports the new charge active, the tier drops, `enforceSiteLimit` pauses the newest sites over the limit and the note clears. A change the merchant declined or left unapproved for two days clears the note. Choosing another plan while a change is waiting replaces the waiting one. Nothing is deleted.
+- **Cancel in HUI (confirmed):** HUI cancels the charge at once, without proration, and cancels a waiting downgrade with it so it can never start billing (the Billing API's cancel stops future billing; a credit is issued only if the app asks for proration), **and keeps the account's plan as a paid remainder until the stored cycle end**: the merchant is not billed again and keeps what was paid for. Choosing a plan again before that date starts a new charge and cycle that day; the picker says so.
 - **Uninstall of the billing store:** Shopify's docs: "When an app is uninstalled, Shopify automatically cancels the subscription" and "A credit isn't applied to cover the cost of the rest of the billing period". The account therefore **keeps its plan until the stored cycle end, then drops** (Edmond's decision, unchanged). The end date is the `currentPeriodEnd` HUI stored at its last Admin API check; after an uninstall there is no token and the Partner API answers "none", so nothing can be asked. No stored end date, one in the past, or one more than 366 days ahead → no remainder.
 - **The remainder record** is as before: account, tier, interval, end date, store name; kept apart from the installation because `shop/redact` deletes that 48 hours after uninstall (redact blanks the store's name on the record). It gives the account's entitlement and writes to the account's **other** stores; the uninstalled store's own site carries on as a plain site and nothing is written to it. It is checked against its end date on every read; a daily sweep deletes ended records and re-applies the site limit. Linking that store to another account deletes the first account's remainder; a new active charge on the same account replaces it.
 - **A charge that ends any other way** (Shopify reports it cancelled, expired or frozen without an uninstall or a cancel in HUI): the plan ends when HUI reads that; no remainder.
@@ -76,7 +76,7 @@ Hard limit of 10. "Add a site" at the limit: **"Your Agency plan is billed throu
 
 The billing source is still derived on every read from `subscriptions` (Stripe), `shopify_installations` through the account's live Shopify links, and the plan-remainder records. "One plan record per account" is met by one derived answer, not a new table that could drift.
 
-Migration **0023 `shopify_plan_sync`** has not been applied to production, so Task 5 **regenerates it** (drizzle-kit) instead of adding 0024: `shopify_installations` gets `billing_interval`, `billing_period_end`, `billing_subscription_id`, `billing_test`; the column `billing_cancel_at_period_end` from the first version is dropped (a charge HUI creates has no such state: a cancelled plan is a remainder); `shopify_plan_remainders` is unchanged. `billing_plan` now holds the tier (`starter`, `pro`, `agency`). Plan 9 keeps 0024.
+Migration **0023 `shopify_plan_sync`** has not been applied to production, so Task 5 **regenerates it** (drizzle-kit) instead of adding 0024: `shopify_installations` gets `billing_interval`, `billing_period_end`, `billing_subscription_id`, `billing_test`, `billing_pending_subscription_id`, `billing_pending_plan`, `billing_pending_interval`; the column `billing_cancel_at_period_end` from the first version is dropped (a charge HUI creates has no such state: a cancelled plan is a remainder); `shopify_plan_remainders` is unchanged. `billing_plan` now holds the tier (`starter`, `pro`, `agency`). Plan 9 keeps 0024.
 
 ### D8. Per-site entitlement, Option A, the free AI key (stands)
 
@@ -88,7 +88,7 @@ Manual pricing has no "free for partners and developers" switch and no private p
 
 - **Development stores** (Shopify's own answer `shop.plan.partnerDevelopment`, read with the store's token when the charge is created): HUI creates the charge with `test: true`. The merchant approves it as usual and is never billed. This covers reviewers, other partners and Edmond's development stores, with any tier.
 - A test charge counts as a plan **only** while Shopify still says the store is a development store. The flag never comes from a form field or URL.
-- **Edmond's live stores** (Snack Plushies): the existing beta list (Agency limits, writes allowed, no charge). **Recommended; no new comp flag.**
+- **Edmond's live stores** (Snack Plushies): the existing beta list (Agency limits, writes allowed, no charge). No new comp flag. **Confirmed by Edmond.**
 
 **Cost if wrong:** none in money. If Edmond wants a non-beta account comped, that needs a flag that does not exist yet.
 
@@ -108,7 +108,7 @@ A Stripe subscriber who links a store keeps its Stripe billing page; it is offer
 
 ## 3. Data model
 
-- `shopify_installations`: `billing_status` (unchanged), `billing_plan` (tier), `+ billing_interval`, `+ billing_period_end`, `+ billing_subscription_id text null`, `+ billing_test boolean not null default false`.
+- `shopify_installations`: `billing_status` (unchanged), `billing_plan` (tier), `+ billing_interval`, `+ billing_period_end`, `+ billing_subscription_id text null`, `+ billing_test boolean not null default false`, `+ billing_pending_subscription_id text null`, `+ billing_pending_plan text null`, `+ billing_pending_interval text null` (a waiting change; display only).
 - `shopify_plan_remainders`: `id`, `account_id`, `shop_domain` and `shop_name` (nullable, blanked by redact), `plan`, `interval`, `ends_at`, `created_at`.
 - No pending-charge table: a created charge grants nothing until the Admin API reports it active.
 - Derived in code: the account's Shopify plan = the best of its active charges among live links and its unexpired remainders. Combined entitlement: Stripe and Shopify both live → the higher tier; equal tiers → Shopify, with the Stripe site limit while the Stripe subscription lives (D2). Beta last.
@@ -118,7 +118,7 @@ A Stripe subscriber who links a store keeps its Stripe billing page; it is offer
 1. **New merchant, one store.** Install → sign in → link → HUI's picker → Pro, annual → HUI creates the charge → Shopify's approval page → return link → HUI reads the Admin API → account is Pro → first audit starts.
 2. **Second store, same account.** Install → link → no plan step: "Covered by your Pro plan, billed in <first store>". Over the limit → added paused.
 3. **Stripe customer links a store.** Reads work → Apply says "Move your plan to Shopify" → picker with the same tier → charge approved → Stripe set to end at period end, Edmond alerted → writes work.
-4. **Change plan.** Billing page → Change plan → picker → new charge replaces the old on approval (D4 timing).
+4. **Change plan.** Billing page → Change plan → picker → approve in Shopify → an upgrade applies at once; a downgrade shows "Changes to <Tier> on <date>" and applies at the end of the cycle.
 5. **Cancel.** Billing page → Cancel plan → charge cancelled → plan stays until the cycle end → then none (or Stripe).
 6. **Uninstall the billing store.** Webhook → remainder to the stored cycle end → the store's site continues as a plain site → on the end date the plan drops.
 
@@ -130,6 +130,7 @@ A Stripe subscriber who links a store keeps its Stripe billing page; it is offer
 - **Charge name HUI does not know:** price match, else Starter.
 - **Shopify Starter plus Stripe Agency:** the account has Agency (Stripe) and may write to Shopify; HUI does not end Stripe (Shopify tier is lower); the billing page shows both.
 - **Development store becomes a paying store** (transferred to a merchant): its test charge stops counting; Settings asks to choose a plan.
+- **Uninstall or Cancel while a downgrade is waiting:** the remainder is the current (higher) tier to the cycle end; the waiting charge is cancelled (by Shopify on uninstall, by HUI on Cancel).
 - **Store frozen by Shopify for non-payment:** charge status `FROZEN` → no plan until Shopify reactivates it.
 - **A remainder and a new charge, a Stripe plan, or another store:** the higher tier wins, as everywhere.
 - **Uninstall, reinstall, relink before the cycle ends:** the remainder keeps the tier (and writes to the relinked store) until it ends or a new charge replaces it.
@@ -159,13 +160,13 @@ As listed in the first revision (access gate, non-goals, §3 Billing, §9 Data m
 
 App "HUI" (id `460680069121`).
 
-1. **Before any code:** Distribution → Shopify App Store listing → Manage listing (or Manage submission) → Pricing details → Manage → **Settings → Pricing method → "Manual pricing (legacy)"**. Do not create a Shopify App Pricing plan and do not click "Switch" to Shopify App Pricing. If manual pricing cannot be selected, stop and tell the builder (D12 fallback).
+1. **Before any code (Edmond confirmed he does this himself):** Distribution → Shopify App Store listing → Manage listing (or Manage submission) → Pricing details → Manage → **Settings → Pricing method → "Manual pricing (legacy)"**. Do not create a Shopify App Pricing plan and do not click "Switch" to Shopify App Pricing. If manual pricing cannot be selected, stop and tell the builder (D12 fallback).
 2. In the listing's pricing details, type the three plans from the §7 table (display text), no free trial, and the two shared sentences.
 3. Nothing else: no plan handles, no welcome link, no private plan. The `app_subscriptions/update` webhook is already in `shopify/shopify.app.toml`.
-4. After deploy, on the development store: choose Pro in HUI, approve the test charge, confirm the billing page says "Pro, billed through Shopify in <store>" with 5 sites; change to Agency and to Starter; cancel; uninstall. Compare the amount on each Shopify approval page with `https://huiformula.com/pricing`.
+4. After deploy, on the development store: choose Pro in HUI, approve the test charge, confirm the billing page says "Pro, billed through Shopify in <store>" with 5 sites; change to Agency (applies at once) and to Starter ("Changes to Starter on <date>"); cancel; uninstall. Compare the amount on each Shopify approval page with `https://huiformula.com/pricing`.
 
 ## 9. Delivery and success criteria
 
 Delivered by plan 11b, deploy order migration → worker → web.
 
-Done when, on the development store: choosing Pro in HUI and approving it in Shopify makes the account Pro with 5 sites; the amount Shopify shows equals `/pricing`; a second linked store needs no plan and cannot be charged; a WordPress site on the same account runs on that plan; Agency refuses an eleventh site with the D6 message; a downgrade pauses the newest sites and an upgrade resumes them; Cancel plan and uninstall each leave the plan in place until the stored cycle end and then drop it; no link in the signed-in app leads a Shopify-route account to `/pricing` or Stripe; a Stripe-only account cannot apply to a store until its plan is moved; and `pnpm test` is green.
+Done when, on the development store: choosing Pro in HUI and approving it in Shopify makes the account Pro with 5 sites; the amount Shopify shows equals `/pricing`; a second linked store needs no plan and cannot be charged; a WordPress site on the same account runs on that plan; Agency refuses an eleventh site with the D6 message; a downgrade waits for the end of the cycle with "Changes to <Tier> on <date>" shown, then pauses the newest sites, and an upgrade resumes them at once; Cancel plan and uninstall each leave the plan in place until the stored cycle end and then drop it; no link in the signed-in app leads a Shopify-route account to `/pricing` or Stripe; a Stripe-only account cannot apply to a store until its plan is moved; and `pnpm test` is green.
