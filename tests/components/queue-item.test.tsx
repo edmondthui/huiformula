@@ -119,7 +119,9 @@ describe("QueueItem", () => {
     expect(button("Refresh")).toBeTruthy();
     const link = screen.getByRole("link", { name: "Choose a plan in Shopify" });
     expect(link.getAttribute("href")).toBe(PLAN_URL);
-    expect(link.getAttribute("rel")).toContain("noopener");
+    // Same tab: no target, so no rel either.
+    expect(link.getAttribute("target")).toBeNull();
+    expect(link.getAttribute("rel")).toBeNull();
   });
 
   it("any other failure shows no plan link", () => {
