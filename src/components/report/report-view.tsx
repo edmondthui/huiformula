@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
 import type { AuditReportView, NoEvidenceKind } from "@/lib/report/view";
 import { ActionPlan, QuickWins } from "./action-plan";
@@ -21,9 +22,26 @@ function AgainLink({ report }: { report: AuditReportView }) {
 
 const code = (text: string) => <code className="rounded bg-amber-400/15 px-1 text-amber-200">{text}</code>;
 
-/** Shown instead of findings when nothing could be measured (blocked, robots.txt, or no page loaded). */
-function NoEvidenceNotice({ report, kind }: { report: AuditReportView; kind: NoEvidenceKind }) {
+/**
+ * Shown instead of findings when nothing could be measured (blocked, robots.txt, no page loaded, or
+ * a storefront behind a password). `settingsHref`: the site's Settings, only for a viewer who can use it.
+ */
+function NoEvidenceNotice({ report, kind, settingsHref }: { report: AuditReportView; kind: NoEvidenceKind; settingsHref: string | null }) {
   const { domain } = report;
+  if (kind === "locked") {
+    return (
+      <section role="alert" className="rounded-3xl border border-amber-400/25 bg-amber-400/[0.06] p-6 sm:p-8">
+        <h2 className="font-heading text-xl font-semibold">{domain}&apos;s storefront is behind a password</h2>
+        <p className="mt-2 text-sm">{STOREFRONT_LOCKED_MESSAGE}</p>
+        {settingsHref ? (
+          <p className="mt-3 text-sm">
+            <Link href={settingsHref} className="font-medium underline underline-offset-4">Enter the storefront password</Link>
+          </p>
+        ) : null}
+        <AgainLink report={report} />
+      </section>
+    );
+  }
   return (
     <section role="alert" className="rounded-3xl border border-amber-400/25 bg-amber-400/[0.06] p-6 sm:p-8">
       {kind === "blocked" ? (
@@ -69,9 +87,19 @@ function NoEvidenceNotice({ report, kind }: { report: AuditReportView; kind: NoE
 
 /**
  * `fixesHref`: the owner's fixes page when the account has paid access. The closing box then
- * sends them to apply the action plan instead of pitching the plans.
+ * sends them to apply the action plan instead of pitching the plans. `settingsHref`: the site's
+ * Settings, given only where the viewer owns the site (the locked-storefront notice links there).
+ * A locked storefront's report has no closing box: there is nothing to apply.
  */
-export function ReportView({ report, fixesHref = null }: { report: AuditReportView; fixesHref?: string | null }) {
+export function ReportView({
+  report,
+  fixesHref = null,
+  settingsHref = null,
+}: {
+  report: AuditReportView;
+  fixesHref?: string | null;
+  settingsHref?: string | null;
+}) {
   const entryFor = (category: (typeof CATEGORY_ORDER)[number]) => report.notMeasured.find((n) => n.category === category);
   return (
     <div className="space-y-8">
@@ -86,7 +114,7 @@ export function ReportView({ report, fixesHref = null }: { report: AuditReportVi
         ) : null}
       </header>
 
-      {report.noEvidence ? <NoEvidenceNotice report={report} kind={report.noEvidence} /> : null}
+      {report.noEvidence ? <NoEvidenceNotice report={report} kind={report.noEvidence} settingsHref={settingsHref} /> : null}
 
       <ScoreCard score={report.score} partial={report.partial} notMeasured={report.notMeasured} />
 
@@ -111,6 +139,7 @@ export function ReportView({ report, fixesHref = null }: { report: AuditReportVi
         </>
       ) : null}
 
+      {report.noEvidence === "locked" ? null : (
       <footer className="card-hairline glass relative overflow-hidden rounded-[2rem] p-8 sm:p-10">
         <div aria-hidden className="pointer-events-none absolute inset-0 opacity-90" style={{ background: "radial-gradient(70% 100% at 50% 0%, rgba(155,253,92,0.14) 0%, transparent 65%)" }} />
         <div aria-hidden className="grid-lines absolute inset-0 opacity-40" />
@@ -138,6 +167,7 @@ export function ReportView({ report, fixesHref = null }: { report: AuditReportVi
         </Link>
         </div>
       </footer>
+      )}
     </div>
   );
 }

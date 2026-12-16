@@ -6,6 +6,7 @@ import { QuickWins, quickWins } from "@/components/report/action-plan";
 import { Metric } from "@/components/report/metric";
 import { ReportView } from "@/components/report/report-view";
 import { ScoreCard } from "@/components/report/score-card";
+import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 
 function item(title: string, priority: ActionPlanItem["priority"], effort: ActionPlanItem["effort"]): ActionPlanItem {
   return { title, priority, effort, category: "technical", findingCodes: ["x"], why: "why", how: "how" };
@@ -110,6 +111,32 @@ describe("ReportView", () => {
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(/could not load any page/i);
     expect(within(alert).getByRole("link", { name: /request a new free audit/i })).toBeInTheDocument();
+  });
+
+  it("a locked store's audit report shows the storefront notice, not an empty report", () => {
+    const locked: AuditReportView = {
+      ...baseReport,
+      mode: "paid",
+      score: null,
+      noEvidence: "locked",
+      actionPlan: [item("Fix the titles", "high", "low")],
+      notMeasured: [{ category: "technical", reason: STOREFRONT_LOCKED_MESSAGE }],
+    };
+    const { unmount } = render(<ReportView report={locked} fixesHref="/sites/s1/queue" settingsHref="/sites/s1/settings" />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(STOREFRONT_LOCKED_MESSAGE);
+    expect(within(alert).getByRole("link", { name: "Enter the storefront password" }).getAttribute("href")).toBe("/sites/s1/settings");
+    expect(alert).not.toHaveTextContent(/allow HUIbot|robots\.txt|firewall/i);
+    expect(screen.queryByText("Fix the titles")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Findings by category" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Apply your action plan" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Review fixes" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Fix these automatically with HUI" })).toBeNull();
+    unmount();
+    // Without a Settings address for this viewer: the message, no link.
+    render(<ReportView report={locked} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(STOREFRONT_LOCKED_MESSAGE);
+    expect(within(screen.getByRole("alert")).queryByRole("link", { name: "Enter the storefront password" })).toBeNull();
   });
 
   it("a paid run's notice does not offer a free audit", () => {

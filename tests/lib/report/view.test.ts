@@ -1,3 +1,4 @@
+import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { auditReports, findings, runs, sites } from "@/lib/db/schema";
@@ -54,6 +55,7 @@ describe("buildReportView noEvidence", () => {
     ["Crawl blocked by the site (bot protection or access denied)", "blocked"],
     ["robots.txt blocks HUIbot from this site", "robots"],
     ["No pages could be fetched successfully", "no_pages"],
+    [STOREFRONT_LOCKED_MESSAGE, "locked"],
   ])("reason %s -> %s", async (reason, kind) => {
     const { db, run } = await seed();
     await db.insert(auditReports).values({

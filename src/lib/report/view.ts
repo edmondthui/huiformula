@@ -2,6 +2,7 @@ import { asc, eq } from "drizzle-orm";
 import type { ActionPlanItem } from "@/lib/audit/ai-steps";
 import { BLOCKED_REASON, NO_PAGES_REASON, ROBOTS_BLOCKED_REASON } from "@/lib/audit/pipeline";
 import type { Category, Severity } from "@/lib/audit/types";
+import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import type { Db } from "@/lib/db/client";
 import type { RunMode } from "@/lib/db/schema";
 import { auditReports, findings, runs, sites } from "@/lib/db/schema";
@@ -32,7 +33,8 @@ export interface AuditReportView {
   partial: boolean;
   /**
    * Why nothing could be measured, or null for a normal report: the site refused our crawler
-   * (blocked), its robots.txt disallows HUIbot (robots), or no page loaded (no_pages).
+   * (blocked), its robots.txt disallows HUIbot (robots), no page loaded (no_pages), or the Shopify
+   * storefront is behind a password HUI doesn't have (locked).
    */
   noEvidence: NoEvidenceKind | null;
   categoryScores: Record<Category, number | null>;
@@ -42,12 +44,13 @@ export interface AuditReportView {
   findingGroups: FindingGroup[];
 }
 
-export type NoEvidenceKind = "blocked" | "robots" | "no_pages";
+export type NoEvidenceKind = "blocked" | "robots" | "no_pages" | "locked";
 
 const NO_EVIDENCE: [string, NoEvidenceKind][] = [
   [BLOCKED_REASON, "blocked"],
   [ROBOTS_BLOCKED_REASON, "robots"],
   [NO_PAGES_REASON, "no_pages"],
+  [STOREFRONT_LOCKED_MESSAGE, "locked"],
 ];
 
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };

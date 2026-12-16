@@ -27,7 +27,8 @@ export async function AuditContent({ runId, siteId, path }: { runId: string; sit
   if (run.status === "succeeded" && !skipped) {
     const [report, entitlement] = await Promise.all([buildReportView(db, runId), getSiteEntitlement(db, user, run.siteId)]);
     const fixesHref = hasPaidAccess(entitlement) ? `/sites/${run.siteId}/queue` : null;
-    if (report) return <ReportView report={report} fixesHref={fixesHref} />;
+    // Only the site's owner reaches this view (getOwnedRun above), so Settings is theirs to open.
+    if (report) return <ReportView report={report} fixesHref={fixesHref} settingsHref={`/sites/${run.siteId}/settings`} />;
   }
   const live = run.status === "queued" || run.status === "running";
   const realtime = live ? await realtimeForRun(run.triggerRunId) : null;
