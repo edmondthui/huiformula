@@ -65,6 +65,17 @@ describe("unlockStorefront", () => {
     expect(await unlockStorefront(sf.origin, "nope", fetch)).toEqual({ ok: false, reason: "error" });
   });
 
+  it("a password form that itself carries a challenge is error, whatever the password: HUI can't tell a wrong one", async () => {
+    const challenged = `<html><body><form method="post" action="/password"><input type="hidden" name="form_type" value="storefront_password"><input type="password" name="password"><div class="h-captcha" data-sitekey="x"></div></form></body></html>`;
+    const fetch: typeof sf.fetch = async (url, init) =>
+      init?.method === "POST" ? new Response(challenged, { status: 200, headers: { "content-type": "text/html" } }) : sf.fetch(url, init);
+    expect(await unlockStorefront(sf.origin, sf.store.password, fetch)).toEqual({ ok: false, reason: "error" });
+    expect(await unlockStorefront(sf.origin, "nope", fetch)).toEqual({ ok: false, reason: "error" });
+    // The same challenge outside the password form (a newsletter signup) leaves it wrong_password.
+    sf.store.wrongAnswer = "page_with_newsletter";
+    expect(await unlockStorefront(sf.origin, "nope", sf.fetch)).toEqual({ ok: false, reason: "wrong_password" });
+  });
+
   it("a cookie the unlock reply deletes is not sent back", async () => {
     const fetch: typeof sf.fetch = async (url, init) => {
       const res = await sf.fetch(url, init);

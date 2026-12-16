@@ -72,10 +72,18 @@ function merge(jar: Map<string, string>, from: Map<string, string | null>): void
   }
 }
 
-/** True when the page holds Shopify's storefront password form (the gate shown again). */
-function holdsPasswordForm(html: string): boolean {
+/**
+ * What a 200 reply to the password form shows: the gate again (`form`), the gate whose own form
+ * carries a challenge (`challenged_form`: HUI can't tell a wrong password from a challenge it
+ * won't solve), or no password form at all (`none`). A challenge elsewhere on the page, such as a
+ * theme's hCaptcha newsletter signup, doesn't count.
+ */
+function passwordForm(html: string): "form" | "challenged_form" | "none" {
   const $ = cheerio.load(html);
-  return $('form input[name="form_type"][value="storefront_password"]').length > 0;
+  const forms = $('form:has(input[name="form_type"][value="storefront_password"])');
+  if (forms.length === 0) return "none";
+  const inside = forms.toArray().map((el) => $.html(el)).join("").toLowerCase();
+  return CHALLENGE_MARKERS.some((m) => inside.includes(m)) ? "challenged_form" : "form";
 }
 
 const cookieHeader = (pairs: Map<string, string>) => [...pairs].map(([k, v]) => `${k}=${v}`).join("; ");
@@ -109,7 +117,8 @@ async function discard(res: Response): Promise<void> {
  * (plan 11, Task 9). Redirects are never followed. `not_protected`: a plain GET of `/` doesn't
  * redirect to `/password`. `wrong_password`: the reply comes back to `/password` (a redirect to
  * it, or the page again: one that still holds the password form is the gate, even with a theme's
- * hCaptcha-guarded newsletter form on it). `ok`: a redirect that leaves `/password` on the same
+ * hCaptcha-guarded newsletter form on it; a password form that itself carries a challenge is
+ * `error`). `ok`: a redirect that leaves `/password` on the same
  * origin and sets at least one cookie. Anything else (network, 5xx, timeout, a CAPTCHA or
  * challenge in place of the form) is `error`: HUI never tries to solve or get round a challenge.
  * Cookies a reply deletes are dropped from what goes back.
@@ -145,7 +154,9 @@ export async function unlockStorefront(origin: string, password: string, fetch: 
 
     if (res.status >= 200 && res.status < 300) {
       const { text } = await readBody(res, MAX_PAGE_BYTES);
-      if (holdsPasswordForm(text)) return { ok: false, reason: "wrong_password" };
+      const form = passwordForm(text);
+      if (form === "challenged_form") return { ok: false, reason: "error" };
+      if (form === "form") return { ok: false, reason: "wrong_password" };
       const lower = text.toLowerCase();
       return { ok: false, reason: CHALLENGE_MARKERS.some((m) => lower.includes(m)) ? "error" : "wrong_password" };
     }
