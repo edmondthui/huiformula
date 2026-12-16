@@ -14,6 +14,7 @@ import {
   changeItems,
   connections,
   shopifyInstallations,
+  shopifyPlanRemainders,
   shopifyWebhookEvents,
   siteSettings,
   sites,
@@ -94,10 +95,7 @@ async function addItem(mode: "shopify" | "manual", status: "pending" | "approved
 beforeEach(async () => {
   vi.unstubAllEnvs();
   vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
-  vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1234567");
-  vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
   vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
-  vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
   db = await createTestDb();
   shop = fakeShopify();
   vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
@@ -276,38 +274,56 @@ describe("app/uninstalled", () => {
 });
 
 describe("app_subscriptions/update", () => {
-  it("a plan-update delivery re-checks the plan and trusts nothing in the payload", async () => {
-    // Stored as active; the Partner API says the store has no subscription now.
-    shop.setSubscription(null);
+  const reads = () => shop.graphqlCalls().filter((c) => c.operation?.startsWith("HuiAppSubscriptions"));
+
+  it("a plan-update delivery re-reads the Admin API and trusts nothing in the payload", async () => {
+    // Stored as active; the Admin API says the store has no charge now.
     expect(await handle(delivery({ topic: "app_subscriptions/update" }))).toBe("handled");
-    expect(shop.partnerCalls()).toHaveLength(1);
+    expect(reads()).toHaveLength(1);
     expect(await installation()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
 
-    // The Partner API is down: the delivery is still handled and the stored answer stays.
+    // The Admin API is down: the delivery is still handled and the stored answer stays.
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    shop.setSubscription({ handle: "hui-growth" });
-    shop.store.partner.statuses.push(503);
+    shop.addAppSubscription({ name: "HUI Pro", amount: "129.0" });
+    shop.store.graphqlStatuses = [503];
     expect(await handle(delivery({ topic: "app_subscriptions/update" }), new Date(NOW.getTime() + HOUR))).toBe("handled");
-    expect(shop.partnerCalls()).toHaveLength(2);
     expect(await installation()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
-    for (const [line] of error.mock.calls) expect(String(line)).not.toContain("prtapi_");
+    for (const args of error.mock.calls) expect(args.map(String).join(" ")).not.toContain("shpat_");
 
     // A plan update for an uninstalled store asks nobody.
     await handle(delivery({ triggeredAt: new Date(NOW.getTime() + HOUR) }), new Date(NOW.getTime() + 2 * HOUR));
+    const before = shop.graphqlCalls().length;
     expect(await handle(delivery({ topic: "app_subscriptions/update" }), new Date(NOW.getTime() + 3 * HOUR))).toBe("handled");
-    expect(shop.partnerCalls()).toHaveLength(2);
+    expect(shop.graphqlCalls()).toHaveLength(before);
     expect(await installation()).toMatchObject({ status: "uninstalled", billingStatus: "none" });
   });
-});
 
-describe("app_subscriptions/update right after another check", () => {
-  it("asks the Partner API even within 30 s of the last check: the plan just changed", async () => {
-    // The welcome link checked a moment ago, before Shopify had the new plan in place.
-    shop.setSubscription(null);
-    await db.update(shopifyInstallations).set({ billingStatus: "none", billingCheckedAt: new Date(NOW.getTime() - 5_000), billingAttemptedAt: new Date(NOW.getTime() - 5_000) });
-    shop.setSubscription({ handle: "pro" });
+  it("a body that says ACTIVE grants nothing when the Admin API says none", async () => {
+    // The handler is given headers only: whatever the body said, the Admin API's answer is stored.
+    await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null });
+    shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", status: "DECLINED" });
     expect(await handle(delivery({ topic: "app_subscriptions/update" }))).toBe("handled");
-    expect(shop.partnerCalls()).toHaveLength(1);
+    expect(await installation()).toMatchObject({ billingStatus: "none", billingPlan: null, billingSubscriptionId: null });
+    expect(await db.select().from(shopifyPlanRemainders)).toEqual([]);
+  });
+
+  it("a body naming a higher tier or a later end date changes neither the tier nor a remainder", async () => {
+    const end = new Date(NOW.getTime() + 20 * 24 * HOUR);
+    const sub = shop.addAppSubscription({ name: "HUI Starter", amount: "49.0", currentPeriodEnd: end.toISOString() });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingInterval: "month", billingPeriodEnd: end, billingSubscriptionId: sub.id });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acc1", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: end });
+    expect(await handle(delivery({ topic: "app_subscriptions/update" }))).toBe("handled");
+    expect(reads()).toHaveLength(1);
+    expect(await installation()).toMatchObject({ billingPlan: "starter", billingPeriodEnd: end, billingSubscriptionId: sub.id });
+    expect(await db.select().from(shopifyPlanRemainders)).toMatchObject([{ plan: "pro", endsAt: end }]);
+  });
+
+  it("reads the Admin API even within 30 s of the last check: the plan just changed", async () => {
+    // The return link checked a moment ago, before Shopify had the new plan in place.
+    await db.update(shopifyInstallations).set({ billingStatus: "none", billingCheckedAt: new Date(NOW.getTime() - 5_000), billingAttemptedAt: new Date(NOW.getTime() - 5_000) });
+    shop.addAppSubscription({ name: "HUI Pro", amount: "129.0" });
+    expect(await handle(delivery({ topic: "app_subscriptions/update" }))).toBe("handled");
+    expect(reads()).toHaveLength(1);
     expect(await installation()).toMatchObject({ billingStatus: "active", billingPlan: "pro", billingCheckedAt: NOW });
   });
 });

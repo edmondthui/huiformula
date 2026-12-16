@@ -5,12 +5,17 @@ import type { Db } from "@/lib/db/client";
 import { shopifyInstallations, shopifyWebhookEvents } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
-const state = vi.hoisted(() => ({ db: null as unknown as Db }));
+const state = vi.hoisted(() => ({ db: null as unknown as Db, fetch: vi.fn(async (): Promise<Response> => new Response("{}", { status: 500 })) }));
 vi.mock("@/lib/db/client", () => ({
   get db() {
     return state.db;
   },
 }));
+// Every outgoing request (an Admin API read) goes through here: a test can see that none was made.
+vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@/lib/crawl/safe-fetch")>();
+  return { ...orig, safeFetch: state.fetch };
+});
 
 import { POST } from "@/app/api/shopify/webhooks/route";
 
@@ -74,6 +79,17 @@ describe("POST /api/shopify/webhooks", () => {
     expect(bare.status).toBe(401);
     const unsigned = await post(body, headers({ "x-shopify-hmac-sha256": null }));
     expect(unsigned.status).toBe(401);
+    expect(await installation()).toEqual(before);
+    expect(await events()).toEqual([]);
+  });
+
+  it("a bad signature on a plan update is refused and no request is made", async () => {
+    state.fetch.mockClear();
+    const raw = JSON.stringify({ app_subscription: { status: "ACTIVE", name: "HUI Agency", admin_graphql_api_id: "gid://shopify/AppSubscription/1" } });
+    const h = headers({ "x-shopify-topic": "app_subscriptions/update", "x-shopify-hmac-sha256": sign(raw, "shpss_someone_else") });
+    const before = await installation();
+    expect((await post(raw, h)).status).toBe(401);
+    expect(state.fetch).not.toHaveBeenCalled();
     expect(await installation()).toEqual(before);
     expect(await events()).toEqual([]);
   });

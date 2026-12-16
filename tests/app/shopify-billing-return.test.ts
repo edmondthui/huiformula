@@ -3,14 +3,16 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, shopifyInstallations, sites, user } from "@/lib/db/schema";
+import { getAccountEntitlementById } from "@/lib/billing/entitlement";
+import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
 
 const state = vi.hoisted(() => ({
   db: null as unknown,
   fetch: null as unknown,
-  session: vi.fn(async () => null),
+  session: vi.fn<(h: Headers) => Promise<{ id: string; email: string; emailVerified: boolean } | null>>(async () => null),
   enqueue: vi.fn<(runId: string) => Promise<void>>(async () => {}),
 }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
@@ -34,25 +36,30 @@ let siteId: string;
 beforeEach(async () => {
   vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
   vi.stubEnv("BETTER_AUTH_URL", "https://huiformula.com");
-  vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1234567");
-  vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
-  vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
-  vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
   db = await createTestDb();
   state.db = db;
   fake = fakeShopify();
+  vi.stubEnv("SHOPIFY_CLIENT_ID", fake.store.clientId);
+  vi.stubEnv("SHOPIFY_CLIENT_SECRET", fake.store.clientSecret);
   state.fetch = fake.fetch;
-  state.session.mockClear();
+  state.session.mockReset().mockResolvedValue(null);
   state.enqueue.mockReset().mockResolvedValue(undefined);
-  await db.insert(user).values({ id: "acct", name: "A", email: "merchant@example.com", emailVerified: true });
+  await db.insert(user).values([
+    { id: "acct", name: "A", email: "merchant@example.com", emailVerified: true },
+    { id: "intruder", name: "I", email: "intruder@example.com", emailVerified: true },
+  ]);
   const [site] = await db.insert(sites).values({ accountId: "acct", url: "https://hui-dev-test.example/", domain: "hui-dev-test.example" }).returning();
   siteId = site.id;
   await db.insert(shopifyInstallations).values({
     shopDomain: SHOP,
     shopGid: "gid://shopify/Shop/1",
-    appId: "fake-client-id",
+    appId: fake.store.clientId,
     status: "active",
     installedAt: new Date("2026-12-01T00:00:00Z"),
+    accessEnc: encryptSecret(fake.store.accessToken, SECRET_CONTEXT.shopifyAccessToken(SHOP)),
+    refreshEnc: encryptSecret(fake.store.refreshToken, SECRET_CONTEXT.shopifyRefreshToken(SHOP)),
+    tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+    refreshExpiresAt: new Date(Date.now() + 80 * 86_400_000),
   });
   await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
 });
@@ -63,6 +70,8 @@ afterEach(() => {
 
 const welcome = (query: string) => GET(new Request(`https://huiformula.com/api/shopify/billing/return?${query}`));
 const stored = async () => (await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, SHOP)))[0];
+const reads = () => fake.graphqlCalls().filter((c) => c.operation?.startsWith("HuiAppSubscriptions"));
+const signedIn = (id: string) => state.session.mockResolvedValue({ id, email: `${id}@example.com`, emailVerified: true });
 const expectNothingAboutTheStore = async (res: Response) => {
   expect(res.headers.getSetCookie()).toEqual([]);
   expect(res.headers.get("location")).not.toContain("hui-dev-test");
@@ -70,85 +79,94 @@ const expectNothingAboutTheStore = async (res: Response) => {
 };
 
 describe("GET /api/shopify/billing/return", () => {
-  it("the welcome link trusts no parameter", async () => {
-    // A store HUI isn't installed in, or one that only starts with a myshopify domain: the dashboard, no Partner request.
+  it("an unknown or uninstalled shop goes to the dashboard without a request", async () => {
     for (const shop of ["another-store.myshopify.com", `${SHOP}.attacker.com`, "", "not a shop"]) {
-      const res = await welcome(`shop=${encodeURIComponent(shop)}&plan_handle=agency&charge_id=1`);
+      const res = await welcome(`shop=${encodeURIComponent(shop)}&charge_id=1`);
       expect(res.status).toBe(303);
       expect(res.headers.get("location")).toBe("https://huiformula.com/dashboard");
     }
-    const none = await welcome("plan_handle=agency");
-    expect(none.headers.get("location")).toBe("https://huiformula.com/dashboard");
-    expect(fake.partnerCalls()).toHaveLength(0);
-
-    // A known store with an invented plan handle and no real subscription: stored as none.
-    const res = await welcome(`shop=${SHOP}&plan_handle=agency&charge_id=999`);
-    expect(res.status).toBe(303);
-    expect(res.headers.get("location")).toBe("https://huiformula.com/shopify/link?plan=checked");
-    expect(fake.partnerCalls()).toHaveLength(1);
-    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null });
-    expect(await db.select().from(runs)).toHaveLength(0);
-  });
-
-  it("the stored handle is the Partner API's, not the URL's", async () => {
-    fake.setSubscription({ handle: "starter", billingPeriod: "ANNUAL" });
-    await welcome(`shop=${SHOP}&plan_handle=agency`);
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingInterval: "year" });
-  });
-
-  it("an uninstalled store goes to the dashboard", async () => {
+    expect((await welcome("charge_id=1")).headers.get("location")).toBe("https://huiformula.com/dashboard");
     await db.update(shopifyInstallations).set({ status: "uninstalled" });
-    const res = await welcome(`shop=${SHOP}`);
-    expect(res.headers.get("location")).toBe("https://huiformula.com/dashboard");
-    expect(fake.partnerCalls()).toHaveLength(0);
+    expect((await welcome(`shop=${SHOP}`)).headers.get("location")).toBe("https://huiformula.com/dashboard");
+    expect(fake.calls).toHaveLength(0);
   });
 
-  it("the welcome link re-checks the plan and redirects without a session", async () => {
-    // Checked a minute ago as none: the welcome link asks again at once.
-    await db.update(shopifyInstallations).set({ billingStatus: "none", billingCheckedAt: new Date(Date.now() - 60_000) });
-    fake.setSubscription({ handle: "starter" });
-    const res = await welcome(`shop=${SHOP.toUpperCase()}&plan_handle=hui-starter&charge_id=1`);
+  it("charge_id and an invented plan change nothing: only the Admin API answer is stored", async () => {
+    // No charge in Shopify: whatever the URL says, stored as none.
+    const res = await welcome(`shop=${SHOP}&charge_id=29000000001&plan=agency&plan_handle=agency&interval=year`);
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("https://huiformula.com/shopify/link?plan=checked");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
-    expect(state.session).not.toHaveBeenCalled();
+    expect(reads()).toHaveLength(1);
+    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingSubscriptionId: null });
+    expect(await db.select().from(shopifyPlanRemainders)).toEqual([]);
+    expect(await db.select().from(runs)).toHaveLength(0);
+
+    // A Starter charge in Shopify: Starter is stored, not the URL's Agency.
+    const sub = fake.addAppSubscription({ name: "HUI Starter (annual)", amount: "490.0", interval: "ANNUAL" });
+    await db.update(shopifyInstallations).set({ billingAttemptedAt: null, billingCheckedAt: null });
+    await welcome(`shop=${SHOP}&charge_id=1&plan=agency`);
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingInterval: "year", billingSubscriptionId: sub.id });
+    // The read sent nothing from the URL.
+    for (const call of reads()) expect(JSON.stringify(call.variables ?? {})).not.toContain("agency");
+  });
+
+  it("the signed-in owner goes to the billing page; anyone else to the link page", async () => {
+    fake.addAppSubscription({ name: "HUI Pro", amount: "129.0" });
+    signedIn("acct");
+    const res = await welcome(`shop=${SHOP}`);
+    expect(res.headers.get("location")).toBe("https://huiformula.com/dashboard/billing?plan=checked");
+    await expectNothingAboutTheStore(res);
+
+    state.session.mockResolvedValue(null);
+    const anon = await welcome(`shop=${SHOP}`);
+    expect(anon.headers.get("location")).toBe("https://huiformula.com/shopify/link?plan=checked");
+    await expectNothingAboutTheStore(anon);
+  });
+
+  it("someone else's shop gives the caller nothing", async () => {
+    fake.addAppSubscription({ name: "HUI Agency", amount: "279.0" });
+    signedIn("intruder");
+    const res = await welcome(`shop=${SHOP}&charge_id=1`);
+    expect(res.headers.get("location")).toBe("https://huiformula.com/shopify/link?plan=checked");
+    expect(await getAccountEntitlementById(db, "intruder")).toMatchObject({ source: "none" });
+    // The store's own account has what Shopify says.
+    expect(await getAccountEntitlementById(db, "acct")).toMatchObject({ source: "shopify", plan: "agency" });
     await expectNothingAboutTheStore(res);
   });
 
-  it("the welcome link starts a newly paid site's first audit at once", async () => {
-    fake.setSubscription({ handle: "starter" });
+  it("the return link starts a newly paid site's first audit at once", async () => {
+    fake.addAppSubscription({ name: "HUI Starter", amount: "49.0" });
     await welcome(`shop=${SHOP}`);
     const all = await db.select().from(runs).where(eq(runs.siteId, siteId));
     expect(all).toHaveLength(1);
     expect(all[0]).toMatchObject({ type: "audit" });
     expect(state.enqueue).toHaveBeenCalledWith(all[0].id);
-    // Once only: a later check that stays active starts nothing more.
-    await db.update(shopifyInstallations).set({ billingCheckedAt: new Date(Date.now() - 3600_000) });
+    await db.update(shopifyInstallations).set({ billingCheckedAt: new Date(Date.now() - 3600_000), billingAttemptedAt: null });
     await welcome(`shop=${SHOP}`);
     expect(await db.select().from(runs)).toHaveLength(1);
     expect(state.enqueue).toHaveBeenCalledTimes(1);
   });
 
-  it("concurrent or repeated welcome links make one Partner request per gap", async () => {
+  it("two calls inside the gap make one request", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fake.store.partner.statuses.push(503);
-    const all = await Promise.all([welcome(`shop=${SHOP}`), welcome(`shop=${SHOP}`), welcome(`shop=${SHOP}`)]);
+    fake.store.graphqlStatuses = [503];
+    const all = await Promise.all([welcome(`shop=${SHOP}`), welcome(`shop=${SHOP}`)]);
     for (const res of all) expect(res.headers.get("location")).toBe("https://huiformula.com/shopify/link?plan=checked");
-    // The Partner API failed: an immediate repeat still sends nothing.
-    await welcome(`shop=${SHOP}&plan_handle=agency`);
-    expect(fake.partnerCalls()).toHaveLength(1);
+    // The read failed: an immediate repeat still sends nothing.
+    await welcome(`shop=${SHOP}&charge_id=1`);
+    expect(fake.graphqlCalls()).toHaveLength(1);
     expect(await stored()).toMatchObject({ billingStatus: "none" });
   });
 
-  it("a Partner API failure keeps the stored answer and still goes to the link page", async () => {
+  it("an Admin API failure keeps the stored answer and still redirects", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const earlier = new Date(Date.now() - 3600_000);
     await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
-    fake.store.partner.statuses.push(503);
+    fake.store.graphqlStatuses = [503];
     const res = await welcome(`shop=${SHOP}`);
     expect(res.headers.get("location")).toBe("https://huiformula.com/shopify/link?plan=checked");
     expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
     await expectNothingAboutTheStore(res);
-    for (const [line] of error.mock.calls) expect(String(line)).not.toContain("prtapi_");
+    for (const args of error.mock.calls) expect(args.map(String).join(" ")).not.toContain("shpat_");
   });
 });

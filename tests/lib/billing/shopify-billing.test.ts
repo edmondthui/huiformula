@@ -1,50 +1,103 @@
+import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   afterShopifyLinkChange,
-  fetchActiveSubscription,
   planSelectionUrl,
   refreshShopifyBilling,
   refreshStaleShopifyBilling,
-  shopifyPartner,
   SHOPIFY_BILLING_MIN_GAP_MS,
   SHOPIFY_BILLING_STALE_MS,
 } from "@/lib/billing/shopify-billing";
+import { getAccountEntitlementById } from "@/lib/billing/entitlement";
+import { shopifyChargeFor, type Interval, type PlanId } from "@/lib/billing/plans";
+import type { Email } from "@/lib/billing/notify";
+import type { FetchLike } from "@/lib/crawl/safe-fetch";
+import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
+import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, stripeEvents, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
-import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
+import { fakeShopify, type FakeAppSubscription, type FakeShopify } from "../../helpers/fake-shopify";
 
 const SHOP = "hui-dev-test.myshopify.com";
+const SHOP_B = "hui-dev-test-b.myshopify.com";
 const NOW = new Date("2026-12-16T12:00:00Z");
+const DAY = 24 * 60 * 60_000;
+const HOUR = 60 * 60_000;
 let db: Db;
 let fake: FakeShopify;
+/** Extra fake stores by shop domain, behind the same fetch. */
+let others: Map<string, FakeShopify>;
+let fetch: FetchLike;
 let siteId: string;
+let sent: Email[];
+const sendEmail = async (e: Email) => {
+  sent.push(e);
+};
 
-async function installation(shop: string, over: Partial<typeof shopifyInstallations.$inferInsert> = {}) {
+async function installation(f: FakeShopify, over: Partial<typeof shopifyInstallations.$inferInsert> = {}) {
+  const s = f.store.shop;
   await db.insert(shopifyInstallations).values({
-    shopDomain: shop,
+    shopDomain: s,
     shopGid: "gid://shopify/Shop/1",
-    appId: "fake-client-id",
+    appId: f.store.clientId,
+    scopes: f.store.scope,
     status: "active",
     installedAt: new Date("2026-12-01T00:00:00Z"),
+    accessEnc: encryptSecret(f.store.accessToken, SECRET_CONTEXT.shopifyAccessToken(s)),
+    refreshEnc: encryptSecret(f.store.refreshToken, SECRET_CONTEXT.shopifyRefreshToken(s)),
+    tokenExpiresAt: new Date(NOW.getTime() + 300 * DAY),
+    refreshExpiresAt: new Date(NOW.getTime() + 400 * DAY),
     ...over,
   });
 }
 
+/** Another installed store with its own fake, reachable through `fetch`. */
+async function otherStore(shop: string, over: Partial<typeof shopifyInstallations.$inferInsert> = {}): Promise<FakeShopify> {
+  const f = fakeShopify({ shop });
+  others.set(shop, f);
+  await installation(f, over);
+  return f;
+}
+
+/** A HUI charge in the fake store, as Shopify keeps it. */
+const charge = (f: FakeShopify, plan: PlanId, interval: Interval, over: Partial<FakeAppSubscription> = {}) => {
+  const c = shopifyChargeFor(plan, interval);
+  return f.addAppSubscription({ name: c.name, amount: c.amount, interval: c.interval, ...over });
+};
+
+/** The stored row of a store paying `plan`. */
+const paying = (plan: PlanId, interval: Interval, subscriptionId: string, periodEnd: Date | null = new Date(NOW.getTime() + 20 * DAY)) => ({
+  billingStatus: "active" as const,
+  billingPlan: plan,
+  billingInterval: interval,
+  billingPeriodEnd: periodEnd,
+  billingSubscriptionId: subscriptionId,
+  billingCheckedAt: new Date(NOW.getTime() - HOUR),
+});
+
+const setStored = (values: Partial<typeof shopifyInstallations.$inferInsert>, shop = SHOP) =>
+  db.update(shopifyInstallations).set(values).where(eq(shopifyInstallations.shopDomain, shop));
 const stored = async (shop = SHOP) => (await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shop)))[0];
+const remainders = () => db.select().from(shopifyPlanRemainders);
+const refresh = (now = NOW, over: Parameters<typeof refreshShopifyBilling>[2] = {}) => refreshShopifyBilling(db, SHOP, { fetch, now, sendEmail, ...over });
+const reads = (f = fake) => f.graphqlCalls().filter((c) => c.operation?.startsWith("HuiAppSubscriptions"));
+const pausedIds = async () => (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((r) => r.pausedAt !== null).map((r) => r.id);
 
 beforeEach(async () => {
-  vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1234567");
-  vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
-  vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
-  vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
+  vi.unstubAllEnvs();
+  vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
   db = await createTestDb();
   fake = fakeShopify();
+  others = new Map();
+  sent = [];
+  vi.stubEnv("SHOPIFY_CLIENT_ID", fake.store.clientId);
+  vi.stubEnv("SHOPIFY_CLIENT_SECRET", fake.store.clientSecret);
+  fetch = (url, init) => (others.get(new URL(url).host) ?? fake).fetch(url, init);
   await db.insert(user).values({ id: "acct", name: "A", email: "a@x.com", emailVerified: true });
   const [site] = await db.insert(sites).values({ accountId: "acct", url: "https://hui-dev-test.example/", domain: "hui-dev-test.example" }).returning();
   siteId = site.id;
-  await installation(SHOP);
+  await installation(fake);
   await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
 });
 afterEach(() => {
@@ -52,159 +105,162 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("refreshShopifyBilling", () => {
-  it("an active subscription is stored with its tier", async () => {
-    fake.setSubscription({ handle: "starter" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: NOW });
-    const [call] = fake.partnerCalls();
-    expect(call.url).toBe("https://partners.shopify.com/1234567/api/2026-10/graphql.json");
-    expect(call.token).toBe("prtapi_fake_partner_token");
-    expect(call.variables).toEqual({ appId: "gid://shopify/App/7654321", shopId: "gid://shopify/Shop/1" });
+describe("refreshShopifyBilling reads the Admin API", () => {
+  it("stores the tier, interval, cycle end, subscription id and test flag from the Admin API", async () => {
+    const sub = charge(fake, "pro", "year", { test: true, currentPeriodEnd: "2027-12-01T00:00:00Z" });
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({
+      billingStatus: "active",
+      billingPlan: "pro",
+      billingInterval: "year",
+      billingPeriodEnd: new Date("2027-12-01T00:00:00Z"),
+      billingSubscriptionId: sub.id,
+      billingTest: true,
+      billingCheckedAt: NOW,
+    });
+    // One read, with the store's own token.
+    const [call] = reads();
+    expect(reads()).toHaveLength(1);
+    expect(call.token).toBe(fake.store.accessToken);
   });
 
-  it("no subscription is stored as none", async () => {
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
-    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
+  it("no active charge clears them", async () => {
+    await setStored({ ...paying("pro", "year", "gid://shopify/AppSubscription/1"), billingTest: true });
+    charge(fake, "pro", "year", { status: "CANCELLED" });
+    expect(await refresh()).toBe("none");
+    expect(await stored()).toMatchObject({
+      billingStatus: "none",
+      billingPlan: null,
+      billingInterval: null,
+      billingPeriodEnd: null,
+      billingSubscriptionId: null,
+      billingTest: false,
+      billingCheckedAt: NOW,
+    });
   });
 
-  it("a Partner API failure keeps the last known answer", async () => {
+  it("an Admin API failure keeps the stored answer", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const earlier = new Date(NOW.getTime() - 60 * 60_000);
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
-    fake.store.partner.statuses.push(503);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("unknown");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
+    const before = paying("starter", "month", "gid://shopify/AppSubscription/1");
+    await setStored(before);
+    fake.store.graphqlStatuses = [503];
+    expect(await refresh()).toBe("unknown");
+    expect(await stored()).toMatchObject(before);
 
-    await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null });
-    fake.setSubscription({ handle: "starter" });
-    fake.store.partner.errors.push([{ message: "Internal error" }]);
-    // Past the gap the failed attempt claimed.
-    const next = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: next })).toBe("unknown");
-    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: earlier });
+    // A reply of the wrong shape is a failure too, never "no charge".
+    fake.on("HuiAppSubscriptions", () => ({ currentAppInstallation: null, shop: { plan: { partnerDevelopment: true } } }));
+    expect(await refresh(new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS))).toBe("unknown");
+    expect(await stored()).toMatchObject(before);
 
     // Logged by error name and shop only.
-    for (const [line] of error.mock.calls) {
-      expect(String(line)).not.toContain("prtapi_");
-      expect(String(line)).toContain(SHOP);
+    expect(error).toHaveBeenCalled();
+    for (const args of error.mock.calls) {
+      const line = args.map(String).join(" ");
+      expect(line).not.toContain("shpat_");
+      expect(line).toContain(SHOP);
     }
   });
 
-  it("a second check within the gap makes no request", async () => {
-    fake.setSubscription({ handle: "starter" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    fake.setSubscription(null);
-    const soon = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: soon, maxAgeMs: 0 })).toBe("active");
-    expect(fake.partnerCalls()).toHaveLength(1);
-    // Past the gap it asks again.
-    const later = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS + 1000);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: later, maxAgeMs: 0 })).toBe("none");
-    expect(fake.partnerCalls()).toHaveLength(2);
+  it("a store in error keeps its stored answer and no request is made", async () => {
+    const before = { ...paying("pro", "month", "gid://shopify/AppSubscription/1"), billingCheckedAt: new Date(NOW.getTime() - 7 * HOUR) };
+    await setStored({ status: "error", ...before });
+    expect(await refresh()).toBe("unknown");
+    expect(fake.calls).toHaveLength(0);
+    expect(await stored()).toMatchObject({ status: "error", ...before });
+    // The daily sweep leaves it alone too.
+    expect(await refreshStaleShopifyBilling(db, NOW, fetch)).toEqual({ checked: 0, failed: 0 });
+    expect(fake.calls).toHaveLength(0);
   });
 
-  it("two concurrent refreshes make one Partner request", async () => {
-    fake.setSubscription({ handle: "starter" });
-    const results = await Promise.all([
-      refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 }),
-      refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 }),
-    ]);
-    expect(fake.partnerCalls()).toHaveLength(1);
+  it("an unrecognised charge is Starter and is logged with the shop only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    fake.addAppSubscription({ name: "Mystery tier", amount: "77.0" });
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
+    const lines = [...warn.mock.calls, ...error.mock.calls].map((args) => args.map(String).join(" "));
+    expect(lines.filter((l) => l.includes("not recognised"))).toEqual([`shopify charge not recognised ${SHOP}`]);
+    for (const l of lines) {
+      expect(l).not.toContain("Mystery");
+      expect(l).not.toContain("77");
+    }
+
+    // A known charge logs nothing.
+    warn.mockClear();
+    fake.store.billing.subscriptions = [];
+    charge(fake, "agency", "month");
+    await refresh(new Date(NOW.getTime() + HOUR));
+    expect(warn.mock.calls.filter((args) => String(args[0]).includes("not recognised"))).toEqual([]);
+  });
+
+  it("is unknown with nothing written when the store isn't installed", async () => {
+    await setStored({ status: "uninstalled" });
+    expect(await refresh()).toBe("unknown");
+    expect(await refreshShopifyBilling(db, "other-store.myshopify.com", { fetch, now: NOW })).toBe("unknown");
+    expect(fake.calls).toHaveLength(0);
+    expect((await stored()).billingCheckedAt).toBeNull();
+  });
+
+  it("a second check within the gap makes no request", async () => {
+    const sub = charge(fake, "starter", "month");
+    expect(await refresh()).toBe("active");
+    sub.status = "CANCELLED";
+    const soon = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000);
+    expect(await refresh(soon, { maxAgeMs: 0 })).toBe("active");
+    expect(reads()).toHaveLength(1);
+    const later = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS + 1000);
+    expect(await refresh(later, { maxAgeMs: 0 })).toBe("none");
+    expect(reads()).toHaveLength(2);
+  });
+
+  it("two concurrent refreshes make one request", async () => {
+    charge(fake, "starter", "month");
+    const results = await Promise.all([refresh(NOW, { maxAgeMs: 0 }), refresh(NOW, { maxAgeMs: 0 })]);
+    expect(reads()).toHaveLength(1);
     expect(results).toContain("active");
     expect(await stored()).toMatchObject({ billingStatus: "active", billingAttemptedAt: NOW });
   });
 
-  it("a failed check followed by an immediate repeat makes one Partner request", async () => {
+  it("a failed check followed by an immediate repeat makes one request, and one after the gap is allowed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fake.setSubscription({ handle: "starter" });
-    fake.store.partner.statuses.push(503);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 })).toBe("unknown");
-    // The stored answer stands; no second request while the Partner API is failing.
-    const soon = new Date(NOW.getTime() + 1000);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: soon, maxAgeMs: 0 })).toBe("none");
-    expect(fake.partnerCalls()).toHaveLength(1);
+    charge(fake, "starter", "month");
+    fake.store.graphqlStatuses = [503];
+    expect(await refresh(NOW, { maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("unknown");
+    expect(await refresh(new Date(NOW.getTime() + 1000), { maxAgeMs: 0 })).toBe("none");
+    expect(fake.graphqlCalls()).toHaveLength(1);
     expect(await stored()).toMatchObject({ billingStatus: "none", billingCheckedAt: null, billingAttemptedAt: NOW });
+    // A failure stores no answer: retried after the min gap, not after 6 hours.
+    expect(await refresh(new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS), { maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("active");
+    expect(fake.graphqlCalls()).toHaveLength(2);
   });
 
-  it("a check after the gap is allowed again", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fake.setSubscription({ handle: "starter" });
-    fake.store.partner.statuses.push(503);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 })).toBe("unknown");
-    const later = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: later, maxAgeMs: 0 })).toBe("active");
-    expect(fake.partnerCalls()).toHaveLength(2);
-  });
-
-  it("a failed check is retried after 30 s, not 6 h", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fake.setSubscription({ handle: "starter" });
-    fake.store.partner.statuses.push(503);
-    // A caller with a 6-hour maxAge: the failure stores no answer, so it may ask again after the min gap.
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("unknown");
-    const tooSoon = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: tooSoon, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("none");
-    expect(fake.partnerCalls()).toHaveLength(1);
-    const retry = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: retry, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("active");
-    expect(fake.partnerCalls()).toHaveLength(2);
-    // The caller's maxAge still governs a stored answer: fresh enough, no request.
-    const hourLater = new Date(retry.getTime() + 60 * 60_000);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: hourLater, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("active");
-    expect(fake.partnerCalls()).toHaveLength(2);
-  });
-
-  it("a store in error whose plan ended is stored as none", async () => {
-    // A rejected token put the installation in error; the Partner API needs no store token.
-    const earlier = new Date(NOW.getTime() - 7 * 60 * 60_000);
-    await db.update(shopifyInstallations).set({ status: "error", billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
-    fake.setSubscription(null);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
-    expect(await stored()).toMatchObject({ status: "error", billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
-    // The daily sweep includes it too.
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier, billingAttemptedAt: null });
-    expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 1, failed: 0 });
-    expect(await stored()).toMatchObject({ status: "error", billingStatus: "none" });
-  });
-
-  it("is unknown with nothing written when the store isn't installed or the Partner API isn't configured", async () => {
-    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "");
-    expect(shopifyPartner()).toBeNull();
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("unknown");
-    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
-    await db.update(shopifyInstallations).set({ status: "uninstalled" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("unknown");
-    expect(await refreshShopifyBilling(db, "other-store.myshopify.com", { fetch: fake.fetch, now: NOW })).toBe("unknown");
-    expect(fake.partnerCalls()).toHaveLength(0);
-    expect((await stored()).billingCheckedAt).toBeNull();
-  });
-
-  it("a store's first active plan starts its site's first audit", async () => {
-    fake.setSubscription({ handle: "starter" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+  it("a store's first active plan starts its site's first audit, once", async () => {
+    const sub = charge(fake, "starter", "month");
+    expect(await refresh()).toBe("active");
     const made = await db.select().from(runs).where(eq(runs.siteId, siteId));
     expect(made).toHaveLength(1);
     expect(made[0]).toMatchObject({ type: "audit", mode: "beta", status: "queued" });
-  });
-
-  it("a later refresh does not start another", async () => {
-    fake.setSubscription({ handle: "starter" });
-    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW });
     // Lapses, then comes back: the site already had its first audit.
-    fake.setSubscription(null);
-    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 60 * 60_000) });
-    fake.setSubscription({ handle: "starter" });
-    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 2 * 60 * 60_000) });
+    sub.status = "CANCELLED";
+    await refresh(new Date(NOW.getTime() + HOUR));
+    charge(fake, "starter", "month");
+    await refresh(new Date(NOW.getTime() + 2 * HOUR));
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(1);
   });
 
-  it("a store uninstalled while the Partner API answered gets nothing written and no follow-up", async () => {
-    fake.setSubscription({ handle: "starter" });
-    // The uninstall commits between the request and the answer's write.
-    const racing: typeof fake.fetch = async (url, init) => {
-      await db.update(shopifyInstallations).set({ status: "uninstalled" }).where(eq(shopifyInstallations.shopDomain, SHOP));
+  it("hands the first audit off when a starter is given", async () => {
+    charge(fake, "starter", "month");
+    const enqueue = vi.fn(async () => undefined);
+    await refresh(NOW, { startAudit: { dailyTokenCap: 10_000_000, enqueue } });
+    const [run] = await db.select().from(runs).where(eq(runs.siteId, siteId));
+    expect(enqueue).toHaveBeenCalledWith(run.id);
+    expect(run.spendReserved).toBe(true);
+  });
+
+  it("a store uninstalled while the Admin API answered gets nothing written and no follow-up", async () => {
+    charge(fake, "starter", "month");
+    const racing: FetchLike = async (url, init) => {
+      await setStored({ status: "uninstalled" });
       return fake.fetch(url, init);
     };
     await refreshShopifyBilling(db, SHOP, { fetch: racing, now: NOW });
@@ -213,15 +269,12 @@ describe("refreshShopifyBilling", () => {
   });
 
   it("a plan that ends re-applies the account's site limit, and the linked store's site stays outside the Stripe count", async () => {
-    // A Stripe Starter account (one site) with the linked store's site plus one more site.
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
     const [other] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" }).returning();
     const [third] = await db.insert(sites).values({ accountId: "acct", url: "https://third.example/", domain: "third.example", createdAt: new Date(Date.now() + 60_000) }).returning();
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
-    fake.setSubscription(null);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
-    // Two unlinked sites on a one-site plan: the newer one is paused; the store's site never is.
-    const paused = (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((r) => r.pausedAt !== null).map((r) => r.id);
+    await setStored(paying("starter", "month", "gid://shopify/AppSubscription/1"));
+    expect(await refresh()).toBe("none");
+    const paused = await pausedIds();
     expect(paused).toEqual([third.id]);
     expect(paused).not.toContain(other.id);
     expect(paused).not.toContain(siteId);
@@ -231,12 +284,11 @@ describe("refreshShopifyBilling", () => {
     const [wp] = await db.insert(sites).values({ accountId: "acct", url: "https://wp.example/", domain: "wp.example" }).returning();
     const [audited] = await db.insert(sites).values({ accountId: "acct", url: "https://audited.example/", domain: "audited.example" }).returning();
     await db.insert(runs).values({ siteId: audited.id, type: "audit", mode: "beta", status: "succeeded", tokenBudget: 1 });
-    // Another account's site is never touched.
     await db.insert(user).values({ id: "other", name: "O", email: "o@x.com", emailVerified: true });
     const [foreign] = await db.insert(sites).values({ accountId: "other", url: "https://foreign.example/", domain: "foreign.example" }).returning();
 
-    fake.setSubscription({ handle: "pro" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    const pro = charge(fake, "pro", "month");
+    expect(await refresh()).toBe("active");
     const count = async (id: string) => (await db.select().from(runs).where(eq(runs.siteId, id))).length;
     expect(await count(siteId)).toBe(1);
     expect(await count(wp.id)).toBe(1);
@@ -244,21 +296,20 @@ describe("refreshShopifyBilling", () => {
     expect(await count(foreign.id)).toBe(0);
 
     // A tier change later starts nothing more.
-    fake.setSubscription({ handle: "agency" });
-    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 60 * 60_000) });
+    pro.status = "CANCELLED";
+    charge(fake, "agency", "month");
+    await refresh(new Date(NOW.getTime() + HOUR));
     expect(await count(siteId)).toBe(1);
     expect(await count(wp.id)).toBe(1);
   });
 
   it("a second store linked to an already-paying account starts its site's first audit", async () => {
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro" });
-    const SHOP2 = "hui-dev-test-2.myshopify.com";
-    await installation(SHOP2);
+    await setStored(paying("pro", "month", "gid://shopify/AppSubscription/1"));
+    await otherStore(SHOP_B);
     const [second] = await db.insert(sites).values({ accountId: "acct", url: "https://second.example/", domain: "second.example" }).returning();
-    await db.insert(connections).values({ siteId: second.id, platform: "shopify", status: "active", shopDomain: SHOP2, secretEnc: "", capabilities: [] });
+    await db.insert(connections).values({ siteId: second.id, platform: "shopify", status: "active", shopDomain: SHOP_B, secretEnc: "", capabilities: [] });
     await afterShopifyLinkChange(db, second.id, { now: NOW });
     expect(await db.select().from(runs).where(eq(runs.siteId, second.id))).toHaveLength(1);
-    // The account's other never-audited site gets its first audit too.
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(1);
   });
 
@@ -267,72 +318,14 @@ describe("refreshShopifyBilling", () => {
     expect(await db.select().from(runs)).toHaveLength(0);
   });
 
-  it("hands the first audit off when a starter is given", async () => {
-    fake.setSubscription({ handle: "starter" });
-    const enqueue = vi.fn(async () => undefined);
-    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, startAudit: { dailyTokenCap: 10_000_000, enqueue } });
-    const [run] = await db.select().from(runs).where(eq(runs.siteId, siteId));
-    expect(enqueue).toHaveBeenCalledWith(run.id);
-    expect(run.spendReserved).toBe(true);
-  });
-});
-
-describe("the plan's interval, scheduled cancellation and cycle end", () => {
-  const pausedIds = async () => (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((r) => r.pausedAt !== null).map((r) => r.id);
-
-  it("stores the interval and the cycle end", async () => {
-    fake.setSubscription({ handle: "pro", billingPeriod: "ANNUAL", cancelAtEndOfCycle: true, cycleEnd: "2027-12-01T00:00:00Z" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    expect(await stored()).toMatchObject({
-      billingStatus: "active",
-      billingPlan: "pro",
-      billingInterval: "year",
-      billingPeriodEnd: new Date("2027-12-01T00:00:00Z"),
-    });
-  });
-
-  it("a reply without a billing cycle stores a null cycle end and the plan still counts as active", async () => {
-    fake.setSubscription({ handle: "pro", cycleEnd: null });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingInterval: "month", billingPeriodEnd: null });
-  });
-
-  it("an unknown billing period is stored as null and the plan still counts as active", async () => {
-    fake.setSubscription({ handle: "pro", billingPeriod: "EVERY_90_DAYS" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "pro", billingInterval: null });
-  });
-
-  it("none clears the interval and the cycle end", async () => {
-    await db.update(shopifyInstallations).set({
-      billingStatus: "active",
-      billingPlan: "pro",
-      billingInterval: "year",
-      billingPeriodEnd: new Date("2027-12-01T00:00:00Z"),
-      billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000),
-    });
-    fake.setSubscription(null);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
-    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null });
-  });
-
-  it("one remainder per account and store", async () => {
-    const row = { accountId: "acct", shopDomain: SHOP, shopName: "Hui Dev Test", plan: "pro" as const, interval: "year" as const, endsAt: new Date("2027-12-01T00:00:00Z") };
-    await db.insert(shopifyPlanRemainders).values(row);
-    await expect(db.insert(shopifyPlanRemainders).values(row)).rejects.toMatchObject({ cause: { message: expect.stringContaining("shopify_plan_remainders_account_shop_uq") } });
-    // Another store of the same account is its own remainder.
-    await db.insert(shopifyPlanRemainders).values({ ...row, shopDomain: "hui-dev-test-2.myshopify.com" });
-    expect(await db.select().from(shopifyPlanRemainders)).toHaveLength(2);
-  });
-
-  it("a handle change with the same status runs the site-limit follow-up", async () => {
+  it("a tier change with the same status runs the site-limit follow-up", async () => {
     // A Stripe Starter account (one counted site) with two unlinked sites, neither paused yet.
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
     await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" });
     const [newer] = await db.insert(sites).values({ accountId: "acct", url: "https://newer.example/", domain: "newer.example", createdAt: new Date(Date.now() + 60_000) }).returning();
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
-    fake.setSubscription({ handle: "starter" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    await setStored(paying("pro", "month", "gid://shopify/AppSubscription/1"));
+    charge(fake, "starter", "month");
+    expect(await refresh()).toBe("active");
     expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
     expect(await pausedIds()).toEqual([newer.id]);
   });
@@ -347,40 +340,250 @@ describe("the plan's interval, scheduled cancellation and cycle end", () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
     await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" });
     await db.insert(sites).values({ accountId: "acct", url: "https://newer.example/", domain: "newer.example", createdAt: new Date(Date.now() + 60_000) });
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
-    fake.setSubscription({ handle: "pro", billingPeriod: "ANNUAL", cancelAtEndOfCycle: true });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    const sub = charge(fake, "pro", "year");
+    await setStored(paying("pro", "month", sub.id));
+    expect(await refresh()).toBe("active");
     expect(await stored()).toMatchObject({ billingPlan: "pro", billingInterval: "year", billingCheckedAt: NOW });
     expect(await pausedIds()).toEqual([]);
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(0);
   });
 
-  it("a handle with an interval suffix reads as its tier and logs nothing", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    fake.setSubscription({ handle: "Agency-Annual" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "agency" });
-    expect(warn).not.toHaveBeenCalled();
+  it("one remainder per account and store", async () => {
+    const row = { accountId: "acct", shopDomain: SHOP, shopName: "Hui Dev Test", plan: "pro" as const, interval: "year" as const, endsAt: new Date("2027-12-01T00:00:00Z") };
+    await db.insert(shopifyPlanRemainders).values(row);
+    await expect(db.insert(shopifyPlanRemainders).values(row)).rejects.toMatchObject({ cause: { message: expect.stringContaining("shopify_plan_remainders_account_shop_uq") } });
+    await db.insert(shopifyPlanRemainders).values({ ...row, shopDomain: SHOP_B });
+    expect(await remainders()).toHaveLength(2);
+  });
+});
+
+describe("an approved downgrade keeps the paid tier to the end of its cycle", () => {
+  const END = new Date(NOW.getTime() + 20 * DAY);
+  let a: FakeAppSubscription;
+  let b: FakeAppSubscription;
+
+  /** Stored: `from` (A) to `end`, and HUI's pending change B to `to`; the merchant approved B. */
+  async function approvedDowngrade(to: PlanId = "starter", toInterval: Interval = "month", from: PlanId = "pro", fromInterval: Interval = "month", end: Date | null = END) {
+    a = charge(fake, from, fromInterval, { currentPeriodEnd: end?.toISOString() ?? null });
+    b = charge(fake, to, toInterval, { status: "PENDING", currentPeriodEnd: null, replacementBehavior: "APPLY_ON_NEXT_BILLING_CYCLE" });
+    await setStored({ ...paying(from, fromInterval, a.id, end), billingPendingSubscriptionId: b.id, billingPendingCreatedAt: new Date(NOW.getTime() - HOUR) });
+    fake.approveAppSubscription(b.id, NOW);
+  }
+
+  it("an approved downgrade stores the Starter charge and grants a Pro remainder to the old cycle end", async () => {
+    await approvedDowngrade();
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({
+      billingStatus: "active",
+      billingPlan: "starter",
+      billingInterval: "month",
+      billingPeriodEnd: END,
+      billingSubscriptionId: b.id,
+      billingPendingSubscriptionId: null,
+      billingPendingCreatedAt: null,
+    });
+    expect(await remainders()).toMatchObject([{ accountId: "acct", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: END }]);
   });
 
-  it("an unrecognised handle is logged with the shop only", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fake.setSubscription({ handle: "mystery-tier" });
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    // Stored as Starter.
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
-    const lines = [...warn.mock.calls, ...error.mock.calls].map((args) => args.map(String).join(" "));
-    const notice = lines.filter((l) => l.includes("shopify plan handle not recognised"));
-    expect(notice).toEqual([`shopify plan handle not recognised ${SHOP}`]);
-    for (const l of lines) expect(l).not.toContain("mystery-tier");
+  it("the account stays Pro with 5 sites and no site is paused", async () => {
+    for (const d of ["b.example", "c.example", "d.example", "e.example"]) {
+      await db.insert(sites).values({ accountId: "acct", url: `https://${d}/`, domain: d });
+    }
+    await approvedDowngrade();
+    await refresh();
+    expect(await getAccountEntitlementById(db, "acct", NOW)).toMatchObject({ source: "shopify", plan: "pro", siteLimit: 5 });
+    expect(await pausedIds()).toEqual([]);
+  });
 
-    // A known handle logs nothing.
-    warn.mockClear();
-    error.mockClear();
-    fake.setSubscription({ handle: "agency" });
-    await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 60 * 60_000) });
-    expect([...warn.mock.calls, ...error.mock.calls].filter((args) => String(args[0]).includes("not recognised"))).toEqual([]);
+  it("one second after the old cycle end the account is Starter", async () => {
+    await approvedDowngrade();
+    await refresh();
+    expect((await getAccountEntitlementById(db, "acct", new Date(END.getTime() - 1000))).plan).toBe("pro");
+    expect(await getAccountEntitlementById(db, "acct", new Date(END.getTime() + 1000))).toMatchObject({ source: "shopify", plan: "starter" });
+  });
+
+  it("annual to monthly on the same tier grants the annual plan's remainder to the year's end", async () => {
+    const yearEnd = new Date(NOW.getTime() + 200 * DAY);
+    await approvedDowngrade("pro", "month", "pro", "year", yearEnd);
+    await refresh();
+    expect(await stored()).toMatchObject({ billingPlan: "pro", billingInterval: "month", billingSubscriptionId: b.id });
+    expect(await remainders()).toMatchObject([{ plan: "pro", interval: "year", endsAt: yearEnd }]);
+  });
+
+  it("a pending id that is not the active charge grants nothing", async () => {
+    a = charge(fake, "pro", "month", { currentPeriodEnd: END.toISOString() });
+    b = charge(fake, "starter", "month", { status: "PENDING", currentPeriodEnd: null });
+    await setStored({ ...paying("pro", "month", a.id), billingPendingSubscriptionId: b.id, billingPendingCreatedAt: NOW });
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({ billingPlan: "pro", billingSubscriptionId: a.id, billingPendingSubscriptionId: b.id });
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("an active charge HUI has no pending id for grants nothing and clears remainders", async () => {
+    // A remainder left by an uninstalled store of the same account.
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: "gone-store.myshopify.com", plan: "agency", interval: "month", endsAt: END });
+    a = charge(fake, "pro", "month", { status: "CANCELLED" });
+    const c = charge(fake, "starter", "month");
+    await setStored(paying("pro", "month", a.id));
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({ billingPlan: "starter", billingSubscriptionId: c.id });
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("an upgrade grants nothing and clears an existing remainder", async () => {
+    await approvedDowngrade();
+    await refresh();
+    expect(await remainders()).toHaveLength(1);
+    // Starter → Pro while the Pro remainder waits.
+    const c = charge(fake, "pro", "month", { status: "PENDING", currentPeriodEnd: null, replacementBehavior: "STANDARD" });
+    await setStored({ billingPendingSubscriptionId: c.id, billingPendingCreatedAt: NOW });
+    const later = new Date(NOW.getTime() + HOUR);
+    fake.approveAppSubscription(c.id, later);
+    await refresh(later);
+    expect(await remainders()).toEqual([]);
+    expect(await stored()).toMatchObject({ billingPlan: "pro", billingSubscriptionId: c.id, billingPendingSubscriptionId: null });
+    expect(await getAccountEntitlementById(db, "acct", later)).toMatchObject({ source: "shopify", plan: "pro", billedBy: { shopDomain: SHOP } });
+  });
+
+  it.each([
+    ["no stored cycle end", null],
+    ["one in the past", new Date(NOW.getTime() - 1000)],
+    ["one more than 366 days ahead", new Date(NOW.getTime() + 367 * DAY)],
+  ])("a downgrade with %s grants nothing", async (_label, end) => {
+    await approvedDowngrade("starter", "month", "pro", "month", end);
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({ billingPlan: "starter", billingSubscriptionId: b.id, billingPendingSubscriptionId: null });
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("a store linked to no account grants nothing", async () => {
+    await db.delete(connections);
+    await approvedDowngrade();
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({ billingPlan: "starter", billingSubscriptionId: b.id });
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("a second downgrade keeps the better remainder", async () => {
+    // Agency → Pro, then Pro → Starter: the remainder stays Agency to its end.
+    await approvedDowngrade("pro", "month", "agency", "month");
+    await refresh();
+    expect(await remainders()).toMatchObject([{ plan: "agency", endsAt: END }]);
+    const c = charge(fake, "starter", "month", { status: "PENDING", currentPeriodEnd: null, replacementBehavior: "APPLY_ON_NEXT_BILLING_CYCLE" });
+    await setStored({ billingPendingSubscriptionId: c.id, billingPendingCreatedAt: NOW });
+    const later = new Date(NOW.getTime() + HOUR);
+    fake.approveAppSubscription(c.id, later);
+    await refresh(later);
+    expect(await stored()).toMatchObject({ billingPlan: "starter", billingSubscriptionId: c.id });
+    expect(await remainders()).toMatchObject([{ plan: "agency", interval: "month", endsAt: END }]);
+    expect((await getAccountEntitlementById(db, "acct", later)).plan).toBe("agency");
+  });
+
+  it("a repeat refresh with the same subscription id leaves the remainder alone", async () => {
+    await approvedDowngrade();
+    await refresh();
+    const [before] = await remainders();
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: "gone-store.myshopify.com", plan: "starter", interval: "month", endsAt: END });
+    expect(await refresh(new Date(NOW.getTime() + HOUR), { maxAgeMs: 0 })).toBe("active");
+    expect(reads()).toHaveLength(2);
+    const after = await remainders();
+    expect(after).toHaveLength(2);
+    expect(after.find((r) => r.shopDomain === SHOP)).toEqual(before);
+  });
+});
+
+describe("the pending charge", () => {
+  it.each(["DECLINED", "EXPIRED", "CANCELLED"] as const)("a pending first charge Shopify reports %s is cleared at the next read", async (status) => {
+    const b = charge(fake, "pro", "month", { status: "PENDING", currentPeriodEnd: null });
+    await setStored({ billingPendingSubscriptionId: b.id, billingPendingCreatedAt: NOW });
+    b.status = status;
+    expect(await refresh()).toBe("none");
+    expect(await stored()).toMatchObject({ billingStatus: "none", billingPendingSubscriptionId: null, billingPendingCreatedAt: null });
+    // The read asked Shopify for that subscription by id.
+    expect(reads()[0].variables).toEqual({ pendingId: b.id });
+  });
+
+  it("a pending charge still waiting for approval stays", async () => {
+    const b = charge(fake, "pro", "month", { status: "PENDING", currentPeriodEnd: null });
+    await setStored({ billingPendingSubscriptionId: b.id, billingPendingCreatedAt: NOW });
+    expect(await refresh()).toBe("none");
+    expect(await stored()).toMatchObject({ billingPendingSubscriptionId: b.id, billingPendingCreatedAt: NOW });
+  });
+
+  it("a pending first charge that became active is stored and the pending columns are cleared", async () => {
+    const b = charge(fake, "pro", "month", { status: "PENDING", currentPeriodEnd: null, replacementBehavior: "STANDARD" });
+    await setStored({ billingPendingSubscriptionId: b.id, billingPendingCreatedAt: NOW });
+    fake.approveAppSubscription(b.id, NOW);
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({ billingPlan: "pro", billingSubscriptionId: b.id, billingPendingSubscriptionId: null, billingPendingCreatedAt: null });
+    expect(await remainders()).toEqual([]);
+  });
+});
+
+describe("a second store's charge while another store bills the account", () => {
+  beforeEach(async () => {
+    // SHOP_B is the account's billing store (stored active Pro).
+    await otherStore(SHOP_B, paying("pro", "month", "gid://shopify/AppSubscription/5"));
+    const [second] = await db.insert(sites).values({ accountId: "acct", url: "https://second.example/", domain: "second.example" }).returning();
+    await db.insert(connections).values({ siteId: second.id, platform: "shopify", status: "active", shopDomain: SHOP_B, secretEnc: "", capabilities: [] });
+  });
+
+  it("is cancelled with a prorated credit, counts as nothing, and the operator is alerted once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const dup = charge(fake, "starter", "month");
+    expect(await refresh()).toBe("none");
+    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingSubscriptionId: null });
+    expect(fake.billingCalls("HuiAppSubscriptionCancel").map((c) => c.variables)).toEqual([{ id: dup.id, prorate: true }]);
+    expect(dup.status).toBe("CANCELLED");
+    // The account is billed by SHOP_B only.
+    expect(await getAccountEntitlementById(db, "acct", NOW)).toMatchObject({ plan: "pro", billedBy: { shopDomain: SHOP_B } });
+
+    expect(sent).toHaveLength(1);
+    const text = `${sent[0].subject} ${sent[0].html}`;
+    for (const want of ["acct", SHOP, SHOP_B]) expect(text).toContain(want);
+    for (const secret of ["a@x.com", "shpat_", dup.id, "AppSubscription"]) expect(text).not.toContain(secret);
+    for (const args of warn.mock.calls) expect(args.map(String).join(" ")).not.toContain("AppSubscription");
+
+    // A later read finds it cancelled: nothing more is sent.
+    expect(await refresh(new Date(NOW.getTime() + HOUR))).toBe("none");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("a cancel that fails is tried again at the next read, without a second alert", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const dup = charge(fake, "starter", "month");
+    fake.store.userErrors.HuiAppSubscriptionCancel = [{ field: ["id"], message: "Try later" }];
+    expect(await refresh()).toBe("none");
+    expect(dup.status).toBe("ACTIVE");
+    expect(sent).toHaveLength(1);
+    delete fake.store.userErrors.HuiAppSubscriptionCancel;
+    expect(await refresh(new Date(NOW.getTime() + HOUR))).toBe("none");
+    expect(dup.status).toBe("CANCELLED");
+    expect(fake.billingCalls("HuiAppSubscriptionCancel")).toHaveLength(2);
+    expect(sent).toHaveLength(1);
+    expect(await stored()).toMatchObject({ billingStatus: "none" });
+  });
+
+  it("an alert that could not be sent is sent at the next read", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const dup = charge(fake, "starter", "month");
+    fake.store.userErrors.HuiAppSubscriptionCancel = [{ field: ["id"], message: "Try later" }];
+    await refresh(NOW, { sendEmail: async () => Promise.reject(new Error("mail down")) });
+    expect(await db.select().from(stripeEvents)).toEqual([]);
+    delete fake.store.userErrors.HuiAppSubscriptionCancel;
+    await refresh(new Date(NOW.getTime() + HOUR));
+    expect(dup.status).toBe("CANCELLED");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("the billing store's own plan change is not a duplicate", async () => {
+    await db.delete(connections).where(eq(connections.shopDomain, SHOP_B));
+    charge(fake, "starter", "month");
+    expect(await refresh()).toBe("active");
+    expect(fake.billingCalls("HuiAppSubscriptionCancel")).toHaveLength(0);
+    expect(sent).toEqual([]);
   });
 });
 
@@ -390,108 +593,68 @@ describe("planSelectionUrl", () => {
   });
 });
 
-describe("fetchActiveSubscription", () => {
-  const cfg = () => shopifyPartner()!;
-
-  it("reads the plan, trial end and cancel flag", async () => {
-    fake.setSubscription({ handle: "starter", trialEndsAt: "2026-12-30T00:00:00Z", cancelAtEndOfCycle: true });
-    expect(await fetchActiveSubscription("gid://shopify/Shop/1", cfg(), fake.fetch)).toEqual({
-      planHandle: "starter",
-      trialEndsAt: new Date("2026-12-30T00:00:00Z"),
-      cancelAtEndOfCycle: true,
-      interval: "month",
-      periodEnd: null,
-    });
-    expect(await fetchActiveSubscription("gid://shopify/Shop/2", cfg(), fake.fetch)).toBeNull();
-    const [call] = fake.partnerCalls();
-    expect(call.document).toContain("billingPeriod");
-    expect(call.document).toContain("currentBillingCycle { endTime }");
-  });
-
-  it("no token in a thrown message", async () => {
-    const token = "prtapi_fake_partner_token";
-    const messages: string[] = [];
-    const attempt = async (f: typeof fake.fetch) => {
-      try {
-        await fetchActiveSubscription("gid://shopify/Shop/1", cfg(), f);
-        throw new Error("expected a throw");
-      } catch (err) {
-        messages.push(err instanceof Error ? `${err.name} ${err.message} ${String(err.cause ?? "")}` : String(err));
-      }
-    };
-    fake.store.partner.errors.push([{ message: `Token ${token} is not allowed` }]);
-    await attempt(fake.fetch);
-    await attempt(async () => {
-      throw new Error(`connect failed for ${token}`);
-    });
-    await attempt(async () => new Response(`denied ${token}`, { status: 401 }));
-    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "wrong-token");
-    await attempt(fake.fetch);
-    expect(messages).toHaveLength(4);
-    for (const m of messages) expect(m).not.toContain(token);
-  });
-
-  it("an error is never read as no subscription", async () => {
-    await expect(fetchActiveSubscription("gid://shopify/Shop/1", cfg(), async () => new Response("{}", { status: 200 }))).rejects.toThrow();
-    await expect(fetchActiveSubscription("gid://shopify/Shop/1", cfg(), async () => new Response("not json", { status: 200 }))).rejects.toThrow();
-    await expect(fetchActiveSubscription("not-a-gid", cfg(), fake.fetch)).rejects.toThrow();
-  });
-});
-
 describe("refreshStaleShopifyBilling", () => {
-  it("the stale sweep checks only installations older than six hours", async () => {
-    await db.update(shopifyInstallations).set({ billingCheckedAt: new Date(NOW.getTime() - 7 * 60 * 60_000) });
-    await installation("fresh-store.myshopify.com", { shopGid: "gid://shopify/Shop/2", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
-    await installation("never-store.myshopify.com", { shopGid: "gid://shopify/Shop/3" });
-    await installation("gone-store.myshopify.com", { shopGid: "gid://shopify/Shop/4", status: "uninstalled" });
-    fake.setSubscription({ handle: "starter" }, "gid://shopify/Shop/3");
-    expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 2, failed: 0 });
-    expect(fake.partnerCalls().map((c) => c.variables?.shopId).sort()).toEqual(["gid://shopify/Shop/1", "gid://shopify/Shop/3"]);
+  it("the stale sweep checks only active installations older than six hours", async () => {
+    await setStored({ billingCheckedAt: new Date(NOW.getTime() - 7 * HOUR) });
+    const fresh = await otherStore("fresh-store.myshopify.com", { billingCheckedAt: new Date(NOW.getTime() - HOUR) });
+    const never = await otherStore("never-store.myshopify.com");
+    const gone = await otherStore("gone-store.myshopify.com", { status: "uninstalled" });
+    charge(never, "starter", "month");
+    expect(await refreshStaleShopifyBilling(db, NOW, fetch)).toEqual({ checked: 2, failed: 0 });
+    expect(reads()).toHaveLength(1);
+    expect(reads(never)).toHaveLength(1);
+    expect(fresh.calls).toHaveLength(0);
+    expect(gone.calls).toHaveLength(0);
     expect((await stored("never-store.myshopify.com")).billingStatus).toBe("active");
-    expect((await stored("fresh-store.myshopify.com")).billingCheckedAt).toEqual(new Date(NOW.getTime() - 60 * 60_000));
+    expect((await stored("fresh-store.myshopify.com")).billingCheckedAt).toEqual(new Date(NOW.getTime() - HOUR));
+  });
+
+  it("does nothing when the Shopify app isn't configured", async () => {
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", "");
+    expect(await refreshStaleShopifyBilling(db, NOW, fetch)).toEqual({ checked: 0, failed: 0 });
+    expect(fake.calls).toHaveLength(0);
   });
 
   it("the sweep asks a failing store once per run, and skips one attempted within the min gap", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fake.store.partner.statuses.push(500);
-    expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 0, failed: 1 });
-    expect(fake.partnerCalls()).toHaveLength(1);
-    // Attempted within the min gap (another caller, or a run started a moment later): skipped.
-    expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000), fake.fetch)).toEqual({ checked: 0, failed: 0 });
-    expect(fake.partnerCalls()).toHaveLength(1);
-    // The next run (the sweep is daily) asks again: a failure stores no answer, so it is still stale.
-    fake.setSubscription({ handle: "starter" });
-    expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + 60 * 60_000), fake.fetch)).toEqual({ checked: 1, failed: 0 });
-    expect(fake.partnerCalls()).toHaveLength(2);
+    fake.store.graphqlStatuses = [500];
+    expect(await refreshStaleShopifyBilling(db, NOW, fetch)).toEqual({ checked: 0, failed: 1 });
+    expect(fake.graphqlCalls()).toHaveLength(1);
+    expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000), fetch)).toEqual({ checked: 0, failed: 0 });
+    expect(fake.graphqlCalls()).toHaveLength(1);
+    charge(fake, "starter", "month");
+    expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + HOUR), fetch)).toEqual({ checked: 1, failed: 0 });
+    expect(fake.graphqlCalls()).toHaveLength(2);
   });
 
   it("the least recently attempted stores go first, so failing stores can't starve the rest", async () => {
-    // Shop 1 failed in the last run (attempted then, still never answered); shop 3 was not reached.
-    await db.update(shopifyInstallations).set({ billingAttemptedAt: new Date(NOW.getTime() - 60 * 60_000) });
-    await installation("waiting-store.myshopify.com", { shopGid: "gid://shopify/Shop/3", billingCheckedAt: new Date(NOW.getTime() - 30 * 60 * 60_000), billingAttemptedAt: new Date(NOW.getTime() - 30 * 60 * 60_000) });
-    await refreshStaleShopifyBilling(db, NOW, fake.fetch);
-    expect(fake.partnerCalls().map((c) => c.variables?.shopId)).toEqual(["gid://shopify/Shop/3", "gid://shopify/Shop/1"]);
+    await setStored({ billingAttemptedAt: new Date(NOW.getTime() - HOUR) });
+    await otherStore("waiting-store.myshopify.com", { billingCheckedAt: new Date(NOW.getTime() - 30 * HOUR), billingAttemptedAt: new Date(NOW.getTime() - 30 * HOUR) });
+    const order: string[] = [];
+    const spy: FetchLike = (url, init) => {
+      order.push(new URL(url).host);
+      return fetch(url, init);
+    };
+    await refreshStaleShopifyBilling(db, NOW, spy);
+    expect(order).toEqual(["waiting-store.myshopify.com", SHOP]);
   });
 
   it("stops starting checks once its time budget is spent", async () => {
-    await installation("second-store.myshopify.com", { shopGid: "gid://shopify/Shop/2" });
-    await installation("third-store.myshopify.com", { shopGid: "gid://shopify/Shop/3" });
-    // Each check takes two minutes of wall time; the budget is five.
+    await otherStore("second-store.myshopify.com");
+    await otherStore("third-store.myshopify.com");
     let t = 0;
     const clock = () => {
       const now = t;
       t += 2 * 60_000;
       return now;
     };
-    const result = await refreshStaleShopifyBilling(db, NOW, fake.fetch, { budgetMs: 5 * 60_000, clock });
-    expect(fake.partnerCalls()).toHaveLength(2);
-    expect(result).toEqual({ checked: 2, failed: 0 });
+    expect(await refreshStaleShopifyBilling(db, NOW, fetch, { budgetMs: 5 * 60_000, clock })).toEqual({ checked: 2, failed: 0 });
   });
 
   it("counts a failed check and goes on", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    await installation("never-store.myshopify.com", { shopGid: "gid://shopify/Shop/3" });
-    fake.store.partner.statuses.push(500);
-    expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 1, failed: 1 });
+    await otherStore("never-store.myshopify.com");
+    fake.store.graphqlStatuses = [500];
+    expect(await refreshStaleShopifyBilling(db, NOW, fetch)).toEqual({ checked: 1, failed: 1 });
   });
 });

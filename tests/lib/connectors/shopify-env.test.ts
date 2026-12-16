@@ -7,15 +7,12 @@ const FULL = {
   SHOPIFY_CLIENT_SECRET: "shpss_secret_value",
   SHOPIFY_APP_HANDLE: "hui-seo",
   SHOPIFY_APP_LISTING_URL: "https://apps.shopify.com/hui-seo",
-  SHOPIFY_PARTNER_ORG_ID: "5401113",
-  SHOPIFY_PARTNER_APP_ID: "7654321",
-  SHOPIFY_PARTNER_API_TOKEN: "prtapi_secret_value",
 };
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("Shopify environment check", () => {
-  it("names all seven variables", () => {
+  it("names all four variables (the Partner API ones are gone)", () => {
     expect([...SHOPIFY_ENV].sort()).toEqual(Object.keys(FULL).sort());
   });
 
@@ -28,12 +25,7 @@ describe("Shopify environment check", () => {
 
   it("a half-configured app names what is missing, the app handle included", () => {
     expect(missingShopifyEnv({ ...FULL, SHOPIFY_APP_HANDLE: " " })).toEqual(["SHOPIFY_APP_HANDLE"]);
-    expect(missingShopifyEnv({ SHOPIFY_CLIENT_ID: "x", SHOPIFY_CLIENT_SECRET: "y" })).toEqual([
-      "SHOPIFY_APP_HANDLE",
-      "SHOPIFY_PARTNER_ORG_ID",
-      "SHOPIFY_PARTNER_APP_ID",
-      "SHOPIFY_PARTNER_API_TOKEN",
-    ]);
+    expect(missingShopifyEnv({ SHOPIFY_CLIENT_ID: "x", SHOPIFY_CLIENT_SECRET: "y" })).toEqual(["SHOPIFY_APP_HANDLE"]);
   });
 
   it("warns once per process, by variable name only, never a value", () => {

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
+import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
 import {
   ACCESS_STATUSES,
   aiKeyAllowed,
@@ -140,6 +140,36 @@ describe("one plan per account, from Shopify or Stripe", () => {
       .returning();
     [storeSite, wpSite, plainSite] = made.map((s) => s.id);
     await db.insert(connections).values({ siteId: wpSite, platform: "wordpress", status: "active", secretEnc: "", capabilities: [] });
+  });
+
+  it("during a waiting downgrade the entitlement is the higher tier, billed through Shopify, and writes are allowed", async () => {
+    // The store's charge is already Starter (Shopify reports an approved downgrade active at once);
+    // the Pro cycle the merchant paid for runs to its end as a remainder.
+    const now = new Date();
+    const end = new Date(now.getTime() + 20 * 86_400_000);
+    await store(SHOP, storeSite, "starter", { billingInterval: "month" });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "plain", shopDomain: SHOP, shopName: `Shop ${SHOP}`, plan: "pro", interval: "month", endsAt: end });
+    expect(await getAccountEntitlement(db, plain, now)).toEqual({
+      source: "shopify",
+      plan: "pro",
+      status: "active",
+      siteLimit: 5,
+      articlesPerSite: 20,
+      canManageBilling: false,
+      billedBy: { shopDomain: SHOP, shopName: `Shop ${SHOP}` },
+    });
+    expect(await shopifyWriteAllowed(db, storeSite)).toBe(true);
+    expect(await shopifyWriteAllowed(db, wpSite)).toBe(true);
+    // After the end: Starter, still billed through Shopify.
+    expect(await getAccountEntitlement(db, plain, new Date(end.getTime() + 1000))).toMatchObject({ source: "shopify", plan: "starter", siteLimit: 1 });
+  });
+
+  it("a remainder alone (the store uninstalled) still allows writes to the account's other stores until it ends", async () => {
+    await db.insert(shopifyPlanRemainders).values({ accountId: "plain", shopDomain: SHOP, plan: "agency", interval: "year", endsAt: new Date(Date.now() + 86_400_000) });
+    await store(SHOP2, storeSite, null, { billingStatus: "none" });
+    expect(await shopifyWriteAllowed(db, storeSite)).toBe(true);
+    await db.update(shopifyPlanRemainders).set({ endsAt: new Date(Date.now() - 1000) });
+    expect(await shopifyWriteAllowed(db, storeSite)).toBe(false);
   });
 
   it("a Pro plan bought in a store makes the account Pro", async () => {

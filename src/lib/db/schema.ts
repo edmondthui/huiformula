@@ -493,10 +493,10 @@ export const shopifyInstallations = pgTable("shopify_installations", {
   /** The tier of the store's active charge (`starter`, `pro`, `agency`); null when it has none. */
   billingPlan: text("billing_plan").$type<PlanId>(),
   billingStatus: text("billing_status").$type<"active" | "none">().notNull().default("none"),
-  /** When the last successful Partner API answer was stored. */
+  /** When the last successful Admin API answer was stored. */
   billingCheckedAt: timestamp("billing_checked_at", { withTimezone: true }),
   /**
-   * When HUI last claimed a Partner API check for this store, successful or not: claimed with a
+   * When HUI last claimed an Admin API check for this store, successful or not: claimed with a
    * conditional update before the request, so concurrent or failing callers can't repeat it inside the gap.
    */
   billingAttemptedAt: timestamp("billing_attempted_at", { withTimezone: true }),
@@ -509,20 +509,22 @@ export const shopifyInstallations = pgTable("shopify_installations", {
   /** Whether the active charge is a test charge (development stores only). */
   billingTest: boolean("billing_test").notNull().default(false),
   /**
-   * An approved downgrade that starts at the next cycle (`APPLY_ON_NEXT_BILLING_CYCLE`): its
-   * subscription id, tier and interval. Display only ("Changes to <Tier> on <date>"); grants nothing.
+   * The subscription id of the last charge HUI created in this store that the merchant had not
+   * approved when it was made (a first charge or a change of plan). Grants nothing: when a later
+   * Admin API read shows it active and it is a downgrade, the tier being left is kept as a plan
+   * remainder (`shopify_plan_remainders`) to the old cycle end. Cleared when the active charge
+   * changes or Shopify reports it declined, expired or cancelled.
    */
   billingPendingSubscriptionId: text("billing_pending_subscription_id"),
   /** When HUI created that pending charge: an unapproved first charge blocks other stores for 48 hours (Shopify expires it after about two days). */
   billingPendingCreatedAt: timestamp("billing_pending_created_at", { withTimezone: true }),
-  billingPendingPlan: text("billing_pending_plan").$type<PlanId>(),
-  billingPendingInterval: text("billing_pending_interval").$type<Interval>(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 /**
- * Time left on a Shopify plan after its store was uninstalled or unlinked: the account keeps the
- * plan's tier until `endsAt`. One per account and store.
+ * Time left on a Shopify plan that was paid for: after its store was uninstalled, after Cancel
+ * plan, and the higher tier kept while an approved downgrade waits for the end of the cycle. The
+ * account keeps the plan's tier until `endsAt`. One per account and store.
  */
 export const shopifyPlanRemainders = pgTable(
   "shopify_plan_remainders",

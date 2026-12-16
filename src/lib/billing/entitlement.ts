@@ -59,13 +59,13 @@ export function hasPaidAccess(e: Entitlement): boolean {
 }
 
 /**
- * What an account may use. One plan per account, from Stripe or Shopify (the best tier among its
- * paying linked stores, see getShopifyAccountPlan); plans never add up. Both: the higher tier;
- * on a tie billed by Shopify with the Stripe plan's site limit while the Stripe subscription
- * lives. Neither: the verified beta list, else nothing.
+ * What an account may use at `now`. One plan per account, from Stripe or Shopify (the best tier
+ * among its paying linked stores and its unexpired plan remainders, see getShopifyAccountPlan);
+ * plans never add up. Both: the higher tier; on a tie billed by Shopify with the Stripe plan's
+ * site limit while the Stripe subscription lives. Neither: the verified beta list, else nothing.
  */
-export async function getAccountEntitlement(db: Db, u: { id: string; email: string; emailVerified: boolean }): Promise<Entitlement> {
-  const [sub, shopify] = await Promise.all([currentAccessSubscription(db, u.id), getShopifyAccountPlan(db, u.id)]);
+export async function getAccountEntitlement(db: Db, u: { id: string; email: string; emailVerified: boolean }, now: Date = new Date()): Promise<Entitlement> {
+  const [sub, shopify] = await Promise.all([currentAccessSubscription(db, u.id), getShopifyAccountPlan(db, u.id, now)]);
   if (shopify && (!sub || PLAN_RANK[shopify.billing.plan] >= PLAN_RANK[sub.plan])) {
     const { plan, shopDomain, shopName } = shopify.billing;
     // Equal tiers: billed by Shopify, but the Stripe plan's site limit holds until Stripe ends (spec D2).
@@ -82,9 +82,9 @@ export async function getAccountEntitlement(db: Db, u: { id: string; email: stri
 }
 
 /** Same, loading the user row first; an unknown account has no entitlement. */
-export async function getAccountEntitlementById(db: Db, accountId: string): Promise<Entitlement> {
+export async function getAccountEntitlementById(db: Db, accountId: string, now: Date = new Date()): Promise<Entitlement> {
   const [row] = await db.select({ id: user.id, email: user.email, emailVerified: user.emailVerified }).from(user).where(eq(user.id, accountId));
-  return row ? getAccountEntitlement(db, row) : NONE;
+  return row ? getAccountEntitlement(db, row, now) : NONE;
 }
 
 /** Whether the account may save, test and remove its own AI key: any paid access (Stripe, Shopify or beta). */

@@ -18,7 +18,7 @@ import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { shopifyStoreClient } from "@/lib/connectors/shopify-tokens";
 import type { ShopifyClient } from "@/lib/connectors/shopify-client";
 import { isShopifyDowngrade, PLAN_RANK, PLANS, planFromShopifyCharge, shopifyChargeFor, tierOrStarter, type Interval, type PlanId } from "./plans";
-import { getShopifyAccountPlan } from "./shopify-account-plan";
+import { shopifyPayingStores } from "./shopify-account-plan";
 
 export type ShopifyChargeErrorCode = "not_linked" | "not_installed" | "other_store_billed" | "confirm_pause_required" | "refused" | "unavailable";
 
@@ -73,6 +73,13 @@ export interface ShopifyCharge {
 const APP_SUBSCRIPTIONS = `query HuiAppSubscriptions {
   currentAppInstallation { activeSubscriptions { id name status test currentPeriodEnd lineItems { plan { pricingDetails { __typename ... on AppRecurringPricing { interval price { amount currencyCode } } } } } } }
   shop { plan { partnerDevelopment } }
+}`;
+
+/** The same read, plus the status of a charge HUI created and recorded as pending (by id). */
+const APP_SUBSCRIPTIONS_AND_PENDING = `query HuiAppSubscriptionsAndPending($pendingId: ID!) {
+  currentAppInstallation { activeSubscriptions { id name status test currentPeriodEnd lineItems { plan { pricingDetails { __typename ... on AppRecurringPricing { interval price { amount currencyCode } } } } } } }
+  shop { plan { partnerDevelopment } }
+  pending: node(id: $pendingId) { __typename ... on AppSubscription { id status } }
 }`;
 
 const SHOP_PLAN = `query HuiShopPlan { shop { plan { partnerDevelopment } } }`;
@@ -150,29 +157,44 @@ function parseCharge(sub: Record<string, unknown>): ShopifyCharge {
 /**
  * The store's HUI charge as Shopify says it is now (one Admin API request): the first subscription
  * whose status is `ACTIVE`, mapped to a tier by `planFromShopifyCharge`. A test charge counts only
- * while Shopify says the store is a development store. Throws `ShopifyChargeError("unavailable")`
- * on any HTTP, GraphQL or shape error: a failure is never "no charge".
+ * while Shopify says the store is a development store. With `pendingId` (a charge HUI created and
+ * recorded as pending) the same request also asks for that subscription's status: `pendingStatus`
+ * is Shopify's status for it (`PENDING`, `DECLINED`, …), or null when Shopify has no such
+ * subscription. Throws `ShopifyChargeError("unavailable")` on any HTTP, GraphQL or shape error: a
+ * failure is never "no charge".
  */
 export async function readShopifyCharge(
   db: Db,
   shopDomain: string,
-  deps: { fetch?: FetchLike; now?: Date } = {},
-): Promise<{ charge: ShopifyCharge | null; developmentStore: boolean }> {
+  deps: { fetch?: FetchLike; now?: Date; pendingId?: string | null } = {},
+): Promise<{ charge: ShopifyCharge | null; developmentStore: boolean; pendingStatus?: string | null }> {
   try {
     if (!isShopDomain(shopDomain)) throw new ShopifyChargeError("unavailable");
-    const data = await shopifyStoreClient(db, shopDomain, deps).query<unknown>(APP_SUBSCRIPTIONS);
+    const client = shopifyStoreClient(db, shopDomain, deps);
+    const data = deps.pendingId
+      ? await client.query<unknown>(APP_SUBSCRIPTIONS_AND_PENDING, { pendingId: deps.pendingId })
+      : await client.query<unknown>(APP_SUBSCRIPTIONS);
     const developmentStore = partnerDevelopment(data);
     const install = isObject(data) ? data.currentAppInstallation : undefined;
     const subs = isObject(install) ? install.activeSubscriptions : undefined;
     if (!Array.isArray(subs) || !subs.every(isObject)) throw new Unexpected();
+    const pending = deps.pendingId ? { pendingStatus: pendingStatusOf(data) } : {};
     const active = subs.find((s) => s.status === "ACTIVE");
-    if (!active) return { charge: null, developmentStore };
+    if (!active) return { charge: null, developmentStore, ...pending };
     const charge = parseCharge(active);
-    if (!charge.known) console.warn(`shopify charge not recognised, read as starter: ${shopDomain}`);
-    return { charge: charge.test && !developmentStore ? null : charge, developmentStore };
+    return { charge: charge.test && !developmentStore ? null : charge, developmentStore, ...pending };
   } catch (err) {
     throw asChargeError("read", err, shopDomain);
   }
+}
+
+/** The `pending` node's status; null when Shopify has no such subscription. */
+function pendingStatusOf(data: unknown): string | null {
+  if (!isObject(data) || !("pending" in data)) throw new Unexpected();
+  const node = data.pending;
+  if (node === null) return null;
+  if (!isObject(node)) throw new Unexpected();
+  return typeof node.status === "string" ? node.status : null;
 }
 
 /** Shopify's approval page: `https:` on `admin.shopify.com` or the store's own myshopify host. */
@@ -265,9 +287,10 @@ export async function createShopifyCharge(
     const t = tx as unknown as Db;
     const fail = (error: unknown): Outcome => ({ ok: false, error });
 
-    const account = await getShopifyAccountPlan(t, accountId);
-    if (account && account.billing.shopDomain !== shopDomain) return fail(new ShopifyChargeError("other_store_billed"));
-    if (!account) {
+    // The billing store is the best live store; a remainder (paid time left) bills nothing and blocks no store.
+    const billingStore = (await shopifyPayingStores(t, accountId, now)).find((s) => s.source === "store");
+    if (billingStore && billingStore.shopDomain !== shopDomain) return fail(new ShopifyChargeError("other_store_billed"));
+    if (!billingStore) {
       const [waiting] = await t
         .select({ shopDomain: shopifyInstallations.shopDomain, shopName: shopifyInstallations.shopName })
         .from(sites)
@@ -380,6 +403,25 @@ export async function cancelShopifyCharge(
   if (!row.id) throw new ShopifyChargeError("refused");
   try {
     await cancelById(shopifyStoreClient(db, shopDomain, deps), row.id, opts.prorate);
+  } catch (err) {
+    throw asChargeError("cancel", err, shopDomain);
+  }
+}
+
+/**
+ * Cancels one charge of the store by its subscription id (a duplicate charge HUI found active in a
+ * second store of a billed account). Leaves the stored state as it is.
+ */
+export async function cancelShopifyChargeById(
+  db: Db,
+  shopDomain: string,
+  subscriptionId: string,
+  opts: { prorate: boolean },
+  deps: { fetch?: FetchLike; now?: Date } = {},
+): Promise<void> {
+  if (!isShopDomain(shopDomain)) throw new ShopifyChargeError("not_installed");
+  try {
+    await cancelById(shopifyStoreClient(db, shopDomain, deps), subscriptionId, opts.prorate);
   } catch (err) {
     throw asChargeError("cancel", err, shopDomain);
   }

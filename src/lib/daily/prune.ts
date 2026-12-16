@@ -247,7 +247,7 @@ export async function pruneSiteData(
  * The daily Shopify upkeep, run by the prune task after `pruneSiteData`: refreshes tokens whose
  * refresh token ends within 30 days (`keepShopifyTokensFresh`), then re-checks active Shopify
  * connections, least recently checked first and at most `SHOPIFY_RECHECK_LIMIT` per run (the
- * worker's daily Admin API call), then re-asks the Partner API about each store whose plan answer
+ * worker's daily Admin API call), then re-reads from the Admin API the charge of each store whose plan answer
  * is older than six hours (`refreshStaleShopifyBilling`). One store's failure never stops the
  * rest; logs carry an error's name only.
  */

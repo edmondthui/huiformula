@@ -77,7 +77,7 @@ export interface ShopifySummary {
   lastError: string | null;
   note: string | null;
   /**
-   * The store's HUI plan, billed by Shopify: what the Partner API last said (`active` or `none`),
+   * The store's HUI plan, billed by Shopify: what HUI's Admin API read last said (`active` or `none`),
    * its handle, and Shopify's plan page for the store (null when the app handle is unset).
    */
   plan: { status: "active" | "none"; handle: string | null; manageUrl: string | null };

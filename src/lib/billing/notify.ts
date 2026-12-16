@@ -55,3 +55,19 @@ export function customerLinkAlertEmail(args: { kind: CustomerLinkConflictKind; e
       `<ul>${row("Accounts", args.accountIds.join(", "))}${row("Event", `${args.eventId} (${args.eventType})`)}</ul>`,
   };
 }
+
+/**
+ * Operator alert: a second store of an account that already pays through Shopify had a charge
+ * active, and HUI cancelled it with a prorated credit. Account id and the two shop domains only:
+ * no email address, no token, no subscription id.
+ */
+export function shopifyDuplicateChargeAlertEmail(args: { accountId: string; billingShop: string; cancelledShop: string }): Email {
+  const row = (k: string, v: string) => `<li>${escapeHtml(k)}: ${escapeHtml(v)}</li>`;
+  return {
+    to: adminAlertRecipient(),
+    subject: "HUI billing alert: second Shopify charge cancelled",
+    html:
+      `<p>An account that already pays through one Shopify store had a HUI charge become active in another of its stores. HUI cancelled the second charge with a prorated credit and counts only the first. Check the store's billing in Shopify.</p>` +
+      `<ul>${row("Account", args.accountId)}${row("Billing store", args.billingShop)}${row("Cancelled in", args.cancelledShop)}</ul>`,
+  };
+}

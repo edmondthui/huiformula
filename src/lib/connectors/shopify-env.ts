@@ -1,7 +1,7 @@
 /**
  * The Shopify app's environment variables, and a startup check that names the ones a half-done
  * setup is missing. Above all `SHOPIFY_APP_HANDLE`: without it a linked store has no button to
- * choose its HUI plan in Shopify, and the Partner API plan check is off. Edge-safe (env only).
+ * choose its HUI plan in Shopify. Edge-safe (env only).
  */
 
 /** Every Shopify variable HUI reads. See docs/runbook-deploy.md, "Plan 11 (Shopify)". */
@@ -10,9 +10,6 @@ export const SHOPIFY_ENV = [
   "SHOPIFY_CLIENT_SECRET",
   "SHOPIFY_APP_HANDLE",
   "SHOPIFY_APP_LISTING_URL",
-  "SHOPIFY_PARTNER_ORG_ID",
-  "SHOPIFY_PARTNER_APP_ID",
-  "SHOPIFY_PARTNER_API_TOKEN",
 ] as const;
 
 /** Empty until the App Store approves the listing, so never reported missing. */

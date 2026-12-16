@@ -163,17 +163,20 @@ describe("Settings for a Shopify-connected site", () => {
   let fake: FakeShopify;
 
   beforeEach(async () => {
-    vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1234567");
-    vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
     vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
-    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
     fake = fakeShopify();
+    vi.stubEnv("SHOPIFY_CLIENT_ID", fake.store.clientId);
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", fake.store.clientSecret);
     state.fetch = fake.fetch;
     // A merchant with no Stripe plan and not on the beta list.
     state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
     await db.insert(shopifyInstallations).values({
       shopDomain: SHOP, shopGid: "gid://shopify/Shop/1", appId: "fake", status: "active", installedAt: new Date(), shopName: "HUI Dev Test",
       billingStatus: "none", billingCheckedAt: new Date(),
+      accessEnc: encryptSecret(fake.store.accessToken, SECRET_CONTEXT.shopifyAccessToken(SHOP)),
+      refreshEnc: encryptSecret(fake.store.refreshToken, SECRET_CONTEXT.shopifyRefreshToken(SHOP)),
+      tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+      refreshExpiresAt: new Date(Date.now() + 80 * 86_400_000),
     });
     await db.insert(connections).values({ siteId: state.site!.id, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: ["seo_title"] });
   });
@@ -188,7 +191,7 @@ describe("Settings for a Shopify-connected site", () => {
     expect(container.textContent).not.toMatch(/\$\d/);
     // Paid sections stay locked away: no AI key summary, no switches.
     expect(screen.queryByText("No AI key yet")).toBeNull();
-    expect(fake.partnerCalls()).toHaveLength(0);
+    expect(fake.calls).toHaveLength(0);
   });
 
   it("a saved storefront password shows as saved, and the page holds nothing of it", async () => {
@@ -204,9 +207,9 @@ describe("Settings for a Shopify-connected site", () => {
 
   it("opening Settings re-checks a stale plan", async () => {
     await db.update(shopifyInstallations).set({ billingCheckedAt: new Date(Date.now() - 7 * 3600_000) });
-    fake.setSubscription({ handle: "starter" });
+    fake.addAppSubscription({ name: "HUI Starter", amount: "49.0" });
     await page();
-    expect(fake.partnerCalls()).toHaveLength(1);
+    expect(fake.billingCalls("HuiAppSubscriptions")).toHaveLength(1);
     expect(screen.getByText("Plan: starter, billed by Shopify")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Change plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
     // Paid through the store's plan: the rest of Settings opens.
@@ -216,14 +219,14 @@ describe("Settings for a Shopify-connected site", () => {
   it("Settings re-checks an unpaid store within a minute", async () => {
     // The store just chose a plan; the last answer ("none") is two minutes old, well inside 6 hours.
     await db.update(shopifyInstallations).set({ billingStatus: "none", billingCheckedAt: new Date(Date.now() - 2 * 60_000) });
-    fake.setSubscription({ handle: "starter" });
+    fake.addAppSubscription({ name: "HUI Starter", amount: "49.0" });
     await page();
-    expect(fake.partnerCalls()).toHaveLength(1);
+    expect(fake.billingCalls("HuiAppSubscriptions")).toHaveLength(1);
     expect(screen.getByText("Plan: starter, billed by Shopify")).toBeTruthy();
     // A paid store's two-minute-old answer is not asked again.
     cleanup();
     await page();
-    expect(fake.partnerCalls()).toHaveLength(1);
+    expect(fake.billingCalls("HuiAppSubscriptions")).toHaveLength(1);
   });
 
   it("Remove site on a paid store says the app and its Shopify charge stay", async () => {
@@ -243,13 +246,13 @@ describe("Settings for a Shopify-connected site", () => {
   it("Settings still renders when the plan re-check fails", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: new Date(Date.now() - 7 * 3600_000) });
-    fake.store.partner.statuses.push(503);
+    fake.store.graphqlStatuses = [503];
     await page();
-    expect(fake.partnerCalls()).toHaveLength(1);
+    expect(fake.billingCalls("HuiAppSubscriptions")).toHaveLength(1);
     // The stored answer stands: still paid, still the plan line.
     expect(screen.getByText("Plan: starter, billed by Shopify")).toBeTruthy();
     expect(screen.getByText("No AI key yet")).toBeTruthy();
-    for (const [line] of error.mock.calls) expect(String(line)).not.toContain("prtapi_");
+    for (const [line] of error.mock.calls) expect(String(line)).not.toContain("shpat_");
     error.mockRestore();
   });
 

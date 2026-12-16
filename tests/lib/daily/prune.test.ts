@@ -216,11 +216,8 @@ describe("shopifyDaily and Shopify webhook events", () => {
     const shop = fakeShopify();
     vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
     vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
-    vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", shop.store.partner.orgId);
-    vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
     vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
-    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", shop.store.partner.token);
-    shop.setSubscription({ handle: "hui-starter" });
+    shop.addAppSubscription({ name: "HUI Starter", amount: "49.0" });
     shop.store.shopInfo.primaryHost = "store.example";
     await db.insert(shopifyInstallations).values({
       shopDomain: SHOP,
@@ -254,10 +251,9 @@ describe("shopifyDaily and Shopify webhook events", () => {
     expect(install.refreshExpiresAt!.getTime()).toBeGreaterThan(NOW.getTime() + 80 * 86_400_000);
     expect(install.shopPrimaryHost).toBe("store.example");
     expect(shop.tokenCalls()).toHaveLength(1);
-    expect(shop.graphqlCalls().map((c) => c.operation)).toEqual(["HuiShopRefresh"]);
+    expect(shop.graphqlCalls().map((c) => c.operation)).toEqual(["HuiShopRefresh", "HuiAppSubscriptions"]);
     expect((await db.select().from(connections))[0].lastCheckedAt).toBeInstanceOf(Date);
-    // The store's plan, from the Partner API.
-    expect(shop.partnerCalls()).toHaveLength(1);
+    // The store's plan, from the Admin API.
     expect((await db.select().from(shopifyInstallations))[0]).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: NOW });
   });
 });

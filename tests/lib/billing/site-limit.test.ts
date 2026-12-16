@@ -454,21 +454,4 @@ describe("enforceSiteLimit with Shopify-billed sites", () => {
   // account's, so this no longer holds as written. (Its imports, refreshShopifyBilling and
   // fakeShopify, were removed with it.)
   it.todo("Task 5 rewrites: a site paused for the limit resumes when its store's plan becomes active");
-  // it("a site paused for the limit resumes when its store's plan becomes active", async () => {
-  //   vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1234567");
-  //   vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
-  //   vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
-  //   vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
-  //   try {
-  //     // No Stripe plan at all: the account's own entitlement is none.
-  //     const all = await addSites(2, "acct", { pausedAt: new Date(T0) });
-  //     await linkStore(all[1].id, "none");
-  //     const fake = fakeShopify();
-  //     fake.setSubscription({ handle: "hui-starter" });
-  //     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(T0 + 86_400_000) })).toBe("active");
-  //     expect(await pausedDomains()).toEqual(["site0.com"]);
-  //   } finally {
-  //     vi.unstubAllEnvs();
-  //   }
-  // });
 });

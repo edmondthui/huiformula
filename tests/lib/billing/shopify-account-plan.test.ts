@@ -1,8 +1,8 @@
 import { sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, sites, user } from "@/lib/db/schema";
-import { accountShopifyPaidSql, getShopifyAccountPlan, shopifyPayingStores } from "@/lib/billing/shopify-account-plan";
+import { connections, shopifyInstallations, shopifyPlanRemainders, sites, user } from "@/lib/db/schema";
+import { accountShopifyPaidSql, byBestPlan, getShopifyAccountPlan, shopifyPayingStores, type ShopifyPayingStore } from "@/lib/billing/shopify-account-plan";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import { createTestDb } from "../../helpers/db";
 
@@ -72,6 +72,7 @@ describe("shopifyPayingStores / getShopifyAccountPlan", () => {
     await link(s, "hui-dev-test.myshopify.com");
     expect(await getShopifyAccountPlan(db, "acct")).toEqual({
       billing: {
+        source: "store",
         shopDomain: "hui-dev-test.myshopify.com",
         shopName: "Dev Test",
         siteId: s,
@@ -81,8 +82,10 @@ describe("shopifyPayingStores / getShopifyAccountPlan", () => {
         cancelAtPeriodEnd: false,
         test: false,
         installedAt,
+        endsAt: null,
       },
       others: [],
+      changesTo: null,
     });
   });
 
@@ -231,5 +234,131 @@ describe("accountShopifyPaidSql", () => {
     await store("hui-dev-test.myshopify.com", { status: "error", plan: "pro" });
     await link(a, "hui-dev-test.myshopify.com", "error");
     expect(await paidBySite()).toEqual([true]);
+  });
+});
+
+describe("plan remainders", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  const NOW = new Date("2026-12-16T12:00:00Z");
+  const DAY = 86_400_000;
+  const at = (days: number, from = NOW) => new Date(from.getTime() + days * DAY);
+  const remainder = (over: Partial<typeof shopifyPlanRemainders.$inferInsert> = {}) =>
+    db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: at(20), createdAt: at(-1), ...over });
+
+  it("an unexpired remainder is the account's plan", async () => {
+    await site("acct", "a.example");
+    await remainder();
+    expect(await getShopifyAccountPlan(db, "acct", NOW)).toEqual({
+      billing: {
+        source: "remainder",
+        shopDomain: SHOP,
+        shopName: "Dev Test",
+        siteId: null,
+        siteDomain: null,
+        plan: "pro",
+        interval: "month",
+        cancelAtPeriodEnd: true,
+        test: false,
+        installedAt: at(-1),
+        endsAt: at(20),
+      },
+      others: [],
+      changesTo: null,
+    });
+  });
+
+  it("an expired remainder gives nothing", async () => {
+    await remainder({ endsAt: at(-1) });
+    expect(await getShopifyAccountPlan(db, "acct", NOW)).toBeNull();
+    await db.delete(shopifyPlanRemainders);
+    await remainder({ endsAt: NOW });
+    expect(await getShopifyAccountPlan(db, "acct", NOW)).toBeNull();
+    expect(await getShopifyAccountPlan(db, "acct", at(-1, NOW))).not.toBeNull();
+  });
+
+  it("a live store on the same tier comes before a remainder", async () => {
+    const s = await site("acct", "a.example");
+    await store("hui-dev-test-b.myshopify.com", { plan: "pro", installedAt: new Date("2026-12-01T00:00:00Z") });
+    await link(s, "hui-dev-test-b.myshopify.com");
+    // Granted earlier than the store was installed: the live store still comes first.
+    await remainder({ createdAt: new Date("2026-01-01T00:00:00Z") });
+    const got = await getShopifyAccountPlan(db, "acct", NOW);
+    expect(got?.billing).toMatchObject({ source: "store", shopDomain: "hui-dev-test-b.myshopify.com" });
+    expect(got?.others).toMatchObject([{ source: "remainder", shopDomain: SHOP }]);
+    expect(got?.changesTo).toBeNull();
+
+    // A higher remainder is the plan.
+    await db.update(shopifyPlanRemainders).set({ plan: "agency" });
+    expect((await getShopifyAccountPlan(db, "acct", NOW))?.billing).toMatchObject({ source: "remainder", plan: "agency" });
+  });
+
+  it("byBestPlan orders tier, then live before remainder", () => {
+    const e = (source: "store" | "remainder", plan: "starter" | "pro", installedAt: Date): ShopifyPayingStore => ({
+      source,
+      shopDomain: "x.myshopify.com",
+      shopName: null,
+      siteId: null,
+      siteDomain: null,
+      plan,
+      interval: "month",
+      cancelAtPeriodEnd: source === "remainder",
+      test: false,
+      installedAt,
+      endsAt: null,
+    });
+    const list = [e("store", "starter", at(-9)), e("remainder", "pro", at(-9)), e("store", "pro", at(0))].sort(byBestPlan);
+    expect(list.map((x) => `${x.source}:${x.plan}`)).toEqual(["store:pro", "remainder:pro", "store:starter"]);
+  });
+
+  it("a remainder above the same store's live charge reports changesTo with the charge's tier and the remainder's end", async () => {
+    const s = await site("acct", "a.example");
+    await store(SHOP, { plan: "starter", interval: "month" });
+    await link(s, SHOP);
+    await remainder({ plan: "pro", interval: "month", endsAt: at(20) });
+    const got = await getShopifyAccountPlan(db, "acct", NOW);
+    expect(got?.billing).toMatchObject({ source: "remainder", plan: "pro" });
+    expect(got?.changesTo).toEqual({ plan: "starter", interval: "month", on: at(20) });
+
+    // Annual to monthly on the same tier: the live store comes first on an equal tier, so the best
+    // entry is not a remainder and there is no changesTo (the tier does not change).
+    await db.update(shopifyInstallations).set({ billingPlan: "pro", billingInterval: "month" });
+    await db.update(shopifyPlanRemainders).set({ interval: "year" });
+    const same = await getShopifyAccountPlan(db, "acct", NOW);
+    expect(same?.billing).toMatchObject({ source: "store", plan: "pro" });
+    expect(same?.changesTo).toBeNull();
+  });
+
+  it("no changesTo for a remainder of another or an uninstalled store", async () => {
+    const s = await site("acct", "a.example");
+    await store("hui-dev-test-b.myshopify.com", { plan: "starter" });
+    await link(s, "hui-dev-test-b.myshopify.com");
+    await remainder({ plan: "pro" });
+    expect((await getShopifyAccountPlan(db, "acct", NOW))?.changesTo).toBeNull();
+
+    await db.delete(connections);
+    await db.delete(shopifyInstallations);
+    const t = await site("acct", "t.example");
+    await store(SHOP, { status: "uninstalled", plan: "starter" });
+    await link(t, SHOP);
+    const got = await getShopifyAccountPlan(db, "acct", NOW);
+    expect(got?.billing).toMatchObject({ source: "remainder", plan: "pro" });
+    expect(got?.changesTo).toBeNull();
+  });
+
+  it("accountShopifyPaidSql is true during a remainder and false after it", async () => {
+    await site("acct", "a.example");
+    await site("other", "c.example");
+    const paidBySite = async () => (await db.select({ accountId: sites.accountId, paid: sql<boolean>`${accountShopifyPaidSql()}` }).from(sites)).map((r) => [r.accountId, r.paid]);
+    // The SQL compares with the database clock.
+    await remainder({ endsAt: new Date(Date.now() + DAY) });
+    expect(await paidBySite()).toEqual([
+      ["acct", true],
+      ["other", false],
+    ]);
+    await db.update(shopifyPlanRemainders).set({ endsAt: new Date(Date.now() - 1000) });
+    expect(await paidBySite()).toEqual([
+      ["acct", false],
+      ["other", false],
+    ]);
   });
 });

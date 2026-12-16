@@ -134,7 +134,7 @@ describe("saveInstallation", () => {
     expect(await installation()).toBeUndefined();
   });
 
-  it("a reinstall keeps the stored plan answer but makes the next check ask the Partner API at once", async () => {
+  it("a reinstall keeps the stored plan answer but makes the next check ask the Admin API at once", async () => {
     // A reinstall (maybe after a lost uninstall webhook) keeps the last answer until the next
     // check; with no check or attempt time left, that check goes out at once, whatever its maxAge.
     await save();
@@ -143,13 +143,9 @@ describe("saveInstallation", () => {
     await save();
     expect(await installation()).toMatchObject({ status: "active", billingStatus: "active", billingPlan: "pro", billingCheckedAt: null, billingAttemptedAt: null });
 
-    vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", shop.store.partner.orgId);
-    vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
-    vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
-    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", shop.store.partner.token);
-    shop.setSubscription(null);
+    const before = shop.billingCalls("HuiAppSubscriptions").length;
     expect(await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now, maxAgeMs: 6 * HOUR })).toBe("none");
-    expect(shop.partnerCalls()).toHaveLength(1);
+    expect(shop.billingCalls("HuiAppSubscriptions")).toHaveLength(before + 1);
     expect(await installation()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: now });
   });
 });

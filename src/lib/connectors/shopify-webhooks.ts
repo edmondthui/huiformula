@@ -4,7 +4,8 @@
  *
  * Rules kept here:
  * - the payload is never read, stored or logged: each topic acts on the shop domain alone, and a
- *   plan change is re-checked with the Partner API (a payload never grants anything);
+ *   plan change is only a signal to read the store's charge from the Admin API again (a payload
+ *   never grants anything, and its status is never read);
  * - each delivery id is handled once: a repeat is acknowledged as `"duplicate"`. A delivery
  *   whose handling failed releases its id, so Shopify's retry is handled rather than swallowed;
  * - an uninstall is dated by Shopify's trigger time, so a late delivery never undoes a reinstall;
@@ -87,7 +88,7 @@ async function handleTopic(db: Db, d: ShopifyDelivery & { topic: ShopifyTopic },
       return (await markUninstalled(db, d.shop, d.triggeredAt ?? now)) ? "handled" : "ignored";
     }
     case "app_subscriptions/update":
-      // Asks the Partner API; the answer doesn't change ours (the daily sweep catches up on a failure).
+      // Reads the charge from the Admin API; a failed read keeps the stored answer (the daily sweep catches up).
       await refreshShopifyBilling(db, d.shop, { fetch, now, maxAgeMs: 0, planChanged: true });
       return "handled";
     case "customers/data_request":

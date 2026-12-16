@@ -1,217 +1,121 @@
 /**
- * Billing for stores that pay for HUI through Shopify (Shopify App Pricing).
+ * Billing for stores that pay for HUI through Shopify (spec D12: HUI creates the charge through
+ * the Billing API, `shopify-charge.ts`).
  *
- * Whether a store pays is what the Partner API's `activeSubscription(appId:, shopId:)` last said,
- * stored on the installation (`billingStatus`, `billingPlan` as a tier, `billingInterval`,
- * `billingPeriodEnd`, `billingCheckedAt`). Nothing else
- * grants it: not a URL parameter, not a webhook payload. A Partner API failure never changes the
- * stored answer; an error is never read as "no subscription".
+ * Whether a store pays is what HUI's own Admin API read (`readShopifyCharge`, with the store's
+ * token) last said, stored on the installation (`billingStatus`, `billingPlan` as a tier,
+ * `billingInterval`, `billingPeriodEnd`, `billingSubscriptionId`, `billingTest`,
+ * `billingCheckedAt`). Nothing else grants it: not the return link's parameters, not a webhook
+ * body (both are only signals to read again). A failed read never changes the stored answer; an
+ * error is never read as "no charge". A store whose token HUI can't use (installation `error`)
+ * keeps its stored answer and is not asked.
  *
- * The Partner API token is a server secret: it is sent only in the request header to
- * `partners.shopify.com`, and never appears in a thrown message or a log (logs carry the error's
- * name and the shop domain only).
+ * An approved downgrade is reported active by Shopify at once (Ruling R4), so when the new active
+ * charge is the change HUI created (`billingPendingSubscriptionId`) and it is a downgrade, HUI
+ * keeps the tier being left as a plan remainder to the old stored cycle end (spec D4).
+ *
+ * Logs carry the error's name and the shop domain only: never a token or a subscription id.
  */
-import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
-import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
-import { readBody } from "@/lib/crawl/read-body";
-import { SHOPIFY_API_VERSION, SHOPIFY_TIMEOUT_MS } from "@/lib/connectors/shopify-client";
-import { CONNECTOR_USER_AGENT } from "@/lib/connectors/wp-client";
+import { and, asc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
-import { auditReports, connections, dailyReadouts, runs, shopifyInstallations, sites } from "@/lib/db/schema";
+import { auditReports, connections, dailyReadouts, runs, shopifyInstallations, shopifyPlanRemainders, sites, stripeEvents } from "@/lib/db/schema";
 import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
+import { sendEmail as defaultSendEmail } from "@/lib/email/send";
+import { shopifyApp } from "@/lib/connectors/shopify-oauth";
 import { getAccountEntitlementById, hasPaidAccess } from "./entitlement";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
 import { utcDay } from "@/lib/free-audit/spend";
-import { PLAN_RANK, tierOrStarter, type Interval, type PlanId } from "./plans";
+import { isShopifyDowngrade, PLAN_RANK, type Interval, type PlanId } from "./plans";
 import { storedShopifyTier } from "./shopify-account-plan";
+import { cancelShopifyChargeById, readShopifyCharge, type ShopifyCharge } from "./shopify-charge";
+import { clearRemaindersForAccount, grantRemainder, remainderFromStored } from "./shopify-remainder";
+import { shopifyDuplicateChargeAlertEmail, type Email } from "./notify";
 
 export { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
 
 /** A stored answer older than this is re-checked by the daily sweep. */
 export const SHOPIFY_BILLING_STALE_MS = 6 * 60 * 60_000;
-/** Never ask the Partner API about one store more often than this. */
+/** Never ask the Admin API about one store's plan more often than this. */
 export const SHOPIFY_BILLING_MIN_GAP_MS = 30_000;
 /** Settings re-checks a linked store whose stored answer is "none" this often: a plan chosen a moment ago shows within a minute. */
 export const SHOPIFY_BILLING_UNPAID_RECHECK_MS = 60_000;
-/** Installation states whose plan is still checked: the Partner API needs no store token, so a store in `error` is asked too. */
-const BILLING_CHECKED_STATES: ("active" | "error" | "uninstalled")[] = ["active", "error"];
-/** How many stores one sweep checks (the Partner API allows 4 requests a second per client). */
+/** Installation states whose plan is checked: the Admin API needs the store's token, so only an `active` one. */
+const BILLING_CHECKED_STATES: ("active" | "error" | "uninstalled")[] = ["active"];
+/** Installation states whose stored charge makes a store the account's billing store. */
+const BILLING_STORE_STATES: ("active" | "error" | "uninstalled")[] = ["active", "error"];
+/** How many stores one sweep checks. */
 export const SHOPIFY_BILLING_SWEEP_LIMIT = 200;
 
-const PARTNER_HOST = "partners.shopify.com";
-const MAX_BYTES = 1_000_000;
-
-const ACTIVE_SUBSCRIPTION = `query HuiActiveSubscription($appId: ID!, $shopId: ID!) {
-  activeSubscription(appId: $appId, shopId: $shopId) { trialEndsAt cancelAtEndOfCycle billingPeriod currentBillingCycle { endTime } items { handle } }
-}`;
-
-/** Every thrown message is fixed copy: nothing of a reply or a network error (which could carry the token) is kept. */
-export class ShopifyBillingError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ShopifyBillingError";
-  }
-}
-
-export type ShopifyPartnerConfig = { orgId: string; appId: string; appHandle: string; token: string };
-
-/** The Partner API settings from the environment; null when any is unset. */
-export function shopifyPartner(): ShopifyPartnerConfig | null {
-  const orgId = process.env.SHOPIFY_PARTNER_ORG_ID?.trim();
-  const appId = process.env.SHOPIFY_PARTNER_APP_ID?.trim();
-  const appHandle = process.env.SHOPIFY_APP_HANDLE?.trim();
-  const token = process.env.SHOPIFY_PARTNER_API_TOKEN?.trim();
-  if (!orgId || !appId || !appHandle || !token) return null;
-  return { orgId, appId, appHandle, token };
-}
+/** Shopify statuses of a pending charge that will never become active. */
+const PENDING_GONE = new Set(["DECLINED", "EXPIRED", "CANCELLED"]);
 
 export { planSelectionUrl, shopifyPlanPageUrl } from "./shopify-plan-url";
 
-export interface ShopifyPlan {
-  planHandle: string;
-  trialEndsAt: Date | null;
-  cancelAtEndOfCycle: boolean;
-  /** From `billingPeriod` (`AppPricingInterval`); null for a value HUI doesn't know. */
-  interval: Interval | null;
-  /** `currentBillingCycle.endTime`; null when there is no current cycle or it isn't a date. */
-  periodEnd: Date | null;
-}
-
-/** `AppPricingInterval` values to HUI intervals. */
-const SHOPIFY_INTERVALS: Record<string, Interval> = { EVERY_30_DAYS: "month", ANNUAL: "year" };
-
-function dateOrNull(v: unknown): Date | null {
-  if (typeof v !== "string") return null;
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-
-/** A numeric id or a `gid://shopify/<type>/<n>` gid, as a gid; null for anything else. */
-function gidOf(type: "App" | "Shop", id: string): string | null {
-  if (/^\d+$/.test(id)) return `gid://shopify/${type}/${id}`;
-  return new RegExp(`^gid://shopify/${type}/\\d+$`).test(id) ? id : null;
-}
-
-/**
- * The store's active HUI subscription from the Partner API (`activeSubscription`); null when
- * Shopify says it has none. Any HTTP error, GraphQL error, redirect or unreadable reply throws a
- * `ShopifyBillingError` with fixed copy.
- */
-export async function fetchActiveSubscription(
-  shopGid: string,
-  cfg: ShopifyPartnerConfig,
-  fetch: FetchLike = safeFetch,
-): Promise<ShopifyPlan | null> {
-  const appId = gidOf("App", cfg.appId);
-  const shopId = gidOf("Shop", shopGid);
-  if (!/^\d+$/.test(cfg.orgId) || !appId || !shopId) throw new ShopifyBillingError("The Partner API settings or the store id are not valid.");
-  const endpoint = `https://${PARTNER_HOST}/${cfg.orgId}/api/${SHOPIFY_API_VERSION}/graphql.json`;
-
-  let status: number;
-  let text: string;
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      redirect: "manual",
-      signal: AbortSignal.timeout(SHOPIFY_TIMEOUT_MS),
-      headers: {
-        "X-Shopify-Access-Token": cfg.token,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "User-Agent": CONNECTOR_USER_AGENT,
-      },
-      body: JSON.stringify({ query: ACTIVE_SUBSCRIPTION, variables: { appId, shopId } }),
-    });
-    status = res.status;
-    if (status < 200 || status >= 300) {
-      await res.body?.cancel().catch(() => undefined);
-      throw new ShopifyBillingError(`The Partner API answered HTTP ${status}.`);
-    }
-    const body = await readBody(res, MAX_BYTES);
-    if (body.truncated) throw new ShopifyBillingError("The Partner API reply was too large.");
-    text = body.text;
-  } catch (err) {
-    if (err instanceof ShopifyBillingError) throw err;
-    throw new ShopifyBillingError("The Partner API could not be reached.");
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new ShopifyBillingError("The Partner API reply was not readable.");
-  }
-  if (!isRecord(parsed)) throw new ShopifyBillingError("The Partner API reply was not readable.");
-  if (Array.isArray(parsed.errors) && parsed.errors.length > 0) throw new ShopifyBillingError("The Partner API refused the billing query.");
-  const data = parsed.data;
-  if (!isRecord(data) || !("activeSubscription" in data)) throw new ShopifyBillingError("The Partner API reply had no subscription field.");
-  const sub = data.activeSubscription;
-  if (sub === null) return null;
-  if (!isRecord(sub)) throw new ShopifyBillingError("The Partner API reply was not readable.");
-  const items = Array.isArray(sub.items) ? sub.items : [];
-  const handle = items.map((i) => (isRecord(i) && typeof i.handle === "string" ? i.handle.trim() : "")).find((h) => h !== "") ?? "";
-  const period = typeof sub.billingPeriod === "string" && Object.hasOwn(SHOPIFY_INTERVALS, sub.billingPeriod) ? SHOPIFY_INTERVALS[sub.billingPeriod] : null;
-  return {
-    planHandle: handle,
-    trialEndsAt: dateOrNull(sub.trialEndsAt),
-    cancelAtEndOfCycle: sub.cancelAtEndOfCycle === true,
-    interval: period,
-    periodEnd: isRecord(sub.currentBillingCycle) ? dateOrNull(sub.currentBillingCycle.endTime) : null,
-  };
-}
-
-/**
- * Interim, until the Admin API is the source (plan 11b Task 7): the Partner API's item handle read
- * as a tier (`starter`, `pro`, `agency`, any case, one trailing `-monthly`/`-annual`/`-yearly`
- * ignored); anything else is Starter and not known.
- */
-function tierOfPartnerHandle(handle: string): { plan: PlanId; known: boolean } {
-  const key = handle.trim().toLowerCase().replace(/-(monthly|annual|yearly)$/, "");
-  return { plan: tierOrStarter(key), known: Object.hasOwn(PLAN_RANK, key) };
-}
-
 export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Promise<void> };
 
+type RefreshOpts = {
+  fetch?: FetchLike;
+  now?: Date;
+  maxAgeMs?: number;
+  startAudit?: StartAudit;
+  planChanged?: boolean;
+  /** Sends the operator alert for a duplicate charge. Defaults to the app's email sender. */
+  sendEmail?: (email: Email) => Promise<void>;
+};
+
+/** A second store's newly active charge while another store of the account already bills it. */
+type Duplicate = { accountId: string; billingShop: string; subscriptionId: string; alertMarker: string | null };
+
 /**
- * Asks the Partner API whether the store pays for HUI now and stores the answer.
+ * Reads the store's HUI charge from the Admin API and stores the answer.
  *
- * - no `active` or `error` installation, no store id, or the Partner API not configured → `"unknown"`,
- *   nothing written (the Partner API needs no store token, so a store in `error` is still checked);
+ * - no installation, or one not `active` (in `error` the token can't be used) → `"unknown"`,
+ *   nothing written, no request;
  * - checked less than `maxAgeMs` ago (default and minimum `SHOPIFY_BILLING_MIN_GAP_MS`) → the stored answer, no request;
  * - a check of this store was already attempted (successful or not) less than
  *   `SHOPIFY_BILLING_MIN_GAP_MS` ago, whatever the caller's `maxAgeMs` → the stored answer, no request
  *   (`planChanged`, Shopify's signed plan-change webhook only: neither gap applies). The attempt is claimed with one conditional update of
  *   `billingAttemptedAt` before the request, so concurrent callers make one request between them,
- *   and a failing Partner API is asked at most once per gap per store;
- * - the request fails → `"unknown"`, the stored answer untouched, the error's name logged with the shop;
- * - else the answer is written (an older answer never overwrites a newer one): status, handle,
- *   interval and cycle end (cleared when the answer is none). When the
- *   status or the tier (`tierOfPartnerHandle`) changed, `enforceSiteLimit` runs for the account
- *   of the store's linked site; when the store's plan is active and that site never had a run, its
- *   first audit is created (the same audit "Add a site" starts) and handed off with `startAudit`,
- *   or left queued for the hourly release. A change of interval alone is written and nothing
- *   follows. An active handle HUI doesn't know is stored as Starter and logged (shop only, never
- *   the handle).
+ *   and a failing Admin API is asked at most once per gap per store;
+ * - the read fails → `"unknown"`, the stored answer untouched (`readShopifyCharge` logs the error's name and the shop);
+ * - else the answer is written (an older answer never overwrites a newer one): status, tier,
+ *   interval, cycle end, subscription id and test flag (cleared when there is no charge).
+ *
+ * When the active subscription id differs from the stored one, in the same transaction, for the
+ * account of the store's live link: it is HUI's pending change, a downgrade from the stored charge,
+ * and the stored row leaves a remainder (`remainderFromStored`) → `grantRemainder` with the stored
+ * tier, interval and cycle end; otherwise (an upgrade, a first charge, a charge HUI has no pending
+ * id for) → `clearRemaindersForAccount`. The pending id is then cleared; it is also cleared when
+ * Shopify reports it declined, expired or cancelled. An unchanged subscription id touches no remainder.
+ *
+ * A newly active charge in a store while another store of the account already bills it (a stored
+ * active charge) is a duplicate: it is stored as none, cancelled with a prorated credit, and the
+ * operator is alerted once.
+ *
+ * When the status or the store's effective tier (its charge, or its own unexpired remainder if
+ * higher) changed, or the account's remainders were cleared, `enforceSiteLimit` runs for the account
+ * and, when the account has paid access, the first audit of each never-audited site starts
+ * (handed off with `startAudit`, or left queued for the hourly release). A charge HUI doesn't
+ * recognise is stored as Starter and logged (shop only).
  */
-export async function refreshShopifyBilling(
-  db: Db,
-  shopDomain: string,
-  opts: { fetch?: FetchLike; now?: Date; maxAgeMs?: number; startAudit?: StartAudit; planChanged?: boolean } = {},
-): Promise<"active" | "none" | "unknown"> {
+export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: RefreshOpts = {}): Promise<"active" | "none" | "unknown"> {
   const now = opts.now ?? new Date();
   // Shopify's signed `app_subscriptions/update` says the plan just changed: ask whatever the last
   // check or attempt (Shopify bounds how often it sends these; nothing a browser can trigger).
   const gapMs = opts.planChanged ? 0 : SHOPIFY_BILLING_MIN_GAP_MS;
   const [install] = await db
-    .select({ status: shopifyInstallations.status, shopGid: shopifyInstallations.shopGid, billingStatus: shopifyInstallations.billingStatus, billingCheckedAt: shopifyInstallations.billingCheckedAt })
+    .select({
+      status: shopifyInstallations.status,
+      billingStatus: shopifyInstallations.billingStatus,
+      billingCheckedAt: shopifyInstallations.billingCheckedAt,
+      pendingId: shopifyInstallations.billingPendingSubscriptionId,
+    })
     .from(shopifyInstallations)
     .where(eq(shopifyInstallations.shopDomain, shopDomain));
-  const cfg = shopifyPartner();
-  if (!install || !BILLING_CHECKED_STATES.includes(install.status) || !install.shopGid || !cfg) return "unknown";
+  if (!install || !BILLING_CHECKED_STATES.includes(install.status)) return "unknown";
 
   const maxAge = Math.max(opts.maxAgeMs ?? SHOPIFY_BILLING_MIN_GAP_MS, gapMs);
   if (install.billingCheckedAt && now.getTime() - install.billingCheckedAt.getTime() < maxAge) return install.billingStatus;
@@ -232,47 +136,153 @@ export async function refreshShopifyBilling(
     .returning({ shopDomain: shopifyInstallations.shopDomain });
   if (!claimed) return install.billingStatus;
 
-  let plan: ShopifyPlan | null;
+  let read: Awaited<ReturnType<typeof readShopifyCharge>>;
   try {
-    plan = await fetchActiveSubscription(install.shopGid, cfg, opts.fetch);
-  } catch (err) {
-    console.error(`shopify billing check failed: ${err instanceof Error ? err.name : "unknown error"} ${shopDomain}`);
+    read = await readShopifyCharge(db, shopDomain, { fetch: opts.fetch, now, pendingId: install.pendingId });
+  } catch {
     return "unknown";
   }
-  const status = plan ? "active" : "none";
+  const pendingGone = install.pendingId !== null && read.pendingStatus !== undefined && read.pendingStatus !== null && PENDING_GONE.has(read.pendingStatus);
 
-  const changed = await db.transaction(async (tx) => {
-    const [row] = await tx
-      .select({
-        status: shopifyInstallations.status,
-        billingStatus: shopifyInstallations.billingStatus,
-        billingPlan: shopifyInstallations.billingPlan,
-        billingCheckedAt: shopifyInstallations.billingCheckedAt,
-      })
-      .from(shopifyInstallations)
-      .where(eq(shopifyInstallations.shopDomain, shopDomain))
-      .for("update");
-    // Uninstalled (or gone) meanwhile, or a newer answer was stored: keep it, and nothing follows.
+  const outcome = await db.transaction(async (tx) => {
+    const t = tx as unknown as Db;
+    const [linked] = await t
+      .select({ accountId: sites.accountId })
+      .from(connections)
+      .innerJoin(sites, eq(sites.id, connections.siteId))
+      .where(and(eq(connections.shopDomain, shopDomain), liveShopifyLink()))
+      .limit(1);
+    // The account's charge lock first (as createShopifyCharge takes it), then the store's row.
+    if (linked) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shopify-charge:${linked.accountId}`}))`);
+    const [row] = await t.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain)).for("update");
+    // Uninstalled or broken meanwhile, or a newer answer was stored: keep it, and nothing follows.
     if (!row || !BILLING_CHECKED_STATES.includes(row.status)) return null;
     if (row.billingCheckedAt && row.billingCheckedAt.getTime() >= now.getTime()) return null;
-    const billingPlan = plan ? tierOfPartnerHandle(plan.planHandle).plan : null;
+
+    let charge: ShopifyCharge | null = read.charge;
+    const newlyActive = charge !== null && charge.id !== row.billingSubscriptionId;
+    const clearPending = newlyActive || (pendingGone && row.billingPendingSubscriptionId === install.pendingId);
+    const effectiveBefore = await effectiveRank(t, row, linked?.accountId ?? null, now);
+    let duplicate: Duplicate | null = null;
+    let remaindersCleared = false;
+
+    if (charge && newlyActive && linked) {
+      const [billing] = await t
+        .select({ shopDomain: shopifyInstallations.shopDomain })
+        .from(sites)
+        .innerJoin(connections, eq(connections.siteId, sites.id))
+        .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
+        .where(
+          and(
+            eq(sites.accountId, linked.accountId),
+            liveShopifyLink(),
+            ne(shopifyInstallations.shopDomain, shopDomain),
+            inArray(shopifyInstallations.status, BILLING_STORE_STATES),
+            eq(shopifyInstallations.billingStatus, "active"),
+          ),
+        )
+        .orderBy(asc(shopifyInstallations.installedAt), asc(shopifyInstallations.shopDomain))
+        .limit(1);
+      if (billing) {
+        duplicate = { accountId: linked.accountId, billingShop: billing.shopDomain, subscriptionId: charge.id, alertMarker: await claimDuplicateAlert(t, charge.id, now) };
+        charge = null;
+      } else {
+        const stored = row.billingStatus === "active" ? { plan: storedShopifyTier(row.billingPlan), interval: row.billingInterval } : null;
+        const kept = remainderFromStored(row, now);
+        if (stored && kept && row.billingPendingSubscriptionId === charge.id && isLower(stored, charge)) {
+          await grantRemainder(t, { accountId: linked.accountId, shopDomain, shopName: row.shopName, ...kept }, now);
+        } else {
+          const [had] = await t.select({ id: shopifyPlanRemainders.id }).from(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, linked.accountId)).limit(1);
+          if (had) {
+            await clearRemaindersForAccount(t, linked.accountId);
+            remaindersCleared = true;
+          }
+        }
+      }
+    }
+
+    const status = charge ? "active" : "none";
+    const next = {
+      billingStatus: status,
+      billingPlan: charge?.plan ?? null,
+      billingInterval: charge?.interval ?? null,
+      billingPeriodEnd: charge?.periodEnd ?? null,
+      billingSubscriptionId: charge?.id ?? null,
+      billingTest: charge?.test ?? false,
+    } as const;
     await tx
       .update(shopifyInstallations)
-      .set({
-        billingStatus: status,
-        billingPlan,
-        billingInterval: plan?.interval ?? null,
-        billingPeriodEnd: plan?.periodEnd ?? null,
-        billingCheckedAt: now,
-        updatedAt: now,
-      })
+      .set({ ...next, ...(clearPending ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}), billingCheckedAt: now, updatedAt: now })
       .where(and(eq(shopifyInstallations.shopDomain, shopDomain), inArray(shopifyInstallations.status, BILLING_CHECKED_STATES)));
-    return row.billingStatus !== status || storedShopifyTier(row.billingPlan) !== storedShopifyTier(billingPlan);
+    const effectiveAfter = await effectiveRank(t, { ...row, ...next }, linked?.accountId ?? null, now);
+    return {
+      status,
+      unknownCharge: charge !== null && !charge.known,
+      duplicate,
+      changed: row.billingStatus !== status || effectiveBefore !== effectiveAfter || remaindersCleared,
+    } as const;
   });
-  if (changed === null) return status;
-  if (plan && !tierOfPartnerHandle(plan.planHandle).known) console.warn(`shopify plan handle not recognised ${shopDomain}`);
-  if (changed) await afterBillingChange(db, shopDomain, now, opts.startAudit);
-  return status;
+  if (outcome === null) return read.charge ? "active" : "none";
+  if (outcome.unknownCharge) console.warn(`shopify charge not recognised ${shopDomain}`);
+  if (outcome.duplicate) await settleDuplicate(db, shopDomain, outcome.duplicate, now, opts);
+  if (outcome.changed) await afterBillingChange(db, shopDomain, now, opts.startAudit);
+  return outcome.status;
+}
+
+/** Whether moving from the stored charge to `charge` is a downgrade (an unknown new interval compares tiers only). */
+function isLower(from: { plan: PlanId; interval: Interval | null }, charge: ShopifyCharge): boolean {
+  return charge.interval ? isShopifyDowngrade(from, { plan: charge.plan, interval: charge.interval }) : PLAN_RANK[charge.plan] < PLAN_RANK[from.plan];
+}
+
+/** The store's effective tier rank: its active charge, or its own unexpired remainder for the account if higher; 0 for none. */
+async function effectiveRank(
+  t: Db,
+  row: { shopDomain: string; billingStatus: string; billingPlan: string | null },
+  accountId: string | null,
+  now: Date,
+): Promise<number> {
+  let rank = row.billingStatus === "active" ? PLAN_RANK[storedShopifyTier(row.billingPlan)] : 0;
+  if (accountId) {
+    const kept = await t
+      .select({ plan: shopifyPlanRemainders.plan })
+      .from(shopifyPlanRemainders)
+      .where(and(eq(shopifyPlanRemainders.accountId, accountId), eq(shopifyPlanRemainders.shopDomain, row.shopDomain), gt(shopifyPlanRemainders.endsAt, now)));
+    for (const r of kept) rank = Math.max(rank, PLAN_RANK[storedShopifyTier(r.plan)]);
+  }
+  return rank;
+}
+
+/** Claims the once-only alert marker for a duplicate charge (in the caller's transaction); null when already claimed. */
+async function claimDuplicateAlert(t: Db, subscriptionId: string, now: Date): Promise<string | null> {
+  const marker = `hui_alert:shopify_duplicate_charge:${subscriptionId}`;
+  const [claimed] = await t
+    .insert(stripeEvents)
+    .values({ id: marker, type: "hui.alert.shopify_duplicate_charge", receivedAt: now })
+    .onConflictDoNothing()
+    .returning({ id: stripeEvents.id });
+  return claimed ? marker : null;
+}
+
+/**
+ * After a duplicate charge was stored as none: cancels it with a prorated credit and, when this
+ * read claimed the alert, tells the operator once. Best effort: a failed cancel is logged and tried
+ * again at the next read (the charge is still newly active then); a failed alert releases its
+ * marker so the next read sends it.
+ */
+async function settleDuplicate(db: Db, shopDomain: string, d: Duplicate, now: Date, opts: RefreshOpts): Promise<void> {
+  try {
+    await cancelShopifyChargeById(db, shopDomain, d.subscriptionId, { prorate: true }, { fetch: opts.fetch, now });
+  } catch (err) {
+    console.error(`shopify duplicate charge cancel failed: ${err instanceof Error ? err.name : "unknown error"} ${shopDomain}`);
+  }
+  if (!d.alertMarker) return;
+  console.warn(`shopify duplicate charge cancelled ${shopDomain}; operator alerted`);
+  try {
+    await (opts.sendEmail ?? defaultSendEmail)(shopifyDuplicateChargeAlertEmail({ accountId: d.accountId, billingShop: d.billingShop, cancelledShop: shopDomain }));
+  } catch (err) {
+    console.error(`shopify duplicate charge alert failed: ${err instanceof Error ? err.name : "unknown error"} ${shopDomain}`);
+    await db.delete(stripeEvents).where(eq(stripeEvents.id, d.alertMarker)).catch(() => undefined);
+  }
 }
 
 /**
@@ -366,7 +376,7 @@ export async function afterShopifyLinkChange(db: Db, siteId: string, opts: { now
 export const SHOPIFY_BILLING_SWEEP_BUDGET_MS = 5 * 60_000;
 
 /**
- * The daily sweep: re-checks `active` and `error` installations whose answer is older than
+ * The daily sweep: re-checks `active` installations whose answer is older than
  * `SHOPIFY_BILLING_STALE_MS` and that weren't attempted within `SHOPIFY_BILLING_MIN_GAP_MS`, at
  * most `SHOPIFY_BILLING_SWEEP_LIMIT` per run and no new check once `budgetMs` of wall time is
  * spent. The least recently attempted go first (never attempted first), so stores that keep
@@ -379,7 +389,7 @@ export async function refreshStaleShopifyBilling(
   fetch?: FetchLike,
   opts: { budgetMs?: number; clock?: () => number } = {},
 ): Promise<{ checked: number; failed: number }> {
-  if (!shopifyPartner()) return { checked: 0, failed: 0 };
+  if (!shopifyApp()) return { checked: 0, failed: 0 };
   const clock = opts.clock ?? Date.now;
   const budgetMs = opts.budgetMs ?? SHOPIFY_BILLING_SWEEP_BUDGET_MS;
   const started = clock();

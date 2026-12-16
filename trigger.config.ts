@@ -31,14 +31,11 @@ export const WORKER_ENV = [
   "GOOGLE_CLIENT_SECRET",
   // sweepAgencyExtraSites() (src/lib/billing/site-limit.ts) syncs Agency extra-site quantities nightly from daily-loop-dispatch.
   "STRIPE_SECRET_KEY",
-  // Shopify (src/lib/connectors/shopify-env.ts): the client pair refreshes store tokens (shopify-tokens.ts);
-  // the Partner API four run the plan sweep in the daily prune (shopify-billing.ts). The listing URL is web-only.
+  // Shopify (src/lib/connectors/shopify-env.ts): the client pair refreshes store tokens (shopify-tokens.ts)
+  // and the daily prune's plan sweep reads each store's charge with them (shopify-billing.ts). The listing URL is web-only.
   "SHOPIFY_CLIENT_ID",
   "SHOPIFY_CLIENT_SECRET",
   "SHOPIFY_APP_HANDLE",
-  "SHOPIFY_PARTNER_ORG_ID",
-  "SHOPIFY_PARTNER_APP_ID",
-  "SHOPIFY_PARTNER_API_TOKEN",
 ] as const;
 
 export default defineConfig({

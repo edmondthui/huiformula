@@ -1,5 +1,5 @@
 {
-  "id": "51580f52-18f2-4f90-9aa7-9b525fbc62a9",
+  "id": "f8368ece-b40a-484d-8162-d58c3d1e2d19",
   "prevId": "8ad46f7b-61d8-4163-b12a-950355bb1b09",
   "version": "7",
   "dialect": "postgresql",
@@ -2875,18 +2875,6 @@
         "billing_pending_created_at": {
           "name": "billing_pending_created_at",
           "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "billing_pending_plan": {
-          "name": "billing_pending_plan",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "billing_pending_interval": {
-          "name": "billing_pending_interval",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

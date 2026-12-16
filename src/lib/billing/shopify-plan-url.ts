@@ -1,6 +1,6 @@
 /**
  * Shopify's hosted plan page for a store (Shopify App Pricing). Kept apart from the billing check
- * so pages can link to it without loading the Partner API code.
+ * so pages can link to it without loading the billing code.
  */
 import { normalizeShop } from "@/lib/connectors/shopify-oauth";
 
