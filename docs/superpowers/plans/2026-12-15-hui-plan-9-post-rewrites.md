@@ -13,9 +13,23 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-15-topic-gaps-improve-competitors-design.md` — Part 2, "Platform-neutral by design" and "Decisions from the builder check". Plan 8 (merged) made the improve topics this plan consumes.
 
+## Update 2026-12-16 (approved design: `docs/superpowers/specs/2026-12-16-articles-on-fable-design.md`)
+
+- **Run this plan first, on WordPress.** Order: plan 9 → plan 11 (Shopify) → plan 12 (GitHub). Don't wait for the
+  connectors: build plan 9 against WordPress now (coffeeinformer.com is connected and has improve topics waiting). When
+  plan 11 and plan 12 run, each turns on `post_rewrite` for its connector by following the rulings in the next section.
+  Until a connector supports it, its sites show `CONNECT_TO_REWRITE`.
+- **Keys: existing logic, unchanged.** The writer loads models with `loadProviderConfig(db, accountId, purpose)` and
+  checks with `getActiveKey`. That means the account's own key, or HUI's free Google key for a paying account with none.
+  Revise articles follow that same path: no new key code, no `aiCredentials` reads.
+- **Models:** "Optimize models automatically" keeps Claude Opus 5.5 for writing (`MODEL_TIERS` unchanged). Claude Fable
+  5.2 stays a model owners can pick themselves.
+- **Free-model safeguards come first** (Task 0). On 2026-12-16 Gemini refused a schema with a bounded array of
+  objects, and every topic run failed.
+
 ## Before executing: integrations land first
 
-The owner will add the Shopify and GitHub connectors before this plan runs. At execution start, re-read `src/lib/connectors/types.ts`, `registry.ts`, `queue/apply.ts` (`canWrite`) and the `change_items.mode` values, then apply these rulings:
+Per the 2026-12-16 update, this plan runs on WordPress before the Shopify and GitHub connectors. Whenever a connector exists (now, or when plans 11 and 12 run), re-read `src/lib/connectors/types.ts`, `registry.ts`, `queue/apply.ts` (`canWrite`) and the `change_items.mode` values, then apply these rulings:
 - Wherever this plan says "WordPress connector" for `post_rewrite`, implement it on every connector that can read and write post bodies. Shopify articles/pages use format `html` (`body_html`). GitHub content files use `markdown`. If the GitHub connector exists, Task 1 also implements `markdown` locking: frontmatter, images, fenced code, raw HTML, MDX/JSX and shortcodes become pieces. That replaces the `unsupported_format` stub.
 - `siteCanRewrite` and every other check ask `connector.supports("post_rewrite", …)` and never test `platform === "wordpress"`. Use whatever write mode the integrations introduced in place of `mode: "wordpress"`.
 - A GitHub connector that applies through a pull request makes the item wait. Task 6's sync treats a not-yet-merged item as `publishing`, so the article follows the item status and never assumes the write is live.
@@ -29,6 +43,9 @@ The owner will add the Shopify and GitHub connectors before this plan runs. At e
 - Only `article` and `page` kinds are revised (plan 8 already guarantees improve targets are one of those).
 - Rewrites need a connector that supports `post_rewrite` for the resolved target (today: WordPress). Without one, the improve topic shows `CONNECT_TO_REWRITE` instead of a write button.
 - A rewrite counts toward the monthly article cap like a new article.
+- Every schema sent to a model has no `minItems` or `maxItems` anywhere (Gemini: "too many states for serving"). Enforce
+  list lengths in code after parsing. Numeric bounds and `minLength` are allowed; Gemini accepts the ones in use today.
+- Every exported schema used with `runAiStep` is listed in `AI_SCHEMAS` (Task 0), so the check covers it.
 - Platform-neutral seams: the keep module takes a `ContentFormat` (`"html" | "blocks" | "markdown"`). This plan implements `html` (classic WordPress, Shopify `body_html`) and `blocks` (Gutenberg). `markdown` returns `{ ok: false, reason: "unsupported_format" }` until the GitHub connector plan adds it.
 - Logs carry error names only: never content, URLs, prompts or queries. User-visible failures use fixed copy.
 - Exact copy (put in `src/lib/articles/copy.ts`):
@@ -50,7 +67,63 @@ The owner will add the Shopify and GitHub connectors before this plan runs. At e
   - Tests: Task 5 `falls back when the review step loses a token` and Task 2 `refuses a rewrite that drops a locked piece`.
 - **The owner edits the post in WordPress between drafting and approval.** Expected: the item goes `stale`, the article returns to `ready` with `REWRITE_STALE`, and Rebuild redrafts from the live post. Test: Task 6 `a post edited after drafting goes stale and the article offers Rebuild`.
 - **Undo after the owner edited the rewritten post.** Expected: nothing is overwritten. The item stays applied with the queue's existing "Changed since HUI applied it; not undone." message, and the article stays published. Test: Task 6 `undo refuses when the live post changed`.
+- **A rewrite on HUI's free key hits Google's free-tier rate limit mid-run** (draft, review and humanize back to back).
+  Expected: the step waits and retries, and the article finishes. It fails with the generic copy only after the retries
+  run out, and the rate-limited attempts are not charged to the budget. Test: Task 0
+  `waits and retries when the provider rate-limits, without charging the refused attempts`.
 - **A small section edit is pending for the same post when the rewrite is approved.** Expected: it is rejected with `REPLACED_BY_REWRITE`. While the rewrite is open, the proposer creates no new section-level items for that page. Test: Task 6 `queueing a rewrite rejects pending section items for the page` and `proposer skips page-level changes for a page with an open rewrite`.
+
+---
+
+### Task 0: Free-model safeguards
+
+**Files:**
+- Create: `src/lib/ai/schema-check.ts`, `src/lib/ai/schema-registry.ts`, `scripts/probe-free-model.ts`
+- Modify: `src/lib/ai/run-ai-step.ts`, `package.json` (script `probe:free-model`)
+- Test: `tests/lib/ai/schema-check.test.ts`, `tests/lib/ai/run-ai-step.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `freeModelSchemaProblems(schema: z.ZodType): string[]` in `schema-check.ts`. It converts with
+    `z.toJSONSchema(schema, { io: "input" })`, walks the result, and returns one entry per `minItems`/`maxItems`, as
+    `"<json path>.<keyword>"`. An empty list means the schema is safe.
+  - `AI_SCHEMAS: Record<string, z.ZodType>` in `schema-registry.ts`. It lists every schema passed to `runAiStep` or
+    `generateText` today: `topicSchema`; `voiceSchema`; `humanizeSchema`; `profileUpdateSchema`, `briefSchema`,
+    `draftSchema`, `reviewSchema`, `seoSchema`; the nine queue schemas in `ai-prompts.ts`; the four audit schemas in
+    `audit/ai-steps.ts`. Later tasks add any schema they create.
+  - `RunAiStepArgs.sleep?: (ms: number) => Promise<void>`, injectable for tests; the default is `setTimeout`.
+  - In `runAiStep`, a rate-limit error is `APICallError` with `statusCode === 429`, or `RetryError` whose `lastError`
+    is that.
+    - It is retried after `retryAfterMs(err)`: the `retry-after` header in seconds, else 20 000 ms, capped at 30 000 ms.
+    - At most `RATE_LIMIT_RETRIES = 2` times per step, separate from the schema-failure `MAX_ATTEMPTS`.
+    - The budget is checked before each retry.
+    - A rate-limited attempt is not charged (the provider refused it).
+    - After the last retry the step fails as today.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `every AI schema is safe for the free model`: for each entry of `AI_SCHEMAS`, `freeModelSchemaProblems` is `[]`.
+  - `flags a bounded array of objects`:
+    `freeModelSchemaProblems(z.object({ a: z.array(z.object({ b: z.string() })).max(40) }))` equals
+    `["/properties/a.maxItems"]`.
+  - `allows numeric bounds and minLength`: `z.object({ n: z.number().min(0).max(1), s: z.string().min(1) })` gives `[]`.
+  - `waits and retries when the provider rate-limits, without charging the refused attempts`. The injected `generate`
+    throws a 429 `APICallError` with header `retry-after: 7` once, then succeeds. Expect `status: "ok"`, `sleep` called
+    once with `7000`, and budget spent equal to the success's usage only.
+  - `gives up after RATE_LIMIT_RETRIES`: three 429s give `status: "failed"` and `sleep` called twice with `20000`.
+- [ ] **Step 2: Run them and see them fail:** `pnpm vitest run tests/lib/ai/schema-check.test.ts tests/lib/ai/run-ai-step.test.ts`.
+  Expected: FAIL (module not found, no retry).
+- [ ] **Step 3: Implement `schema-check.ts`, `schema-registry.ts` and the retry in `run-ai-step.ts`.**
+- [ ] **Step 4: Write `scripts/probe-free-model.ts`.**
+  - It reads `getFreeTierConfig(process.env)` and sends each `AI_SCHEMAS` entry one at a time, 5 s apart, with a short
+    fixed prompt and `maxOutputTokens: 3000`.
+  - It prints `OK <name>` or `FAIL <name> <message>`, with key-like strings (`AQ.`, `AIza`, `sk-`) masked, and exits 1
+    on any FAIL.
+  - Add `"probe:free-model": "tsx scripts/probe-free-model.ts"`.
+  - It is not part of the test suite: it calls the real API.
+- [ ] **Step 5: Run the tests:** same command as Step 2, PASS. Then `npx tsc --noEmit -p .` and `npx eslint src/lib/ai scripts --quiet`.
+- [ ] **Step 6: Run the probe:** `set -a; . ./.env.worker.local; set +a; pnpm probe:free-model`. Expected: every line
+  `OK`, exit 0.
+- [ ] **Step 7: Commit:** `git commit -m "feat(ai): free-model schema check, probe and rate-limit retry"`
 
 ---
 
@@ -251,6 +324,10 @@ The owner will add the Shopify and GitHub connectors before this plan runs. At e
     - The humanize and review results are kept only when `tokensIntact(html, tokenCount)`. Otherwise HUI keeps the previous stage's HTML. This extends the `rewriteProblem` fallback.
     - The final `html` is stored with tokens. The raw content is rebuilt at approve time from `baseContent` (Task 6), so the pieces are never stored twice.
   - **Interview:** a revise article skips the interview: `startArticle` creates it as `queued`, whatever the site's interview setting.
+  - **Schemas:** revise mode reuses `briefSchema`, `draftSchema`, `reviewSchema` and `seoSchema`. Any schema this task
+    adds goes into `AI_SCHEMAS` (Task 0) and must pass `freeModelSchemaProblems`.
+  - **Models:** revise uses `loadProviderConfig(db, accountId, "writer")` exactly like a new article: the owner's
+    writer model, Opus 5.5 under Optimize, or the free Google model on HUI's key.
 
 - [ ] **Step 1: Write the failing tests:**
   - `loadRevisionBase locks a WordPress post and records target, format and title`.
@@ -372,3 +449,15 @@ The owner will add the Shopify and GitHub connectors before this plan runs. At e
 - [ ] **Step 3: Implement it**, following the existing review layout and Badge/tone patterns.
 - [ ] **Step 4: Run the full checks:** `pnpm vitest run` (about 20 minutes), `pnpm typecheck` and `pnpm lint`, all passing.
 - [ ] **Step 5: Commit:** `git commit -m "feat(articles): review a rewrite beside the current page, with undo"`
+
+---
+
+## Before shipping
+
+- [ ] `pnpm probe:free-model` passes against the production `HUI_FREE_MODEL` (Task 0, Step 6), run after Task 7.
+- [ ] Any migration this plan adds (Task 3) is applied to production with `pnpm db:migrate` **before** the push to main and
+  before the worker deploy. Both the web app and the worker read `articles`. On 2026-12-16 a pushed schema change
+  without its migration broke every AI key lookup until it was applied.
+- [ ] Deploy the worker (`docs/runbook-deploy.md`) and push to main.
+- [ ] On coffeeinformer.com: write the accepted improve topic, review it beside the live page, approve, check the post
+  in WordPress, then Undo and check the old version is back.
