@@ -2,6 +2,8 @@
 
 Status: **draft, awaiting Edmond's approval** (first draft 2026-12-15, revised 2026-12-16 for a public app). Lifts the "Shopify on hold" decision of 2026-12-13. Extends `2026-12-13-hui-dashboard-queue-connectors-design.md` (§Constraints "Shopify reality", §4 Review queue, §5 Connectors and URL → object mapping, §6 Articles) and `2026-12-15-article-writer-interview-design.md` (publish / unpublish). Where this document is silent, those govern; where it disagrees with the 2026-12-13 spec about Shopify distribution, this document wins. Implementation plan: `docs/superpowers/plans/2026-12-15-hui-plan-11-shopify-connector.md`.
 
+> **Billing amended 2026-12-16:** Shopify plans are now HUI account plans (Starter / Pro / Agency at website prices; one plan per account). `2026-12-16-shopify-plan-sync-design.md` supersedes §3 Billing, the entitlement lines of §9, and Open decisions 2 and 3 below.
+
 ## Revision 2026-12-16: public app
 
 Edmond decided on 2026-12-15 that HUI's Shopify integration is a **public app** distributed through the Shopify App Store. The single-store custom-distribution route is abandoned. What changed, and why:
