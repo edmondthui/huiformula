@@ -104,7 +104,7 @@ Install starts in Shopify: the App Store listing's Install button, or for a deve
 1. **Shopify opens the App URL** `/api/shopify/install?shop=…&timestamp=…&hmac=…`. HUI verifies the HMAC and the shop pattern (else 400). No sign-in is asked for here.
    - Store not installed in HUI's records, or its token no longer works: HUI seals a state cookie (shop, nonce, 10-minute expiry) and redirects to `https://<shop>/admin/oauth/authorize`. Nothing is shown before this (2.3.2, 2.3.4).
    - Store installed and its token works (the merchant opened HUI from Apps in Shopify admin): HUI skips OAuth, so it does not rotate a token a worker may be using.
-2. **`/api/shopify/callback`** verifies, in order: the state cookie and nonce; the HMAC; the shop pattern and that it equals the shop in the state. Only then it exchanges the code (with `expiring=1`), checks the granted scopes cover the three it needs, asks the store who it is (`shop { id name myshopifyDomain primaryDomain { host } }`) and stores the **installation**: store address, name, primary domain, both tokens encrypted (`encryptSecret`, each with its own context), both expiry times.
+2. **`/api/shopify/callback`** verifies, in order: the HMAC, the timestamp and the shop pattern; then the state cookie and nonce; then that the shop equals the shop in the state. (The HMAC comes first per the global constraint "HMAC before anything else"; an earlier draft listed state first.) Only then it exchanges the code (with `expiring=1`), checks the granted scopes cover the three it needs, asks the store who it is (`shop { id name myshopifyDomain primaryDomain { host } }`) and stores the **installation**: store address, name, primary domain, both tokens encrypted (`encryptSecret`, each with its own context), both expiry times.
 3. Both routes then set a short-lived sealed **store pass** cookie (shop, install time, 60 minutes) and redirect to **`/shopify/link`**, HUI's UI (2.3.3). The pass is the only thing that lets an account link that store: it exists only in a browser that just arrived from a request Shopify signed.
 4. **`/shopify/link`** needs a HUI sign-in; a signed-out merchant goes to sign-in / sign-up and comes back. It shows the store's name and offers: a site this account owns whose domain is the store's primary domain or myshopify domain, or "Add `<primary domain>` to HUI" (creates the site the normal way). A store already linked to this account goes straight to that site. A store linked to another account is refused: "This store is already connected to another HUI account."
 5. Linking creates the site's Shopify connection (pointing at the installation), then sends the owner to choose a plan in Shopify if the store has none (§3), else to the site.
@@ -162,7 +162,7 @@ Nothing about approval, auto switches, the stale check, read-back or undo change
 
 ### 6. URL → object mapping
 
-`resolve(url)` accepts only the store's primary host or its myshopify host, drops a Markets locale prefix (`/fr/`, `/en-ca/`), and maps by handle:
+`resolve(url)` accepts only the store's primary host or its myshopify host and maps by handle. A URL with a Markets locale prefix (`/fr/products/bear`, `/en-ca/pages/about`) is unmapped and therefore manual, not mapped with the prefix dropped: the SEO title and description metafields hold the primary-locale text, so writing them from a translated page's proposal would change the wrong language (Task 5 ruling).
 
 | Path | Object | Lookup |
 |---|---|---|
@@ -171,7 +171,7 @@ Nothing about approval, auto switches, the stale check, read-back or undo change
 | `/pages/<handle>` | page | `pages(query: "handle:<handle>")`, exact handle match |
 | `/blogs/<blog>/<handle>` | article | `articles(query: "handle:<handle>")`, exact handle **and** blog handle match |
 
-Exactly one match is required. Everything else is unmapped and therefore manual: the home page, `/collections/all`, vendor and type collections, tag-filtered collection URLs, blog index pages, `/search`, `/cart`, `/policies/*`. The numeric id is stored in the target, so a later handle change does not break an approved item.
+Exactly one match is required. Everything else is unmapped and therefore manual: locale-prefixed paths, the home page, `/collections/all`, vendor and type collections, tag-filtered collection URLs, blog index pages, `/search`, `/cart`, `/policies/*`. The numeric id is stored in the target, so a later handle change does not break an approved item.
 
 ### 7. Articles
 
