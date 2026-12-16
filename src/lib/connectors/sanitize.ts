@@ -6,6 +6,20 @@
 import * as cheerio from "cheerio";
 import type { AnyNode } from "domhandler";
 
+/**
+ * The longest value HUI writes per plain-text type, on every platform (they started as the
+ * WordPress plugin's own limits in class-hui-meta.php), and the owner's edit limits in the queue.
+ */
+export const TEXT_LIMIT = {
+  seo_title: 300,
+  meta_description: 1000,
+  canonical: 2000,
+  excerpt: 1000,
+  image_alt: 300,
+  site_tagline: 200,
+  seo_template: 300,
+} as const;
+
 /** Elements dropped together with everything inside them. */
 const DROP = new Set([
   "script", "style", "iframe", "object", "embed", "noscript", "template", "svg", "math",

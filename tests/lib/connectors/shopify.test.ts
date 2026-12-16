@@ -11,8 +11,9 @@ import {
   type ShopifyObjectType,
 } from "@/lib/connectors/shopify";
 import { shopifyClient } from "@/lib/connectors/shopify-client";
+import { authFailedItemMessage } from "@/lib/connectors/platform-copy";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
-import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
+import { TEXT_LIMIT } from "@/lib/connectors/sanitize";
 import type { Db } from "@/lib/db/client";
 import { changeItems, connections, shopifyInstallations, sites } from "@/lib/db/schema";
 import { applyItem, UNDO_CHANGED_MESSAGE, undoItem } from "@/lib/queue/apply";
@@ -600,6 +601,40 @@ describe("through the review queue", () => {
     expect(await applyItem(db, id, c, now)).toBe("failed");
     expect(await item(id)).toMatchObject({ status: "failed", error: "Value is invalid.", preChangeValue: "Bear", appliedAt: null });
     expect(field(GID, "title_tag")).toBe("Bear");
+  });
+
+  it("a put-back after nothing was set says nothing is set now", async () => {
+    delete shop.store.objects.get(GID)!.metafields["global.title_tag"];
+    const id = await approved({ currentValue: null });
+    let done = false;
+    shop.setIntercept((call) => {
+      if (call.operation !== "HuiMetafieldsSet" || done) return undefined;
+      done = true;
+      shop.store.objects.get(GID)!.metafields["global.title_tag"] = "Something else";
+      return shop.json(200, { data: { metafieldsSet: { metafields: [{ namespace: "global", key: "title_tag", value: "Something else" }], userErrors: [] } } });
+    });
+    expect(await applyItem(db, id, c, now)).toBe("failed");
+    expect((await item(id)).error).toBe(
+      "Shopify saved something different from what HUI sent, so HUI put the old value back. Live on your site now: nothing set",
+    );
+    expect("global.title_tag" in shop.store.objects.get(GID)!.metafields).toBe(false);
+  });
+
+  it("a put-back Shopify refuses with a rejected token marks the connection and fails with the reconnect copy", async () => {
+    const id = await approved();
+    let sets = 0;
+    shop.setIntercept((call) => {
+      if (call.operation !== "HuiMetafieldsSet") return undefined;
+      sets += 1;
+      if (sets > 1) return shop.json(401, { errors: "[API] Invalid API key or access token" });
+      shop.store.objects.get(GID)!.metafields["global.title_tag"] = "Something else";
+      return shop.json(200, { data: { metafieldsSet: { metafields: [{ namespace: "global", key: "title_tag", value: "Something else" }], userErrors: [] } } });
+    });
+    expect(await applyItem(db, id, c, now)).toBe("failed");
+    const row = await item(id);
+    expect(row.error).toBe(`${authFailedItemMessage("shopify")} Live on your site now: Something else`);
+    const [conn] = await db.select().from(connections).where(eq(connections.siteId, siteId));
+    expect(conn.status).toBe("error");
   });
 
   it("an item proposed for WordPress is not applied by the Shopify connector", async () => {

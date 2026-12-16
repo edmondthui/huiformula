@@ -40,6 +40,7 @@ import {
   sanitizeRobotsTxt,
   sanitizeSectionHtml,
   sanitizeSlug,
+  TEXT_LIMIT,
 } from "./sanitize";
 import { ConnectorError, type Connector, type NewPost, type ReadResult, type RobotsInfo, type WriteResult } from "./types";
 import { normalizeValue } from "./values";
@@ -82,17 +83,6 @@ const META_FIELD: Record<MetaType, string> = {
   noindex: "noindex",
   schema_jsonld: "jsonld",
 };
-/** The plugin's own limits (class-hui-meta.php). */
-/** The longest value HUI writes per plain-text type (also the owner's edit limits in the queue). */
-export const TEXT_LIMIT = {
-  seo_title: 300,
-  meta_description: 1000,
-  canonical: 2000,
-  excerpt: 1000,
-  image_alt: 300,
-  site_tagline: 200,
-  seo_template: 300,
-} as const;
 const MAX_TERMS = 20;
 const MAX_TERM_LENGTH = 100;
 

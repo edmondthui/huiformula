@@ -582,15 +582,23 @@ function registerContentOperations(handlers: Map<string, FakeOperationHandler>):
       if (type === "product" || type === "collection") return { id: record(v[type]).id, fields: record(v[type]) };
       return { id: v.id, fields: record(v[type]) };
     };
-    // The arguments the mutation has in 2026-10, as it must declare and pass them; any other shape is refused as Shopify would.
-    const declared = type === "product" || type === "collection" ? [`$${type}: ${GID_TYPE[type]}UpdateInput!`, `${type}Update(${type}: $${type})`] : [`$${type}: ${GID_TYPE[type]}UpdateInput!`, `${type}Update(id: $id, ${type}: $${type})`];
+    // The arguments the mutation has in 2026-10, exactly as it must declare and pass them (the whole
+    // variable list and the whole argument list, not a substring); any other shape is refused as Shopify would.
+    const byInput = type === "product" || type === "collection";
+    const expectedVars = byInput ? `$${type}: ${GID_TYPE[type]}UpdateInput!` : `$id: ID!, $${type}: ${GID_TYPE[type]}UpdateInput!`;
+    const expectedArgs = byInput ? `${type}: $${type}` : `id: $id, ${type}: $${type}`;
+    const shapeOf = (document: string): { vars: string | null; args: string | null } => ({
+      vars: /^\s*mutation\s+\w+\s*\(([^)]*)\)/.exec(document)?.[1].replace(/\s+/g, " ").trim() ?? null,
+      args: new RegExp(`\\b${type}Update\\s*\\(([^)]*)\\)`).exec(document)?.[1].replace(/\s+/g, " ").trim() ?? null,
+    });
     const allowed = type === "product" || type === "collection" ? [type] : ["id", type];
     const payload = `${type}Update`;
     handlers.set(`Hui${GID_TYPE[type]}BodyUpdate`, (ctx) => {
       const refused = (userErrors: FakeUserError[]) => ({ [payload]: { [type]: null, userErrors } });
       if (ctx.userErrors.length > 0) return refused(ctx.userErrors);
       const document = ctx.call.document ?? "";
-      if (!declared.every((part) => document.includes(part)) || Object.keys(ctx.variables).some((k) => !allowed.includes(k))) {
+      const shape = shapeOf(document);
+      if (shape.vars !== expectedVars || shape.args !== expectedArgs || Object.keys(ctx.variables).some((k) => !allowed.includes(k))) {
         throw new Error(`fake Shopify: ${payload} was called with arguments the 2026-10 schema doesn't have`);
       }
       const { id, fields } = input(ctx.variables);

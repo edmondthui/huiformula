@@ -12,7 +12,7 @@ import { NOT_READABLE_FROM_HTML, NOT_READABLE_REASON } from "@/lib/connectors/ht
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
 import { normalizeValue } from "@/lib/connectors/values";
 import { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
-import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
+import { TEXT_LIMIT } from "@/lib/connectors/sanitize";
 import { PAUSED_RUN_MESSAGE } from "@/lib/daily/run-display";
 import type { Db } from "@/lib/db/client";
 import { changeItems, runs } from "@/lib/db/schema";

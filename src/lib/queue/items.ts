@@ -25,7 +25,7 @@ import {
 } from "@/lib/connectors/sanitize";
 import type { Connector } from "@/lib/connectors/types";
 import { normalizeValue } from "@/lib/connectors/values";
-import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
+import { TEXT_LIMIT } from "@/lib/connectors/sanitize";
 import type { Db } from "@/lib/db/client";
 import { changeItems } from "@/lib/db/schema";
 import { APPLY_MODES, NEVER_AUTO, targetKey, type ChangeStatus, type ChangeTarget, type ChangeType, type ItemMode } from "./types";

@@ -201,7 +201,8 @@ export async function applyItem(
     if (err instanceof ConnectorError && !err.transient) {
       if (err.authFailed) {
         await markConnectionError(db, item.siteId, connectionAuthMessage(mode));
-        return fail(authFailedItemMessage(mode));
+        // A failed put-back can be an auth failure too: what it left live is still shown.
+        return fail(authFailedItemMessage(mode), err.liveValue);
       }
       const extra = before !== undefined ? { preChangeValue: before } : {};
       return fail(err.message, err.liveValue, extra);
@@ -280,7 +281,7 @@ export async function undoItem(
     if (err instanceof ConnectorError && !err.transient) {
       if (err.authFailed) {
         await markConnectionError(db, item.siteId, connectionAuthMessage(mode));
-        return keep("failed", authFailedItemMessage(mode));
+        return keep("failed", authFailedItemMessage(mode), err.liveValue);
       }
       return keep("failed", err.message, err.liveValue);
     }

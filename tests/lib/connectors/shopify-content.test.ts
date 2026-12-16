@@ -208,6 +208,21 @@ describe("body sections", () => {
     expect(await c.read("content_edit", BEAR(SIZE))).toMatchObject({ ok: false, transient: false });
   });
 
+  it("an empty value is refused as empty, not as a part that can't be found, and nothing is sent", async () => {
+    for (const [type, t] of [
+      ["content_edit", BEAR({ sectionHeading: "Care" })],
+      ["broken_link_fix", BEAR({ linkHref: GONE_LINK })],
+      ["internal_link", ABOUT({ anchorText: "plush snacks", linkTo: CARE_PAGE })],
+    ] as const) {
+      for (const value of ["", "   ", null]) {
+        const err = await rejects(c.write!(type, t, value));
+        expect(err.message).toBe("HUI won't make this part of the page empty.");
+        expect(err.transient).toBe(false);
+      }
+    }
+    expect(mutations()).toHaveLength(0);
+  });
+
   it("a heading that is there twice, an empty section and a missing heading can't be read or written", async () => {
     shop.store.objects.get(PRODUCT)!.body = "<h2>Care</h2>\n<p>One.</p>\n<h2>Care</h2>\n<p>Two.</p>\n<h2>Empty</h2>\n<h2>Last</h2><p>x</p>";
     for (const sectionHeading of ["Care", "Empty", "Nope", undefined]) {
@@ -394,6 +409,19 @@ describe("image alt text", () => {
     expect(mutations()).toHaveLength(0);
   });
 
+  it("a media file whose real name ends in a size is matched exactly before any resized match", async () => {
+    const p = shop.store.objects.get(PRODUCT)!;
+    p.media.push({ id: "gid://shopify/MediaImage/9005", alt: "Plain banner", url: `${CDN}/files/banner.jpg?v=1` });
+    p.media.push({ id: "gid://shopify/MediaImage/9006", alt: "Square banner", url: `${CDN}/files/banner_1024x1024.jpg?v=1` });
+    expect(await c.read("image_alt", BEAR({ imageSrc: `${CDN}/files/banner_1024x1024.jpg?v=1` }))).toEqual({ ok: true, value: "Square banner" });
+    // A theme's resized copy of the plain file still finds the plain file only.
+    expect(await c.read("image_alt", BEAR({ imageSrc: `https://${HOST}/cdn/shop/files/banner_800x.jpg?v=1` }))).toEqual({
+      ok: false,
+      reason: "HUI couldn't find that image in Shopify.",
+      transient: false,
+    });
+  });
+
   it("an image that is neither product media nor in the description can't be read", async () => {
     for (const imageSrc of [`https://${HOST}/cdn/shop/files/logo.png?v=1`, `${CDN}/files/logo.png`, "https://img.example/x.png", undefined]) {
       const t = BEAR(imageSrc === undefined ? {} : { imageSrc });
@@ -475,7 +503,11 @@ describe("image alt text", () => {
     expect(limited.supports("image_alt", BEAR(FRONT))).toBe(true);
     expect(await limited.read("image_alt", BEAR(FRONT))).toEqual({ ok: true, value: null });
     const err = await rejects(limited.write!("image_alt", BEAR(FRONT), "A plush bear"));
-    expect(err.message).toBe(SHOPIFY_FORBIDDEN_MESSAGE);
+    // Decided from the stored scopes, before any request: no HTTP status to quote.
+    expect(err.message).not.toBe(SHOPIFY_FORBIDDEN_MESSAGE);
+    expect(err.message).toBe(
+      "HUI doesn't have permission to change this store's image files. Open HUI from Apps in your Shopify admin to update its permissions, then Refresh this item.",
+    );
     expect(err.transient).toBe(false);
     expect(err.authFailed).toBe(false);
     expect(mutations()).toHaveLength(0);

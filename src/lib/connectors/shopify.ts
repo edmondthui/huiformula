@@ -55,11 +55,11 @@ import {
   urlMatches,
 } from "./content";
 import { linkedForm } from "./html-fields";
-import { sanitizePlainText, sanitizeSectionHtml, sanitizeSlug } from "./sanitize";
-import { SHOPIFY_FORBIDDEN_MESSAGE, userErrorMessage, type ShopifyClient } from "./shopify-client";
+import { differentMessage } from "./platform-copy";
+import { sanitizePlainText, sanitizeSectionHtml, sanitizeSlug, TEXT_LIMIT } from "./sanitize";
+import { userErrorMessage, type ShopifyClient } from "./shopify-client";
 import { ConnectorError, type Connector, type NewPost, type ReadResult, type WriteResult } from "./types";
 import { normalizeValue } from "./values";
-import { TEXT_LIMIT } from "./wordpress";
 
 export type ShopifyObjectType = "product" | "collection" | "page" | "article";
 
@@ -287,8 +287,14 @@ const GONE = "This page no longer exists in Shopify.";
 const CANT_READ = "HUI can't read this on this Shopify store.";
 const CANT_WRITE = "HUI can't make this change on this Shopify store.";
 const UNEXPECTED = "Shopify sent a reply HUI didn't expect.";
-const RESTORED = "Shopify saved something different from what HUI sent, so HUI put the old value back.";
-const NOT_RESTORED = "Shopify saved something different from what HUI sent, and HUI could not put the old value back.";
+const DIFFERENT = differentMessage("shopify").replace(/\.$/, "");
+const RESTORED = `${DIFFERENT}, so HUI put the old value back.`;
+const NOT_RESTORED = `${DIFFERENT}, and HUI could not put the old value back.`;
+/** An empty body value would delete a section, a link or a phrase: never sent. */
+const EMPTY_VALUE = "HUI won't make this part of the page empty.";
+/** Decided from the stored scopes before any request, so no HTTP status is quoted. */
+const NO_FILE_SCOPE =
+  "HUI doesn't have permission to change this store's image files. Open HUI from Apps in your Shopify admin to update its permissions, then Refresh this item.";
 const UNSAFE = "HUI won't write this value because it would have to change it to make it safe.";
 const PART_NOT_FOUND = "HUI couldn't find that part of the page in Shopify any more.";
 const IMAGE_NOT_FOUND = "HUI couldn't find that image in Shopify.";
@@ -328,6 +334,16 @@ const empty = (v: string | null): v is null => v === null || v.trim() === "";
 const sameLines = (a: string, b: string) => a.replace(/\r\n?/g, "\n") === b.replace(/\r\n?/g, "\n");
 const failed = (reason: string): ReadResult => ({ ok: false, reason, transient: false });
 
+/**
+ * A put-back that failed. Still `authFailed` when the failure was Shopify rejecting HUI's token,
+ * so the caller marks the connection broken instead of losing that in a copy-only error.
+ */
+const notRestored = (err: unknown, liveValue: string | null | undefined): ConnectorError =>
+  new ConnectorError(NOT_RESTORED, {
+    ...(liveValue === undefined ? {} : { liveValue }),
+    authFailed: err instanceof ConnectorError && err.authFailed,
+  });
+
 /** An http(s) URL; a protocol-relative address (`//host/…`) is read as https. Null when it isn't one. */
 function httpUrl(raw: string): URL | null {
   const text = raw.trim();
@@ -345,7 +361,7 @@ function httpUrl(raw: string): URL | null {
  * address is on `cdn.shopify.com` (`/s/files/1/0001/0002/`). The same file is also served under
  * `/cdn/shop/` on the store's domain, where no store path shows. Null for any other address.
  */
-function shopifyImageKey(raw: string): { store: string | null; file: string } | null {
+function shopifyImageKey(raw: string): { store: string | null; file: string; exact: string } | null {
   const url = httpUrl(raw);
   if (!url) return null;
   const onCdn = url.hostname.toLowerCase() === SHOPIFY_CDN_HOST;
@@ -359,7 +375,16 @@ function shopifyImageKey(raw: string): { store: string | null; file: string } | 
   } catch {
     return null;
   }
-  return { store: onCdn ? m[1] : null, file: file.replace(/_\d+x\d*(?=\.[^./]+$)/, "") };
+  return { store: onCdn ? m[1] : null, file: file.replace(/_\d+x\d*(?=\.[^./]+$)/, ""), exact: file };
+}
+
+/** How two addresses name one CDN image: the very same file name, the same file at another size, or not the same. */
+function imageMatch(a: string, b: string): "exact" | "resized" | null {
+  const x = shopifyImageKey(a);
+  const y = shopifyImageKey(b);
+  if (!x || !y || x.file !== y.file) return null;
+  if (x.store !== null && y.store !== null && x.store !== y.store) return null;
+  return x.exact === y.exact ? "exact" : "resized";
 }
 
 /**
@@ -369,10 +394,7 @@ function shopifyImageKey(raw: string): { store: string | null; file: string } | 
  * that isn't a Shopify CDN image is never the same as anything.
  */
 export function sameShopifyImage(a: string, b: string): boolean {
-  const x = shopifyImageKey(a);
-  const y = shopifyImageKey(b);
-  if (!x || !y || x.file !== y.file) return false;
-  return x.store === null || y.store === null || x.store === y.store;
+  return imageMatch(a, b) !== null;
 }
 
 /** The path's segments, percent-decoded; null when one can't be decoded. */
@@ -534,8 +556,8 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
       else if (normalizeValue(type, await setSeoField(owner.gid, key, before.value)) !== normalizeValue(type, before.value)) {
         throw new ConnectorError(UNEXPECTED);
       }
-    } catch {
-      throw new ConnectorError(NOT_RESTORED, { liveValue: stored });
+    } catch (err) {
+      throw notRestored(err, stored);
     }
     throw new ConnectorError(RESTORED, { liveValue: before.value });
   }
@@ -579,14 +601,17 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     if (sameLines(stored, next)) return;
     let live = stored;
     let back = false;
+    let restoreError: unknown = null;
     try {
       live = await saveBody(owner, before);
       back = sameLines(live, before);
-    } catch {
+    } catch (err) {
       // `live` stays what the first write stored.
+      restoreError = err;
     }
     const value = valueIn(live);
-    throw new ConnectorError(back ? RESTORED : NOT_RESTORED, value.ok ? { liveValue: value.value } : {});
+    if (back) throw new ConnectorError(RESTORED, value.ok ? { liveValue: value.value } : {});
+    throw notRestored(restoreError, value.ok ? value.value : undefined);
   }
 
   /** Relative addresses in a body are read against the page's own URL. */
@@ -669,6 +694,7 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
 
   async function writeBody(type: BodyType, owner: Owner, t: ChangeTarget, value: string | null): Promise<void> {
     // The fresh copy, read in this call: the change is spliced into it and nothing else moves.
+    if (empty(value)) throw new ConnectorError(EMPTY_VALUE);
     const before = await readBody(owner);
     if (before === null) throw new ConnectorError(GONE);
     const next = editBody(type, t, before, value);
@@ -704,11 +730,16 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     }
     if (media.pageInfo.hasNextPage) return null;
     if (!servedByThisStore(src)) return [];
-    return media.nodes.flatMap((n) => {
+    const found = media.nodes.flatMap((n) => {
       if (!isRecord(n) || typeof n.id !== "string" || !n.id.startsWith("gid://shopify/MediaImage/")) return [];
-      if (!isRecord(n.image) || typeof n.image.url !== "string" || !sameShopifyImage(src, n.image.url)) return [];
-      return [{ id: n.id, alt: typeof n.alt === "string" && n.alt !== "" ? n.alt : null }];
+      if (!isRecord(n.image) || typeof n.image.url !== "string") return [];
+      const match = imageMatch(src, n.image.url);
+      return match ? [{ id: n.id, alt: typeof n.alt === "string" && n.alt !== "" ? n.alt : null, match }] : [];
     });
+    // A file whose own name ends in a size (`banner_1024x1024.jpg`) is that file, not a resized
+    // `banner.jpg`: an exact name wins over any resized match.
+    const exact = found.filter((f) => f.match === "exact");
+    return (exact.length > 0 ? exact : found).map(({ id, alt }) => ({ id, alt }));
   }
 
   /**
@@ -771,19 +802,20 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     }
 
     // A media file is changed with `fileUpdate`, which needs `write_files`: without it the change fails, plainly.
-    if (!conn.scopes.includes("write_files")) throw new ConnectorError(SHOPIFY_FORBIDDEN_MESSAGE);
+    if (!conn.scopes.includes("write_files")) throw new ConnectorError(NO_FILE_SCOPE);
     if (sameAlt(spot.alt, alt)) return;
     const stored = await setMediaAlt(spot.id, alt);
     if (sameAlt(stored, alt)) return;
     let back = false;
+    let restoreError: unknown = null;
     try {
       // One attempt, with the old alt text as it was read.
       back = sameAlt(await setMediaAlt(spot.id, spot.alt ?? ""), spot.alt);
-    } catch {
-      // judged below: not put back
+    } catch (err) {
+      restoreError = err;
     }
     if (back) throw new ConnectorError(RESTORED, { liveValue: spot.alt });
-    throw new ConnectorError(NOT_RESTORED, { liveValue: stored === "" ? null : stored });
+    throw notRestored(restoreError, stored === "" ? null : stored);
   }
 
   // -------------------------------------------------------------- read / write
