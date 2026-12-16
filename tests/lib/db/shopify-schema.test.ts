@@ -20,7 +20,7 @@ describe("shopify schema", () => {
     const db = await createTestDb();
     const [a, b] = [await insertSite(db, 1), await insertSite(db, 2)];
     await db.insert(connections).values(shopifyConn(a.id));
-    await expect(db.insert(connections).values(shopifyConn(b.id))).rejects.toThrow();
+    await expect(db.insert(connections).values(shopifyConn(b.id))).rejects.toMatchObject({ cause: { message: expect.stringContaining("connections_shop_uq") } });
   });
 
   it("a disconnected row does not block a new connection for that shop", async () => {
@@ -35,7 +35,7 @@ describe("shopify schema", () => {
     const db = await createTestDb();
     const row = { shopDomain: SHOP, appId: "app", status: "active" as const, installedAt: new Date() };
     await db.insert(shopifyInstallations).values(row);
-    await expect(db.insert(shopifyInstallations).values(row)).rejects.toThrow();
+    await expect(db.insert(shopifyInstallations).values(row)).rejects.toMatchObject({ cause: { message: expect.stringContaining("shopify_installations_pkey") } });
     const [got] = await db.select().from(shopifyInstallations);
     expect(got.accessEnc).toBe("");
     expect(got.billingStatus).toBe("none");
@@ -47,7 +47,7 @@ describe("shopify schema", () => {
     const [run] = await db.insert(runs).values({ siteId: site.id, type: "audit", mode: "free", tokenBudget: 1 }).returning();
     const [topic] = await db
       .insert(articleTopics)
-      .values({ siteId: site.id, title: "t", targetQuery: "q", queryKey: "q", intent: "informational" as never, source: "ai", sourceRunId: run.id })
+      .values({ siteId: site.id, title: "t", targetQuery: "q", queryKey: "q", intent: "informational", source: "ai", sourceRunId: run.id })
       .returning();
     const [row] = await db
       .insert(articles)
@@ -60,6 +60,6 @@ describe("shopify schema", () => {
   it("a duplicate webhook id is refused", async () => {
     const db = await createTestDb();
     await db.insert(shopifyWebhookEvents).values({ id: "w-1", topic: "app/uninstalled", shopDomain: SHOP });
-    await expect(db.insert(shopifyWebhookEvents).values({ id: "w-1", topic: "app/uninstalled", shopDomain: SHOP })).rejects.toThrow();
+    await expect(db.insert(shopifyWebhookEvents).values({ id: "w-1", topic: "app/uninstalled", shopDomain: SHOP })).rejects.toMatchObject({ cause: { message: expect.stringContaining("shopify_webhook_events_pkey") } });
   });
 });

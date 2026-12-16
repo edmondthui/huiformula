@@ -184,9 +184,28 @@ export async function deleteAccount(db: Db, userId: string, deps: DeleteAccountD
       )
         .map((c) => c.shop)
         .filter((s): s is string => !!s);
-      if (shops.length > 0) {
-        await tx.delete(shopifyWebhookEvents).where(inArray(shopifyWebhookEvents.shopDomain, shops));
-        await tx.delete(shopifyInstallations).where(inArray(shopifyInstallations.shopDomain, shops));
+      // A shop another account's live connection still holds keeps its installation (a
+      // disconnected row keeps its shop domain, so it may have been linked elsewhere since).
+      const held =
+        shops.length === 0
+          ? []
+          : (
+              await tx
+                .select({ shop: connections.shopDomain })
+                .from(connections)
+                .where(
+                  and(
+                    inArray(connections.shopDomain, shops),
+                    eq(connections.platform, "shopify"),
+                    sql`${connections.status} <> 'disconnected'`,
+                    notInArray(connections.siteId, siteIds),
+                  ),
+                )
+            ).map((c) => c.shop);
+      const toDelete = shops.filter((shop) => !held.includes(shop));
+      if (toDelete.length > 0) {
+        await tx.delete(shopifyWebhookEvents).where(inArray(shopifyWebhookEvents.shopDomain, toDelete));
+        await tx.delete(shopifyInstallations).where(inArray(shopifyInstallations.shopDomain, toDelete));
       }
       await tx.delete(connections).where(inArray(connections.siteId, siteIds));
       await tx.delete(siteSettings).where(inArray(siteSettings.siteId, siteIds));

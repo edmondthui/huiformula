@@ -125,6 +125,21 @@ describe("deleteAccount", () => {
     expect((await db.select().from(shopifyWebhookEvents)).map((r) => r.id)).toEqual(["w2"]);
   });
 
+  it("keeps the installation of a shop another account's live connection holds", async () => {
+    const { site: a } = await seedUser("alice");
+    const { site: b } = await seedUser("bob");
+    const shop = "shared-shop.myshopify.com";
+    await db.insert(shopifyInstallations).values({ shopDomain: shop, appId: "app", status: "active", installedAt: new Date(), accessEnc: "x" });
+    await db.insert(shopifyWebhookEvents).values({ id: "w1", topic: "app/uninstalled", shopDomain: shop });
+    await db.update(connections).set({ platform: "shopify", status: "disconnected", shopDomain: shop, secretEnc: "" }).where(eq(connections.siteId, a.id));
+    await db.update(connections).set({ platform: "shopify", shopDomain: shop, secretEnc: "" }).where(eq(connections.siteId, b.id));
+
+    await deleteAccount(db, "alice", { fetch: google(), stripe: null });
+
+    expect((await db.select().from(shopifyInstallations)).map((r) => r.shopDomain)).toEqual([shop]);
+    expect((await db.select().from(shopifyWebhookEvents)).map((r) => r.id)).toEqual(["w1"]);
+  });
+
   it("revokes the user's Search Console token at Google, but not one another user's site shares", async () => {
     await seedUser("alice");
     const fetchImpl = google();
