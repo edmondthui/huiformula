@@ -22,7 +22,7 @@ import {
 import type { ShopifyTokens } from "@/lib/connectors/shopify-oauth";
 import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, siteSettings, sites } from "@/lib/db/schema";
+import { connections, runs, shopifyInstallations, siteSettings, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 
@@ -490,5 +490,55 @@ describe("installationWorks and refreshShopifyConnection", () => {
     await refreshShopifyConnection(db, siteId, shop.fetch);
     expect(await installation()).toEqual(before);
     expect(await connectionOf(siteId)).toMatchObject({ status: "active", lastCheckedAt: null });
+  });
+});
+
+describe("the Stripe site limit and the first audit follow the link", () => {
+  const pausedIds = async () => (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((s) => s.pausedAt !== null).map((s) => s.id);
+
+  beforeEach(async () => {
+    await save();
+    // A Stripe Starter account: one site in the Stripe count.
+    await db.insert(user).values({ id: "acc1", name: "A", email: "a@x.com", emailVerified: true });
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acc1", status: "active", plan: "starter", interval: "month" });
+  });
+
+  it("unlinking a store re-applies the Stripe site limit", async () => {
+    expect(await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP })).toEqual({ ok: true });
+    // The store's site is outside the count: the other one fits the plan.
+    expect(await pausedIds()).toEqual([]);
+    await unlinkShopifyStore(db, siteId);
+    // Back in the count: the newest site is the one over the limit.
+    expect(await pausedIds()).toEqual([otherSiteId]);
+  });
+
+  it("an uninstall re-applies the Stripe site limit", async () => {
+    await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
+    expect(await pausedIds()).toEqual([]);
+    await markUninstalled(db, SHOP, new Date(now.getTime() + DAY));
+    expect(await pausedIds()).toEqual([otherSiteId]);
+  });
+
+  it("linking takes a paused site out of the Stripe count and resumes it", async () => {
+    await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+    await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
+    expect(await pausedIds()).toEqual([]);
+  });
+
+  it("a store that chose its plan before linking gets its site's first audit at link time", async () => {
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
+    await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
+    const made = await db.select().from(runs).where(eq(runs.siteId, siteId));
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ type: "audit", mode: "beta", status: "queued" });
+    // Exactly once: unlinking and linking again starts nothing more.
+    await unlinkShopifyStore(db, siteId);
+    await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
+    expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(1);
+  });
+
+  it("a store without a plan gets no audit at link time", async () => {
+    await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
+    expect(await db.select().from(runs)).toHaveLength(0);
   });
 });

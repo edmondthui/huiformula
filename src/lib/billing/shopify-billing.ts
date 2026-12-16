@@ -17,6 +17,7 @@ import { SHOPIFY_API_VERSION, SHOPIFY_TIMEOUT_MS } from "@/lib/connectors/shopif
 import { CONNECTOR_USER_AGENT } from "@/lib/connectors/wp-client";
 import type { Db } from "@/lib/db/client";
 import { connections, runs, shopifyInstallations, sites } from "@/lib/db/schema";
+import { shopifyPlanActive } from "./entitlement";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
 import { utcDay } from "@/lib/free-audit/spend";
@@ -208,27 +209,54 @@ async function afterBillingChange(db: Db, shopDomain: string, status: "active" |
     .innerJoin(sites, eq(sites.id, connections.siteId))
     .where(and(eq(connections.shopDomain, shopDomain), eq(connections.platform, "shopify"), ne(connections.status, "disconnected")));
   if (!linked) return;
-  try {
-    await enforceSiteLimit(db, linked.accountId);
-  } catch (err) {
-    console.error(`shopify billing site limit failed: ${err instanceof Error ? err.name : "unknown error"} ${shopDomain}`);
-  }
-  if (status !== "active") return;
+  await enforceSiteLimitLogged(db, linked.accountId);
+  if (status === "active") await startFirstAuditOnce(db, linked.siteId, linked.accountId, now, startAudit);
+}
 
+async function enforceSiteLimitLogged(db: Db, accountId: string): Promise<void> {
+  try {
+    await enforceSiteLimit(db, accountId);
+  } catch (err) {
+    console.error(`shopify site limit failed: ${err instanceof Error ? err.name : "unknown error"}`);
+  }
+}
+
+/**
+ * The site's first audit (the one "Add a site" starts), only when the site never had a run and
+ * isn't paused; checked under the same per-account lock "Add a site" takes, so it happens once.
+ */
+async function startFirstAuditOnce(db: Db, siteId: string, accountId: string, now: Date, startAudit: StartAudit | undefined): Promise<void> {
   const day = utcDay(now);
   const cap = startAudit?.dailyTokenCap ?? 0;
   const queued = await db.transaction(async (tx) => {
-    // The same lock "Add a site" takes: the site can't be removed or audited twice under us.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${siteLockKey(linked.accountId)}))`);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${siteLockKey(accountId)}))`);
     const t = tx as unknown as Db;
-    const [site] = await t.select({ pausedAt: sites.pausedAt }).from(sites).where(eq(sites.id, linked.siteId));
+    const [site] = await t.select({ pausedAt: sites.pausedAt }).from(sites).where(eq(sites.id, siteId));
     if (!site || site.pausedAt !== null) return null;
-    const [any] = await t.select({ id: runs.id }).from(runs).where(eq(runs.siteId, linked.siteId)).limit(1);
+    const [any] = await t.select({ id: runs.id }).from(runs).where(eq(runs.siteId, siteId)).limit(1);
     if (any) return null;
-    return queueFirstAudit(t, linked.siteId, day, cap);
+    return queueFirstAudit(t, siteId, day, cap);
   });
   if (!queued || !startAudit) return;
   await handOffFirstAudit(db, queued, day, startAudit.enqueue);
+}
+
+/**
+ * After a site's Shopify link changed (linked, unlinked, or the app removed), once that change is
+ * committed: re-applies the owner's Stripe site limit (a linked site is outside it), and when the
+ * site is now linked to a store whose plan is already active and it never had a run, starts its
+ * first audit (a store can choose its plan before it is linked). Best-effort: never throws; logs
+ * the error's name only.
+ */
+export async function afterShopifyLinkChange(db: Db, siteId: string, opts: { now?: Date; startAudit?: StartAudit } = {}): Promise<void> {
+  try {
+    const [row] = await db.select({ accountId: sites.accountId }).from(sites).where(eq(sites.id, siteId));
+    if (!row) return;
+    await enforceSiteLimitLogged(db, row.accountId);
+    if (await shopifyPlanActive(db, siteId)) await startFirstAuditOnce(db, siteId, row.accountId, opts.now ?? new Date(), opts.startAudit);
+  } catch (err) {
+    console.error(`shopify link follow-up failed: ${err instanceof Error ? err.name : "unknown error"}`);
+  }
 }
 
 /**

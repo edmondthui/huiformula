@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { connectionAuthMessage } from "@/lib/connectors/platform-copy";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import type { Db } from "@/lib/db/client";
-import { changeItems, connections, runs, sites } from "@/lib/db/schema";
+import { changeItems, connections, runs, shopifyInstallations, sites } from "@/lib/db/schema";
 import { upsertProposal, type ProposalDraft } from "@/lib/queue/items";
 import { createTestDb } from "../helpers/db";
 
@@ -256,6 +256,36 @@ describe("reject / bulkApproveType / markItemDone / refresh / undo", () => {
       queue("not_allowed"),
     );
     expect(trigger).not.toHaveBeenCalled();
+  });
+});
+
+describe("a Shopify store without a plan, on an account with no Stripe plan", () => {
+  beforeEach(async () => {
+    state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "none" });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+  });
+
+  it("undo still works for an item HUI applied", async () => {
+    const id = await make({ mode: "shopify", target: { url: "https://example.com/products/a", objectType: "product", objectId: 1 } });
+    await db.update(changeItems).set({ status: "applied", appliedAt: new Date() }).where(eq(changeItems.id, id));
+    await expect(undo(siteId, id)).rejects.toThrow(queue("undoing"));
+    expect(trigger).toHaveBeenCalledWith("change-item", { itemId: id, action: "undo" }, expect.anything());
+  });
+
+  it("approving an item is still refused", async () => {
+    const id = await make({ mode: "shopify", target: { url: "https://example.com/products/b", objectType: "product", objectId: 2 } });
+    await expect(approve(siteId, id, await seen(id))).rejects.toThrow(`REDIRECT:/sites/${siteId}/queue`);
+    expect((await row(id)).status).toBe("pending");
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("undo still checks the session and the owner", async () => {
+    const id = await make();
+    state.user = { id: "intruder", email: "merchant@example.com", emailVerified: true };
+    await expect(undo(siteId, id)).rejects.toThrow("NOT_FOUND");
+    state.user = null;
+    await expect(undo(siteId, id)).rejects.toThrow("REDIRECT:/sign-in");
   });
 });
 

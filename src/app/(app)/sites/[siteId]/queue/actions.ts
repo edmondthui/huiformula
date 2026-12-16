@@ -50,8 +50,8 @@ function back(siteId: string, filters: QueueFilters | undefined, q: string, extr
 /**
  * Session, owner and paid-access re-check for every action. Non-owner: 404. Owner without paid
  * access: back to the (locked) tab. Paused site (over the plan's site limit): actions that make HUI
- * work on the site (approve/apply, refresh, propose) go back with `q=paused`; reject, mark done and
- * undo stay open (`allowPaused`).
+ * work on the site (approve/apply, refresh, propose) go back with `q=paused`; reject and mark done
+ * stay open (`allowPaused`). Undo uses `requireOwner` (no paid check).
  */
 async function requirePaidOwner(siteId: string, allowPaused = false): Promise<{ userId: string }> {
   const user = await getSessionUser(await headers());
@@ -61,6 +61,16 @@ async function requirePaidOwner(siteId: string, allowPaused = false): Promise<{ 
   if (!hasPaidAccess(await getSiteEntitlement(db, user, siteId))) redirect(`/sites/${siteId}/queue`);
   if (site.pausedAt && !allowPaused) redirect(`/sites/${siteId}/queue?q=paused`);
   return { userId: user.id };
+}
+
+/**
+ * Session and owner only, allowed while paused: Undo puts back the owner's earlier value, so it
+ * needs no paid plan (a store whose Shopify plan lapsed can still take HUI's change back).
+ */
+async function requireOwner(siteId: string): Promise<void> {
+  const user = await getSessionUser(await headers());
+  if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/sites/${siteId}/queue`)}`);
+  if (!(await getOwnedSite(db, siteId, user.id))) notFound();
 }
 
 /** The item, when it belongs to this (already owner-checked) site; else 404. */
@@ -185,7 +195,7 @@ export async function refresh(siteId: string, itemId: string, filters?: QueueFil
 }
 
 export async function undo(siteId: string, itemId: string, filters?: QueueFilters): Promise<void> {
-  await requirePaidOwner(siteId, true);
+  await requireOwner(siteId);
   const item = await requireItem(siteId, itemId);
   if (!(await requestUndo(db, item.id))) back(siteId, filters, "not_allowed");
   back(siteId, filters, (await handOff(item.id, "undo")) ? "undoing" : "not_started");

@@ -29,9 +29,10 @@ function back(siteId: string, articleId: string, q?: string): never {
  * Session, owner, paid access and the article for every action. Non-owner, malformed id or another
  * site's article: 404. Owner without paid access: back to the (locked) Articles tab. A paused site:
  * actions that start writing go back with `q=paused`; decisions on existing articles stay open
- * (`allowPaused`).
+ * (`allowPaused`). `needsPlan: false` skips the paid check (Unpublish only takes HUI's own article
+ * out of view, so a store whose Shopify plan lapsed can still do it).
  */
-async function requireArticle(siteId: string, articleId: unknown, allowPaused = false): Promise<string> {
+async function requireArticle(siteId: string, articleId: unknown, allowPaused = false, needsPlan = true): Promise<string> {
   const user = await getSessionUser(await headers());
   const path = typeof articleId === "string" && UUID.test(articleId) ? articlePath(siteId, articleId) : `/sites/${siteId}/articles`;
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(path)}`);
@@ -40,7 +41,7 @@ async function requireArticle(siteId: string, articleId: unknown, allowPaused = 
   if (typeof articleId !== "string" || !UUID.test(articleId)) notFound();
   const [row] = await db.select({ id: articles.id }).from(articles).where(and(eq(articles.id, articleId), eq(articles.siteId, siteId)));
   if (!row) notFound();
-  if (!hasPaidAccess(await getSiteEntitlement(db, user, siteId))) redirect(`/sites/${siteId}/articles`);
+  if (needsPlan && !hasPaidAccess(await getSiteEntitlement(db, user, siteId))) redirect(`/sites/${siteId}/articles`);
   if (site.pausedAt && !allowPaused) back(siteId, row.id, "paused");
   return row.id;
 }
@@ -201,7 +202,7 @@ async function publishedOnWordPress(siteId: string, articleId: string) {
 
 /** Unpublish (WordPress): the post goes to WordPress's trash, then the article back to `ready`. */
 export async function unpublish(siteId: string, articleId: string): Promise<void> {
-  const id = await requireArticle(siteId, articleId, true);
+  const id = await requireArticle(siteId, articleId, true, false);
   if (!(await publishedOnWordPress(siteId, id))) back(siteId, id, "not_unpublishable");
   await handOffPublished(siteId, id, "unpublish", "unpublishing");
 }

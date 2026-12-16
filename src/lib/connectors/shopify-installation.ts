@@ -20,6 +20,7 @@
  */
 import { and, eq, lte, ne } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
+import { afterShopifyLinkChange } from "@/lib/billing/shopify-billing";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
@@ -261,12 +262,16 @@ export async function linkShopifyStore(
     throw err;
   }
   await keepAllowedAutoTypes(db, site.id);
+  // Committed: the site left the Stripe count, and a store already on a plan starts its first audit.
+  await afterShopifyLinkChange(db, site.id);
   return { ok: true };
 }
 
 /**
  * Disconnects a site from its store: no capabilities, automatic types cut. The installation and
- * its tokens stay (the app is still installed), and nothing in the store is touched.
+ * its tokens stay (the app is still installed), and nothing in the store is touched. The owner's
+ * Stripe site limit is then applied again (`afterShopifyLinkChange`). Not for use inside a
+ * transaction: the follow-up must see the committed link.
  */
 export async function unlinkShopifyStore(db: Db, siteId: string, reason?: string): Promise<void> {
   await db
@@ -274,6 +279,8 @@ export async function unlinkShopifyStore(db: Db, siteId: string, reason?: string
     .set({ status: "disconnected", capabilities: [], lastError: reason ?? null })
     .where(and(eq(connections.siteId, siteId), eq(connections.platform, "shopify")));
   await keepAllowedAutoTypes(db, siteId);
+  // Committed: the site is back in the Stripe count, so the plan's site limit applies to it again.
+  await afterShopifyLinkChange(db, siteId);
 }
 
 /**

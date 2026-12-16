@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, articleCapUses, articleTopics, articles, connections, interviewMessages, runSteps, runs, sites, siteWritingProfiles } from "@/lib/db/schema";
+import { aiCredentials, articleCapUses, articleTopics, articles, connections, interviewMessages, runSteps, runs, shopifyInstallations, sites, siteWritingProfiles } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({
@@ -427,6 +427,20 @@ describe("publishing actions", () => {
     const id = await makeArticle({ status: "ready", ...WRITTEN });
     await expect(markPublished(siteId, id)).rejects.toThrow(page(id, "not_markable"));
     expect((await article(id)).status).toBe("ready");
+  });
+
+  it("unpublish works for a Shopify store without a plan; approve and Retry meta don't", async () => {
+    state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "id", status: "active", installedAt: new Date(), billingStatus: "none" });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    const id = await makeArticle({ status: "published", ...WRITTEN, wpPostId: 40, wpPostUrl: "https://example.com/blogs/news/s", publishNote: PARTIAL_PUBLISH_COPY });
+    await expect(unpublish(siteId, id)).rejects.toThrow(page(id, "unpublishing"));
+    expect(trigger).toHaveBeenCalledWith("publish-article", { articleId: id, action: "unpublish" }, expect.anything());
+    trigger.mockClear();
+    await expect(retryMeta(siteId, id)).rejects.toThrow(`REDIRECT:/sites/${siteId}/articles`);
+    const ready = await makeArticle({ status: "ready", ...WRITTEN });
+    await expect(approve(siteId, ready)).rejects.toThrow(`REDIRECT:/sites/${siteId}/articles`);
+    expect(trigger).not.toHaveBeenCalled();
   });
 
   it("checks the owner on every publishing action", async () => {
