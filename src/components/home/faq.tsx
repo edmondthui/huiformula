@@ -16,7 +16,7 @@ const QUESTIONS: { q: string; a: React.ReactNode }[] = [
   },
   {
     q: "Do I need my own AI key?",
-    a: "No. Paid plans start on HUI's free AI model, a free Google Gemini model, so fixes and articles work from day one. For best results, connect a key from the AI provider you prefer and pick the model you want: you pay that provider directly, and HUI never adds a markup.",
+    a: "No. Paid plans start on HUI's free AI model, so fixes and articles work from day one. For best results, connect a key from the AI provider you prefer and pick the model you want: you pay that provider directly, and HUI never adds a markup.",
   },
   {
     q: "Won't AI-written articles hurt my rankings?",

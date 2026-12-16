@@ -64,7 +64,7 @@ describe("/billing/success", () => {
     await db.insert(user).values({ id: "acct", name: "Me", email: "me@example.com", emailVerified: true });
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     const { container } = render(await BillingSuccessContent());
-    expect(screen.getByText(/running on HUI's free AI key, which uses a free Google model\. For best results, add your own AI key/)).toBeTruthy();
+    expect(screen.getByText(/running on HUI's free AI model\. For best results, add your own AI key/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Add your AI key" }).getAttribute("href")).toBe("/account/ai");
     expect(container.innerHTML).not.toContain("AIza-house-key");
   });
@@ -77,7 +77,7 @@ describe("/billing/success", () => {
     await db.insert(aiCredentials).values({ accountId: "acct", provider: "anthropic", model: "m", keyEnc: "x", keyLast4: "1234", validatedAt: new Date() });
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     render(await BillingSuccessContent());
-    expect(screen.queryByText(/HUI's free AI key/)).toBeNull();
+    expect(screen.queryByText(/running on HUI's free AI model/)).toBeNull();
   });
 
   it("another account's active row does not count", async () => {
