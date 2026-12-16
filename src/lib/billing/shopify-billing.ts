@@ -16,7 +16,8 @@ import { readBody } from "@/lib/crawl/read-body";
 import { SHOPIFY_API_VERSION, SHOPIFY_TIMEOUT_MS } from "@/lib/connectors/shopify-client";
 import { CONNECTOR_USER_AGENT } from "@/lib/connectors/wp-client";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, shopifyInstallations, sites } from "@/lib/db/schema";
+import { auditReports, connections, dailyReadouts, runs, shopifyInstallations, sites } from "@/lib/db/schema";
+import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { shopifyPlanActive } from "./entitlement";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
@@ -243,19 +244,31 @@ async function enforceSiteLimitLogged(db: Db, accountId: string): Promise<void> 
 }
 
 /**
- * The site's first audit (the one "Add a site" starts), only when the site never had a run and
- * isn't paused; checked under the same per-account lock "Add a site" takes, so it happens once.
+ * An audit or daily run of the site that read (or may yet read) its pages: any such run except one
+ * whose report or readout says the storefront was locked (STOREFRONT_LOCKED_MESSAGE). A queued or
+ * running audit has no report yet, so it counts.
  */
-async function startFirstAuditOnce(db: Db, siteId: string, accountId: string, now: Date, startAudit: StartAudit | undefined): Promise<void> {
+const pageReadingRun = (siteId: string) => sql`exists (
+  select 1 from ${runs} r
+  where r.site_id = ${siteId} and r.type in ('audit', 'daily')
+    and not exists (select 1 from ${auditReports} ar where ar.run_id = r.id and ar.not_measured @> ${JSON.stringify([{ reason: STOREFRONT_LOCKED_MESSAGE }])}::jsonb)
+    and not exists (select 1 from ${dailyReadouts} dr where dr.run_id = r.id and dr.data -> 'notMeasured' @> ${JSON.stringify([{ reason: STOREFRONT_LOCKED_MESSAGE }])}::jsonb)
+)`;
+
+/**
+ * The site's first audit (the one "Add a site" starts), only when the site never had a run that
+ * read its pages (runs that met a locked storefront don't count, so saving the storefront password
+ * can start it again) and isn't paused; checked under the same per-account lock "Add a site"
+ * takes, so it happens once.
+ */
+export async function startFirstAuditOnce(db: Db, siteId: string, accountId: string, now: Date, startAudit: StartAudit | undefined): Promise<void> {
   const day = utcDay(now);
   const cap = startAudit?.dailyTokenCap ?? 0;
   const queued = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${siteLockKey(accountId)}))`);
     const t = tx as unknown as Db;
-    const [site] = await t.select({ pausedAt: sites.pausedAt }).from(sites).where(eq(sites.id, siteId));
-    if (!site || site.pausedAt !== null) return null;
-    const [any] = await t.select({ id: runs.id }).from(runs).where(eq(runs.siteId, siteId)).limit(1);
-    if (any) return null;
+    const [site] = await t.select({ pausedAt: sites.pausedAt, read: pageReadingRun(siteId).mapWith(Boolean) }).from(sites).where(eq(sites.id, siteId));
+    if (!site || site.pausedAt !== null || site.read) return null;
     return queueFirstAudit(t, siteId, day, cap);
   });
   if (!queued || !startAudit) return;

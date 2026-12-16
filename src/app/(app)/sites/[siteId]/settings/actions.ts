@@ -11,6 +11,8 @@ import { enqueueBuildVoice } from "@/lib/articles/enqueue";
 import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
 import { getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { enforceSiteLimit } from "@/lib/billing/site-limit";
+import { startFirstAuditOnce } from "@/lib/billing/shopify-billing";
+import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enqueue";
 import {
   connectWordPress,
   disconnectWordPress,
@@ -73,10 +75,11 @@ async function requirePaidOwner(siteId: string, pausedFlag: "wp" | "auto" | "voi
  * Session and owner only, for actions that only remove access or re-read a store: no paid check
  * (a store without a plan must still be able to disconnect) and allowed while paused.
  */
-async function requireOwner(siteId: string): Promise<void> {
+async function requireOwner(siteId: string): Promise<{ id: string; email: string; emailVerified: boolean }> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(settingsPath(siteId))}`);
   if (!(await getOwnedSite(db, siteId, user.id))) notFound();
+  return user;
 }
 
 async function storedAutoTypes(siteId: string): Promise<ChangeType[]> {
@@ -217,9 +220,13 @@ const UNLOCK_REFUSED: Record<"wrong_password" | "not_protected" | "error", strin
  * open the store's storefront before it is stored, encrypted. An empty value clears it. Owner and
  * session only: reading a store is not plan-gated, so no paid check and allowed while paused. The
  * password is never returned, logged or put in a URL.
+ *
+ * When a password is stored and the site has paid access but its only audit (or daily) runs met
+ * the locked storefront, its first audit is queued again through the same first-audit path
+ * (`startFirstAuditOnce`): once, and never when an audit already read its pages.
  */
 export async function saveStorefrontPassword(siteId: string, _prev: StorefrontPasswordState, formData: FormData): Promise<StorefrontPasswordState> {
-  await requireOwner(siteId);
+  const user = await requireOwner(siteId);
   const password = formData.get("storefrontPassword");
   if (typeof password !== "string") return { error: "Enter the storefront password." };
   if (password === "") {
@@ -237,6 +244,14 @@ export async function saveStorefrontPassword(siteId: string, _prev: StorefrontPa
     .insert(siteSettings)
     .values({ siteId, storefrontPasswordEnc })
     .onConflictDoUpdate({ target: siteSettings.siteId, set: { storefrontPasswordEnc, updatedAt: new Date() } });
+  try {
+    if (hasPaidAccess(await getSiteEntitlement(db, user, siteId))) {
+      await startFirstAuditOnce(db, siteId, user.id, new Date(), { dailyTokenCap: getDailyTokenCap(), enqueue: enqueueAuditRunFromWeb });
+    }
+  } catch (err) {
+    // The password is saved either way; the next daily check reads the pages.
+    console.error(`storefront first audit failed: ${err instanceof Error ? err.name : "unknown"}`);
+  }
   return { saved: true };
 }
 

@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, connections, runs, shopifyInstallations, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
+import { aiCredentials, auditReports, connections, dailyReadouts, runs, shopifyInstallations, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
+import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
 import { STORY_CAP, VOICE_CAP } from "@/lib/articles/types";
 import { createTestDb } from "../helpers/db";
@@ -41,6 +42,7 @@ vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
 });
 const enqueue = vi.hoisted(() => ({ buildVoice: vi.fn(async () => {}) }));
 vi.mock("@/lib/articles/enqueue", () => ({ enqueueBuildVoice: enqueue.buildVoice }));
+vi.mock("@/lib/free-audit/enqueue", () => ({ enqueueAuditRunFromWeb: async () => {}, getDailyTokenCap: () => 0 }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
@@ -737,6 +739,44 @@ describe("Shopify connection actions", () => {
       await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
       state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
       expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toEqual({ saved: true });
+    });
+
+    const lockedAudit = async (reason = STOREFRONT_LOCKED_MESSAGE) => {
+      const [run] = await db.insert(runs).values({ siteId, type: "audit", mode: "beta", status: "succeeded", tokenBudget: 1 }).returning();
+      await db.insert(auditReports).values({
+        runId: run.id, score: null, partial: true, categoryScores: {}, actionPlan: [],
+        notMeasured: reason ? [{ category: "technical", reason }] : [],
+      });
+      return run.id;
+    };
+    const audits = async () => db.select().from(runs).where(and(eq(runs.siteId, siteId), eq(runs.type, "audit")));
+
+    it("saving the storefront password re-runs a first audit that hit the lock", async () => {
+      const first = await lockedAudit();
+      // A daily check that also met the lock doesn't count as a run that read pages.
+      const [daily] = await db.insert(runs).values({ siteId, type: "daily", mode: "paid", status: "succeeded", tokenBudget: 1 }).returning();
+      await db.insert(dailyReadouts).values({ runId: daily.id, siteId, data: { notMeasured: [{ what: "Site checks", reason: STOREFRONT_LOCKED_MESSAGE }] } });
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toEqual({ saved: true });
+      const after = await audits();
+      expect(after).toHaveLength(2);
+      expect(after.find((r) => r.id !== first)).toMatchObject({ type: "audit", mode: "beta", status: "queued" });
+      // Once: saving again while that audit waits queues nothing more.
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toEqual({ saved: true });
+      expect(await audits()).toHaveLength(2);
+    });
+
+    it("it doesn't re-run when a real audit already exists", async () => {
+      await lockedAudit();
+      await lockedAudit(""); // an audit that read pages
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toEqual({ saved: true });
+      expect(await audits()).toHaveLength(2);
+    });
+
+    it("a site without paid access gets no new audit from a saved password", async () => {
+      await lockedAudit();
+      state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toEqual({ saved: true });
+      expect(await audits()).toHaveLength(1);
     });
 
     it("the saved password never reaches the client", async () => {
