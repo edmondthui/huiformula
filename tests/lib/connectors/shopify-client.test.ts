@@ -216,6 +216,50 @@ describe("shopifyClient", () => {
     expect(err.authFailed).toBe(false);
   });
 
+  it("INTERNAL_SERVER_ERROR with no data is transient, for a query and a mutation", async () => {
+    for (const document of [SHOP_QUERY, "mutation Touch { touch { ok } }"]) {
+      for (const body of [
+        { data: null, errors: [{ message: "Internal error", extensions: { code: "INTERNAL_SERVER_ERROR" } }] },
+        { errors: [{ message: "Internal error", extensions: { code: "INTERNAL_SERVER_ERROR" } }] },
+      ]) {
+        const { shop, client } = setup();
+        shop.setIntercept(() => shop.json(200, body));
+        const err = await thrown(client.query(document));
+        expect(err.transient).toBe(true);
+        expect(err.authFailed).toBe(false);
+        expect(err.code).toBe("INTERNAL_SERVER_ERROR");
+        expect(shop.calls).toHaveLength(1);
+      }
+    }
+  });
+
+  it("errors alongside data are still a failure, not transient", async () => {
+    const { shop, client } = setup();
+    shop.setIntercept(() =>
+      shop.json(200, {
+        data: { shop: { name: "HUI dev test" } },
+        errors: [{ message: "Internal error", extensions: { code: "INTERNAL_SERVER_ERROR" } }],
+      }),
+    );
+    const err = await thrown(client.query(SHOP_QUERY));
+    expect(err.message).toBe("Shopify couldn't run HUI's request.");
+    expect(err.transient).toBe(false);
+    expect(err.code).toBe("INTERNAL_SERVER_ERROR");
+  });
+
+  it("cancels the body of a redirect it refuses", async () => {
+    const { shop, client } = setup();
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    shop.setIntercept(() => new Response(body, { status: 302, headers: { location: "https://elsewhere.example/" } }));
+    expect((await thrown(client.query(SHOP_QUERY))).status).toBe(302);
+    expect(cancelled).toBe(true);
+  });
+
   it("a 200 that isn't JSON is transient", async () => {
     const { shop, client } = setup();
     shop.setIntercept(() => new Response("<html>maintenance</html>", { status: 200 }));

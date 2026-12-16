@@ -242,6 +242,66 @@ describe("getShopifyAccessToken", () => {
   });
 });
 
+describe("a HUI key problem is not the store's fault", () => {
+  const breakKey = () => vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
+
+  it("a token HUI can't decrypt is transient and the store is not marked", async () => {
+    for (const tokenExpiresAt of [new Date(NOW.getTime() + 30 * MINUTE), new Date(NOW.getTime() + MINUTE)]) {
+      await db.delete(connections);
+      await db.delete(shopifyInstallations);
+      await install(shop, { tokenExpiresAt });
+      await link();
+      const before = await installation();
+      breakKey();
+      for (const opts of [{}, { rejected: "shpat_fake_access_0" }]) {
+        const err = await getShopifyAccessToken(db, SHOP, { ...opts, fetch: shop.fetch, now: NOW }).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(ConnectorError);
+        expect((err as ConnectorError).transient).toBe(true);
+        expect((err as ConnectorError).authFailed).toBe(false);
+      }
+      expect(shop.calls).toHaveLength(0);
+      expect(await installation()).toEqual(before);
+      expect((await connection()).status).toBe("active");
+    }
+  });
+
+  it("keepalive with a broken key marks nothing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await install(shop, { refreshExpiresAt: new Date(NOW.getTime() + DAY) });
+    await link();
+    breakKey();
+    await expect(keepShopifyTokensFresh(db, NOW, shop.fetch)).resolves.toEqual({ refreshed: 0, failed: 1 });
+    expect(shop.calls).toHaveLength(0);
+    expect((await installation()).status).toBe("active");
+    expect((await installation()).lastError).toBeNull();
+    expect((await connection()).status).toBe("active");
+  });
+
+  it("a row with no refresh token at all is still the store's to reconnect", async () => {
+    await install(shop, { tokenExpiresAt: null, refreshEnc: null });
+    const err = await getShopifyAccessToken(db, SHOP, { fetch: shop.fetch, now: NOW }).catch((e: unknown) => e);
+    expect((err as ConnectorError).authFailed).toBe(true);
+    expect(shop.calls).toHaveLength(0);
+    expect((await installation()).status).toBe("error");
+  });
+});
+
+describe("a fresh token", () => {
+  it("is read without a transaction, a lock or a request", async () => {
+    await install(shop);
+    const transaction = vi.spyOn(db, "transaction");
+    await expect(getShopifyAccessToken(db, SHOP, { fetch: shop.fetch, now: NOW })).resolves.toBe("shpat_fake_access_0");
+    expect(transaction).not.toHaveBeenCalled();
+    expect(shop.calls).toHaveLength(0);
+    // Near expiry, or after a 401, it goes through the locked path.
+    await getShopifyAccessToken(db, SHOP, { rejected: "shpat_an_older_token", fetch: shop.fetch, now: NOW });
+    expect(transaction).toHaveBeenCalledTimes(1);
+    await getShopifyAccessToken(db, SHOP, { fetch: shop.fetch, now: new Date(NOW.getTime() + 26 * MINUTE) });
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(shop.tokenCalls()).toHaveLength(1);
+  });
+});
+
 describe("markInstallationError", () => {
   it("scrubs both tokens from the stored message", async () => {
     await install(shop);

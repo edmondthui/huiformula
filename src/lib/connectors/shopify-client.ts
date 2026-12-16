@@ -28,6 +28,7 @@ const REDIRECTED_MESSAGE = "Shopify redirected HUI's request.";
 const TOO_LARGE_MESSAGE = "Shopify sent a reply too large for HUI to read.";
 const UNREADABLE_MESSAGE = "Shopify sent a reply HUI couldn't read.";
 const THROTTLED_MESSAGE = "Shopify is limiting HUI's requests right now.";
+const INTERNAL_ERROR_MESSAGE = "Shopify had a problem running HUI's request.";
 const GRAPHQL_ERROR_MESSAGE = "Shopify couldn't run HUI's request.";
 const USER_ERROR_FALLBACK = "Shopify didn't accept this change.";
 
@@ -118,8 +119,8 @@ function waitSeconds(short: number, rate: number, min: number, max: number): num
  * only if that is still the one it holds (another caller may already have refreshed), and
  * retries once. A second 401 is `authFailed`.
  *
- * Throws `ConnectorError`: transient for 429, 5xx, network errors, timeouts and unreadable
- * replies; 403 is neither transient nor `authFailed` (a missing permission or Shopify's IP
+ * Throws `ConnectorError`: transient for 429, 5xx, network errors, timeouts, unreadable replies
+ * and a GraphQL `INTERNAL_SERVER_ERROR` that returned no data; 403 is neither transient nor `authFailed` (a missing permission or Shopify's IP
  * allowlist, not a bad token).
  */
 export function shopifyClient(opts: {
@@ -159,7 +160,11 @@ export function shopifyClient(opts: {
         },
         body,
       });
-      if (res.status >= 300 && res.status < 400) return { status: res.status, text: "", truncated: false };
+      if (res.status >= 300 && res.status < 400) {
+        // Never read, never followed: let the connection go.
+        await res.body?.cancel().catch(() => undefined);
+        return { status: res.status, text: "", truncated: false };
+      }
       const { text, truncated } = await readBody(res, SHOPIFY_MAX_BYTES);
       return { status: res.status, text, truncated };
     } catch (err) {
@@ -224,6 +229,11 @@ export function shopifyClient(opts: {
           bucket = null;
           await sleep(waitSeconds(short, rate, THROTTLE_WAIT_MIN_S, rate > 0 ? THROTTLE_WAIT_MAX_S : THROTTLE_WAIT_MIN_S) * 1000);
           continue;
+        }
+        // Shopify's own fault and nothing ran (no data): worth another try. With data, part of the
+        // request ran, so it stays a failure like every other error.
+        if (codes.includes("INTERNAL_SERVER_ERROR") && (json.data === undefined || json.data === null)) {
+          throw new ShopifyError(INTERNAL_ERROR_MESSAGE, status, "INTERNAL_SERVER_ERROR", { transient: true });
         }
         throw new ShopifyError(GRAPHQL_ERROR_MESSAGE, status, codes.find((c) => c !== null) ?? null);
       }

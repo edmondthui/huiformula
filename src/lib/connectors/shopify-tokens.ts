@@ -26,19 +26,39 @@ export const KEEPALIVE_WINDOW_MS = 30 * 24 * 60 * 60_000;
 
 const MAX_ERROR_LENGTH = 300;
 const BAD_SHOP_MESSAGE = "HUI won't send a request to that store address.";
-/** HUI's own app credentials are missing: nothing about the store is wrong, so it is left as it is. */
-const NOT_CONFIGURED_MESSAGE = "HUI can't reach Shopify right now.";
+/**
+ * HUI's own side is broken (app credentials missing, or a stored token HUI can't decrypt because
+ * of its encryption key): nothing about the store is wrong, so it is left as it is and the
+ * caller may try again.
+ */
+const HUI_SIDE_MESSAGE = "HUI can't reach Shopify right now.";
 
 type Installation = typeof shopifyInstallations.$inferSelect;
 
+/**
+ * The stored secret; null when the row holds none. A blob that is there but won't decrypt is
+ * HUI's key problem, not Shopify's answer: transient, and never a reason to mark the store.
+ */
 function open(enc: string | null, context: string): string | null {
   if (!enc) return null;
   try {
     return decryptSecret(enc, context);
   } catch {
+    throw new ConnectorError(HUI_SIDE_MESSAGE, { transient: true });
+  }
+}
+
+/** For scrubbing only: a secret that can't be read has nothing to scrub against. */
+function openForScrub(enc: string | null, context: string): string | null {
+  try {
+    return enc ? decryptSecret(enc, context) : null;
+  } catch {
     return null;
   }
 }
+
+const expiring = (row: Installation, now: Date) =>
+  !row.tokenExpiresAt || row.tokenExpiresAt.getTime() - now.getTime() <= REFRESH_MARGIN_MS;
 
 const reconnect = () => new ConnectorError(SHOPIFY_RECONNECT_MESSAGE, { authFailed: true });
 
@@ -53,7 +73,8 @@ class RefreshRejected {
 /**
  * One transaction holding the installation row's lock. Returns the stored access token unless
  * `mustRefresh` says otherwise or it has under five minutes left; then it refreshes and stores
- * the rotated pair. Throws `RefreshRejected` when the store has to be reconnected.
+ * the rotated pair. Throws `RefreshRejected` only when the store has to be reconnected: it has
+ * no refresh token, the refresh token's own time is up, or Shopify rejected it.
  */
 async function tokenUnderLock(
   db: Db,
@@ -72,12 +93,12 @@ async function tokenUnderLock(
     if (!row || row.status !== "active") throw new ConnectorError(notConnectedItemMessage("shopify"));
 
     const access = open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain));
-    const expiring = !row.tokenExpiresAt || row.tokenExpiresAt.getTime() - now.getTime() <= REFRESH_MARGIN_MS;
-    if (access !== null && !expiring && !mustRefresh(row, access)) return { token: access, refreshed: false };
+    if (access !== null && !expiring(row, now) && !mustRefresh(row, access)) return { token: access, refreshed: false };
 
     const app = shopifyApp();
-    if (!app) throw new ConnectorError(NOT_CONFIGURED_MESSAGE, { transient: true });
+    if (!app) throw new ConnectorError(HUI_SIDE_MESSAGE, { transient: true });
     const refresh = open(row.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(shopDomain));
+    // No refresh token (with no recorded expiry: a legacy non-expiring token) is treated as broken: the callback always sends `expiring=1`, so HUI never stores one.
     if (refresh === null || (row.refreshExpiresAt && row.refreshExpiresAt.getTime() <= now.getTime())) {
       throw new RefreshRejected(reconnect(), row.refreshEnc);
     }
@@ -136,14 +157,20 @@ export async function getShopifyAccessToken(
   opts: { rejected?: string; fetch?: FetchLike; now?: Date } = {},
 ): Promise<string> {
   const { rejected } = opts;
+  const now = opts.now ?? new Date();
+  if (!isShopDomain(shopDomain)) throw new ConnectorError(BAD_SHOP_MESSAGE);
+  if (rejected === undefined) {
+    // The usual case, without a transaction or a lock: the token is good for a while yet.
+    // Anything else (near expiry, nothing readable) is decided again under the lock.
+    const [row] = await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain));
+    if (!row || row.status !== "active") throw new ConnectorError(notConnectedItemMessage("shopify"));
+    if (!expiring(row, now)) {
+      const access = open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain));
+      if (access !== null) return access;
+    }
+  }
   const { token } = await withRejection(db, shopDomain, () =>
-    tokenUnderLock(
-      db,
-      shopDomain,
-      (_row, access) => rejected !== undefined && access === rejected,
-      opts.fetch ?? safeFetch,
-      opts.now ?? new Date(),
-    ),
+    tokenUnderLock(db, shopDomain, (_row, access) => rejected !== undefined && access === rejected, opts.fetch ?? safeFetch, now),
   );
   return token;
 }
@@ -158,8 +185,8 @@ async function markError(
   if (!row || row.status === "uninstalled") return;
   if (only && row.refreshEnc !== only.refreshEnc) return;
   const secrets = [
-    open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain)),
-    open(row.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(shopDomain)),
+    openForScrub(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain)),
+    openForScrub(row.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(shopDomain)),
   ].filter((s): s is string => s !== null);
   const lastError =
     sanitizeError(message, secrets).replace(/\s+/g, " ").trim().slice(0, MAX_ERROR_LENGTH) || connectionStoppedMessage("shopify");
