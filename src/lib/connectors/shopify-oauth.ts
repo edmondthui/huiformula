@@ -43,6 +43,19 @@ export function isShopDomain(shop: string): boolean {
   return typeof shop === "string" && shop.length <= MAX_SHOP_LENGTH && SHOP_RE.test(shop);
 }
 
+/** The shop trimmed and lowercased when it is a myshopify domain; otherwise null. */
+export function normalizeShop(s: string | null | undefined): string | null {
+  if (typeof s !== "string") return null;
+  const shop = s.trim().toLowerCase();
+  return isShopDomain(shop) ? shop : null;
+}
+
+/** Replay guard for a signed query: `timestamp` (integer seconds) within `maxSkewSec` of now, either side. */
+export function isFreshShopifyTimestamp(timestamp: string | null, now: Date, maxSkewSec = 300): boolean {
+  if (!timestamp || !/^\d{1,12}$/.test(timestamp)) return false;
+  return Math.abs(Math.floor(now.getTime() / 1000) - Number(timestamp)) <= maxSkewSec;
+}
+
 /** Splits the scope string exactly as Shopify returns it (comma separated) into names. */
 export function parseScopes(s: string): string[] {
   return s
@@ -150,6 +163,8 @@ export function buildShopifyAuthorizeUrl(shop: string, clientId: string, redirec
 export interface ShopifyTokens {
   accessToken: string;
   refreshToken: string;
+  /** Shopify's `scope` value exactly as returned: what `shopify_installations.scopes` stores. */
+  scope: string;
   scopes: string[];
   accessExpiresAt: Date;
   refreshExpiresAt: Date;
@@ -184,7 +199,7 @@ async function tokenRequest(
   try {
     body = (await res.json()) as Record<string, unknown>;
   } catch {
-    throw new ConnectorError(NO_REFRESHABLE_TOKEN, { authFailed: true });
+    throw new ConnectorError(TRANSIENT_MESSAGE, { transient: true });
   }
   const accessToken = body.access_token;
   const refreshToken = body.refresh_token;
@@ -199,6 +214,7 @@ async function tokenRequest(
   ) {
     throw new ConnectorError(NO_REFRESHABLE_TOKEN, { authFailed: true });
   }
+  const rawScope = typeof body.scope === "string" ? body.scope : "";
   const refreshIn =
     typeof body.refresh_token_expires_in === "number" && body.refresh_token_expires_in > 0
       ? body.refresh_token_expires_in
@@ -206,7 +222,8 @@ async function tokenRequest(
   return {
     accessToken,
     refreshToken,
-    scopes: parseScopes(typeof body.scope === "string" ? body.scope : ""),
+    scope: rawScope,
+    scopes: parseScopes(rawScope),
     accessExpiresAt: new Date(now.getTime() + expiresIn * 1000),
     refreshExpiresAt: new Date(now.getTime() + refreshIn * 1000),
   };

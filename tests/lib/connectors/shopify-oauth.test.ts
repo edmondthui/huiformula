@@ -5,7 +5,9 @@ import { ConnectorError } from "@/lib/connectors/types";
 import {
   buildShopifyAuthorizeUrl,
   exchangeShopifyCode,
+  isFreshShopifyTimestamp,
   isShopDomain,
+  normalizeShop,
   missingScopes,
   openShopifyState,
   openStorePass,
@@ -174,6 +176,7 @@ describe("token calls", () => {
     expect(t).toEqual({
       accessToken: "shpat_new",
       refreshToken: "shprt_new",
+      scope: "write_products,write_content,write_files",
       scopes: ["write_products", "write_content", "write_files"],
       accessExpiresAt: new Date(now.getTime() + 3600_000),
       refreshExpiresAt: new Date(now.getTime() + 7_776_000_000),
@@ -240,5 +243,42 @@ describe("scopes", () => {
     expect(missingScopes(["write_products", "write_content"])).toEqual(["write_files"]);
     expect(missingScopes(["write_products", "write_content", "write_files", "read_orders"])).toEqual([]);
     expect(missingScopes([])).toEqual(["write_products", "write_content", "write_files"]);
+  });
+});
+
+describe("replay window", () => {
+  const now = new Date("2026-12-15T10:00:00Z");
+  const sec = Math.floor(now.getTime() / 1000);
+  it("accepts a fresh timestamp and rejects stale, future, missing and garbage", () => {
+    expect(isFreshShopifyTimestamp(String(sec - 10), now)).toBe(true);
+    expect(isFreshShopifyTimestamp(String(sec + 10), now)).toBe(true);
+    expect(isFreshShopifyTimestamp(String(sec - 301), now)).toBe(false);
+    expect(isFreshShopifyTimestamp(String(sec + 301), now)).toBe(false);
+    expect(isFreshShopifyTimestamp(null, now)).toBe(false);
+    expect(isFreshShopifyTimestamp("", now)).toBe(false);
+    for (const g of ["abc", "1.5", "-5", "1e9", String(sec) + "x"]) expect(isFreshShopifyTimestamp(g, now)).toBe(false);
+  });
+});
+
+describe("normalizeShop", () => {
+  it("lowercases and trims a valid shop, null otherwise", () => {
+    expect(normalizeShop("A1.myshopify.com")).toBe("a1.myshopify.com");
+    expect(normalizeShop(" Hui-Dev.MyShopify.com ")).toBe("hui-dev.myshopify.com");
+    expect(normalizeShop("a.myshopify.com.evil.com")).toBeNull();
+    expect(normalizeShop(null)).toBeNull();
+  });
+});
+
+describe("token response details", () => {
+  const now = new Date("2026-12-15T10:00:00Z");
+  it("keeps Shopify's raw scope string next to the parsed list", async () => {
+    const t = await exchangeShopifyCode(SHOP, "c", APP, async () =>
+      json({ access_token: "a", refresh_token: "r", expires_in: 3600, scope: "write_products, write_content" }), now);
+    expect(t.scope).toBe("write_products, write_content");
+    expect(t.scopes).toEqual(["write_products", "write_content"]);
+  });
+  it("a 200 that is not JSON is transient, not authFailed", async () => {
+    const err = await exchangeShopifyCode(SHOP, "c", APP, async () => new Response("<html>", { status: 200 }), now).catch((e) => e);
+    expect(err).toMatchObject({ transient: true, authFailed: false });
   });
 });
