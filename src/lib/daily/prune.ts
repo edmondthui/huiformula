@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
 import { refreshStaleShopifyBilling } from "@/lib/billing/shopify-billing";
+import { warnShopifyEnvOnce } from "@/lib/connectors/shopify-env";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { refreshShopifyConnection, SHOPIFY_RECHECK_LIMIT } from "@/lib/connectors/shopify-installation";
 import { keepShopifyTokensFresh } from "@/lib/connectors/shopify-tokens";
@@ -255,6 +256,7 @@ export async function shopifyDaily(
   now: Date,
   fetch: FetchLike = safeFetch,
 ): Promise<{ refreshed: number; failed: number; checked: number; billingChecked: number; billingFailed: number }> {
+  warnShopifyEnvOnce(process.env, "worker");
   const { refreshed, failed } = await keepShopifyTokensFresh(db, now, fetch);
   const due = await db
     .select({ siteId: connections.siteId })
