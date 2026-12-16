@@ -3,16 +3,19 @@
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
+import { authDestination } from "@/lib/safe-redirect";
 import { PAGE_PAD } from "@/components/ui/page-spacing";
 
 export function VerifyPanel() {
   const params = useSearchParams();
   const email = params.get("email") ?? "";
   const url = params.get("url");
+  const next = params.get("next");
   const [state, setState] = useState<"idle" | "sent" | "error">("idle");
 
   async function resend() {
-    const callbackURL = url ? `/start?url=${encodeURIComponent(url)}` : "/dashboard";
+    // Same return as the sign-up form: the audit url first, else a safe same-site `next`.
+    const callbackURL = authDestination(url, next);
     const res = await authClient.sendVerificationEmail({ email, callbackURL });
     setState(res.error ? "error" : "sent");
   }

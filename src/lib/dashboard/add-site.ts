@@ -15,7 +15,7 @@ export { BETA_MAX_SITES } from "@/lib/billing/plans";
 
 export type AddSiteDecision =
   | { kind: "started"; siteId: string; runId: string }
-  /** Added from a Shopify store pass for an account HUI doesn't pay an audit for: the site, no run. */
+  /** Added from a Shopify store pass: the site only, no audit on HUI's key. */
   | { kind: "added"; siteId: string }
   | { kind: "queued"; siteId: string; runId: string }
   | { kind: "denied"; reason: "no_plan" | "email_unverified" | "invalid_url" | "already_added" | "confirm_extra_site"; siteId?: string }
@@ -43,9 +43,10 @@ export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason
  * the store pass; here the store must be installed and the address must be its primary domain or
  * its myshopify address (else `invalid_url`). The account needs no plan for it and the site is
  * outside the Stripe site count (it is billed by Shopify), so `no_plan`, `site_limit` and the
- * Agency extra-site charge don't apply; the duplicate check under the lock still does. The first
- * audit runs on HUI's key only for an account that has a plan or beta access; otherwise the site
- * waits for its daily check.
+ * Agency extra-site charge don't apply; the duplicate check under the lock still does. It never
+ * starts an audit on HUI's key, whatever the account's plan (`{ kind: "added" }`, no run, no spend
+ * reserved): the store's own Shopify plan pays for this site, and its first audit comes once that
+ * plan is active.
  */
 export async function addSite(args: {
   db: Db;
@@ -103,8 +104,8 @@ export async function addSite(args: {
       .insert(sites)
       .values({ accountId: user.id, url: target.startUrl, domain: target.domain, createdAt: now })
       .returning({ id: sites.id });
-    // No audit on HUI's own key for an account that pays HUI nothing (a Shopify-only merchant).
-    if (entitlement.source === "none") return { siteId: site.id, runId: null, reserved: false, billedExtra: false };
+    // Never an audit on HUI's own key for a site added from a store pass.
+    if (viaShopify) return { siteId: site.id, runId: null, reserved: false, billedExtra: false };
     const [run] = await tx
       .insert(runs)
       .values({ siteId: site.id, type: "audit", mode: "beta", status: "queued", tokenBudget: BETA_TOKEN_BUDGET })

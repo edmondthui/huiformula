@@ -4,17 +4,11 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
-import { safeRedirectPath } from "@/lib/safe-redirect";
+import { authDestination as destination } from "@/lib/safe-redirect";
 import { PAGE_PAD } from "@/components/ui/page-spacing";
 
 const input =
   "h-11 w-full rounded-full border border-ink-600 bg-ink-950/60 px-4 text-base text-fog-100 outline-none transition-colors placeholder:text-fog-600 focus:border-accent-500/60 focus-visible:outline-none";
-
-/** Where the browser lands after verifying/signing in: the auto-request page, or a safe same-site path. */
-function destination(url: string | null, next: string | null): string {
-  if (url) return `/start?url=${encodeURIComponent(url)}`;
-  return safeRedirectPath(next, "/dashboard");
-}
 
 /**
  * `googleEnabled` comes from the server page (Google OAuth configured); the button is only
@@ -37,7 +31,8 @@ export function AuthForm({ mode, googleEnabled = false }: { mode: "sign-up" | "s
     setBusy(true);
     setError("");
     const callbackURL = destination(url, next);
-    const verifyHref = `/verify?email=${encodeURIComponent(email)}${url ? `&url=${encodeURIComponent(url)}` : ""}`;
+    // The verify page carries the same return as `carry`, so a resent email lands in the same place.
+    const verifyHref = `/verify?email=${encodeURIComponent(email)}${carry ? `&${carry.slice(1)}` : ""}`;
     const res = signUp
       ? await authClient.signUp.email({ email, password, name: email.split("@")[0] || "HUI user", callbackURL })
       : await authClient.signIn.email({ email, password, callbackURL });

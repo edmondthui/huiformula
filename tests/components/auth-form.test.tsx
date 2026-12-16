@@ -3,13 +3,22 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthForm } from "@/components/auth-form";
 
+const push = vi.fn();
+const signUpEmail = vi.fn<(o: { email: string; password: string; name: string; callbackURL: string }) => Promise<{ data: object; error: null }>>(async () => ({ data: {}, error: null }));
 const social = vi.fn<(o: { provider: string; callbackURL: string }) => Promise<{ data: null; error: null }>>(async () => ({ data: null, error: null }));
-vi.mock("@/lib/auth/client", () => ({ authClient: { signIn: { social: (o: { provider: string; callbackURL: string }) => social(o) } } }));
+vi.mock("@/lib/auth/client", () => ({
+  authClient: {
+    signIn: { social: (o: { provider: string; callbackURL: string }) => social(o) },
+    signUp: { email: (o: { email: string; password: string; name: string; callbackURL: string }) => signUpEmail(o) },
+  },
+}));
 let search = new URLSearchParams();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), useSearchParams: () => search }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }), useSearchParams: () => search }));
 
 beforeEach(() => {
   social.mockClear();
+  push.mockClear();
+  signUpEmail.mockClear();
   search = new URLSearchParams();
 });
 
@@ -61,5 +70,17 @@ describe("AuthForm legal consent", () => {
   it("puts the consent line outside the email form, so it also covers the Google button", () => {
     render(<AuthForm mode="sign-up" googleEnabled />);
     expect(screen.getByText(/you agree to the/).closest("form")).toBeNull();
+  });
+});
+
+describe("AuthForm sign-up with next", () => {
+  it("sends the verify page the next path, so a resent email returns there too", async () => {
+    search = new URLSearchParams({ next: "/shopify/link" });
+    render(<AuthForm mode="sign-up" />);
+    await userEvent.type(screen.getByLabelText("Email"), "m@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "a-long-password-1");
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(signUpEmail).toHaveBeenCalledWith(expect.objectContaining({ callbackURL: "/shopify/link" }));
+    expect(push).toHaveBeenCalledWith(`/verify?email=${encodeURIComponent("m@example.com")}&next=${encodeURIComponent("/shopify/link")}`);
   });
 });

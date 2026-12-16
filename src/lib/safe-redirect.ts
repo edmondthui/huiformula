@@ -17,3 +17,12 @@ export function safeRedirectPath(next: string | null | undefined, fallback: stri
   if (url.origin !== BASE || url.pathname.startsWith("//")) return fallback;
   return `${url.pathname}${url.search}${url.hash}`;
 }
+
+/**
+ * Where the browser lands after signing in or verifying an email: the free-audit auto-request
+ * page when there is an audit `url`, else `next` as a safe same-site path, else the dashboard.
+ */
+export function authDestination(url: string | null, next: string | null): string {
+  if (url) return `/start?url=${encodeURIComponent(url)}`;
+  return safeRedirectPath(next, "/dashboard");
+}

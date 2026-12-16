@@ -265,8 +265,19 @@ describe("addSite (via a Shopify store pass)", () => {
     await db.insert(sites).values({ accountId: payer.id, url: "https://s0.com", domain: "s0.com" });
     expect(await add({ user: payer, rawUrl: "s1.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 1 });
     const d = await addVia({ user: payer });
-    expect(["started", "queued"]).toContain(d.kind);
+    expect(d.kind).toBe("added");
     expect((await db.select().from(sites).where(eq(sites.accountId, payer.id))).length).toBe(2);
+    // Never an audit on HUI's key from the link page, whatever the account pays for.
+    expect(await db.select().from(runs)).toHaveLength(0);
+    expect(await db.select().from(platformSpendDaily)).toHaveLength(0);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a beta account adding its store's domain gets no audit on HUI's key either", async () => {
+    const d = await addVia({ user });
+    expect(d.kind).toBe("added");
+    expect(await db.select().from(runs)).toHaveLength(0);
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
   it("still dedupes by domain, and needs a verified email", async () => {
