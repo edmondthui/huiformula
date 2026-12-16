@@ -188,6 +188,8 @@ export async function disconnectWp(siteId: string): Promise<void> {
  */
 export async function disconnectShopifyAction(siteId: string): Promise<void> {
   await requireOwner(siteId);
+  // A site with no live Shopify link (a stale form, or a WordPress site) has nothing to disconnect.
+  if (!(await hasLiveShopifyLink(db, siteId))) redirect(settingsPath(siteId));
   await unlinkShopifyStore(db, siteId);
   redirect(`${settingsPath(siteId)}?shopify=disconnected`);
 }

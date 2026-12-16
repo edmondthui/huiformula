@@ -559,6 +559,15 @@ describe("saveStorefrontPassword without a Shopify store", () => {
   });
 });
 
+describe("disconnectShopifyAction on a site without a Shopify link", () => {
+  it("changes nothing and says nothing about Shopify", async () => {
+    await expect(connectWp(siteId, {}, form())).rejects.toThrow(settings("wp=connected"));
+    const before = await conn();
+    await expect(disconnectShopifyAction(siteId)).rejects.toThrow(new RegExp(`^REDIRECT:/sites/${siteId}/settings$`));
+    expect(await conn()).toEqual(before);
+  });
+});
+
 describe("Shopify connection actions", () => {
   const SHOP = "hui-dev-test.myshopify.com";
   let shop: FakeShopify;
