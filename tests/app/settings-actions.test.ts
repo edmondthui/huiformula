@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   user: null as { id: string; email: string; emailVerified: boolean } | null,
   fetch: null as unknown,
   shopFetch: null as unknown,
+  storefrontFetch: null as unknown,
   cookies: new Map<string, { value: string; opts: Record<string, unknown> }>(),
 }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
@@ -27,11 +28,15 @@ vi.mock("@/lib/connectors/wp-authorize", async (importOriginal) => {
   const orig = await importOriginal<typeof import("@/lib/connectors/wp-authorize")>();
   return { ...orig, findAuthorizeEndpoint: (wpUrl: string) => orig.findAuthorizeEndpoint(wpUrl, state.fetch as FetchLike) };
 });
-// Shopify requests go to the fake store; nothing else is routed there.
+// Shopify requests go to the fake store, the storefront's to the fake storefront; nothing else is routed there.
 vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
   const orig = await importOriginal<typeof import("@/lib/crawl/safe-fetch")>();
-  const safeFetch: FetchLike = (url, init) =>
-    new URL(url).hostname.endsWith(".myshopify.com") ? (state.shopFetch as FetchLike)(url, init) : orig.safeFetch(url, init);
+  const safeFetch: FetchLike = (url, init) => {
+    const host = new URL(url).hostname;
+    if (host.endsWith(".myshopify.com")) return (state.shopFetch as FetchLike)(url, init);
+    if (host === "shop.example" && state.storefrontFetch) return (state.storefrontFetch as FetchLike)(url, init);
+    return orig.safeFetch(url, init);
+  };
   return { ...orig, safeFetch };
 });
 const enqueue = vi.hoisted(() => ({ buildVoice: vi.fn(async () => {}) }));
@@ -59,11 +64,17 @@ import {
   disconnectWp,
   rebuildVoice,
   saveAutoTypes,
+  saveStorefrontPassword,
   saveVoiceStory,
   saveWritingSettings,
   startWpConnect,
 } from "@/app/(app)/sites/[siteId]/settings/actions";
-import { SHOPIFY_FIRST_MESSAGE } from "@/lib/connectors/connections";
+import { getConnectionSummary, SHOPIFY_FIRST_MESSAGE } from "@/lib/connectors/connections";
+import { ConnectionCard } from "@/components/site/connection-card";
+import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { fakeStorefront, type FakeStorefront } from "../helpers/fake-storefront";
 import { linkShopifyStore, saveInstallation } from "@/lib/connectors/shopify-installation";
 import type { ShopifyTokens } from "@/lib/connectors/shopify-oauth";
 import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
@@ -97,6 +108,7 @@ beforeEach(async () => {
   wp.addPost({ id: 1, slug: "hello", content: "<p>Hi</p>" });
   state.fetch = wp.fetch;
   state.cookies.clear();
+  state.storefrontFetch = null;
   const [s, o] = await db
     .insert(sites)
     .values([
@@ -521,6 +533,29 @@ describe("rebuildVoice", () => {
   });
 });
 
+const storefrontForm = (password: string) => {
+  const fd = new FormData();
+  fd.set("storefrontPassword", password);
+  return fd;
+};
+const storedStorefrontPassword = async (id = siteId) =>
+  (await db.select().from(siteSettings).where(eq(siteSettings.siteId, id)))[0]?.storefrontPasswordEnc ?? null;
+
+describe("saveStorefrontPassword without a Shopify store", () => {
+  it("a site without a Shopify connection cannot save one", async () => {
+    const sf = fakeStorefront();
+    state.storefrontFetch = sf.fetch;
+    expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toEqual({
+      error: "A storefront password is only used for a site connected to a Shopify store.",
+    });
+    // A WordPress site is no different.
+    await expect(connectWp(siteId, {}, form())).rejects.toThrow(settings("wp=connected"));
+    expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toMatchObject({ error: expect.any(String) });
+    expect(sf.calls).toHaveLength(0);
+    expect(await storedStorefrontPassword()).toBeNull();
+  });
+});
+
 describe("Shopify connection actions", () => {
   const SHOP = "hui-dev-test.myshopify.com";
   let shop: FakeShopify;
@@ -605,5 +640,85 @@ describe("Shopify connection actions", () => {
     await expect(disconnectWp(siteId)).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
     expect(await conn()).toMatchObject({ platform: "shopify", status: "active" });
     expect(await autoTypes()).toEqual(["seo_title"]);
+  });
+
+  describe("saveStorefrontPassword", () => {
+    let sf: FakeStorefront;
+    beforeEach(() => {
+      sf = fakeStorefront({ host: "shop.example" });
+      state.storefrontFetch = sf.fetch;
+    });
+
+    it("checks the password against the storefront, then stores it encrypted", async () => {
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toEqual({ saved: true });
+      const enc = await storedStorefrontPassword();
+      expect(enc).not.toBeNull();
+      expect(enc).not.toContain(sf.store.password);
+      expect(decryptSecret(enc!, SECRET_CONTEXT.storefrontPassword(siteId))).toBe(sf.store.password);
+      // Only the store's own storefront host was asked; the automatic types are untouched.
+      expect(new Set(sf.calls.map((c) => c.host))).toEqual(new Set(["shop.example"]));
+      expect(await autoTypes()).toEqual(["seo_title"]);
+    });
+
+    it("a wrong password is reported and nothing is stored", async () => {
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm("not it"))).toEqual({ error: "That password didn't open the storefront." });
+      expect(await storedStorefrontPassword()).toBeNull();
+      // A saved password stays as it was after a wrong one.
+      await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password));
+      const before = await storedStorefrontPassword();
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm("not it"))).toEqual({ error: "That password didn't open the storefront." });
+      expect(await storedStorefrontPassword()).toBe(before);
+    });
+
+    it("a storefront that isn't locked, or can't be reached, stores nothing", async () => {
+      sf.store.locked = false;
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm("anything"))).toEqual({
+        error: "Your storefront isn't behind a password, so HUI doesn't need one.",
+      });
+      sf.store.locked = true;
+      sf.store.down = true;
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toEqual({
+        error: "HUI couldn't reach your storefront to check the password. Try again in a few minutes.",
+      });
+      expect(await storedStorefrontPassword()).toBeNull();
+    });
+
+    it("refuses an over-long or missing value without asking the storefront", async () => {
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm("x".repeat(201)))).toEqual({ error: "That password is too long." });
+      expect(await saveStorefrontPassword(siteId, {}, new FormData())).toEqual({ error: "Enter the storefront password." });
+      expect(sf.calls).toHaveLength(0);
+    });
+
+    it("an empty value clears it", async () => {
+      await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password));
+      sf.calls.length = 0;
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm(""))).toEqual({ saved: false });
+      expect(await storedStorefrontPassword()).toBeNull();
+      expect(sf.calls).toHaveLength(0);
+    });
+
+    it("owner and session only: another account is a 404; allowed while paused and without a plan", async () => {
+      await expect(saveStorefrontPassword(otherSiteId, {}, storefrontForm(sf.store.password))).rejects.toThrow("NOT_FOUND");
+      state.user = null;
+      await expect(saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).rejects.toThrow("REDIRECT:/sign-in");
+      expect(sf.calls).toHaveLength(0);
+      await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
+      state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+      expect(await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password))).toEqual({ saved: true });
+    });
+
+    it("the saved password never reaches the client", async () => {
+      const result = await saveStorefrontPassword(siteId, {}, storefrontForm(sf.store.password));
+      const enc = (await storedStorefrontPassword())!;
+      const summary = await getConnectionSummary(db, siteId);
+      expect(summary).toMatchObject({ platform: "shopify", storefrontPasswordSaved: true });
+      const html = renderToStaticMarkup(createElement(ConnectionCard, { siteId, siteUrl: "https://shop.example/", summary }));
+      expect(html).toContain("Storefront password saved");
+      for (const leaked of [JSON.stringify(result), JSON.stringify(summary), html]) {
+        expect(leaked).not.toContain(sf.store.password);
+        expect(leaked).not.toContain(enc);
+        expect(leaked).not.toContain(sf.cookie);
+      }
+    });
   });
 });

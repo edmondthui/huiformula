@@ -28,6 +28,8 @@ import {
   WP_AUTH_TTL_SECONDS,
   wpCallbackUrl,
 } from "@/lib/connectors/wp-authorize";
+import { storefrontOrigin, unlockStorefront } from "@/lib/crawl/storefront-password";
+import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import { getOwnedSite } from "@/lib/dashboard/owned-site";
 import { db } from "@/lib/db/client";
 import { connections, runs, siteSettings, sites } from "@/lib/db/schema";
@@ -193,6 +195,47 @@ export async function checkShopifyAction(siteId: string): Promise<void> {
   await requireOwner(siteId);
   await refreshShopifyConnection(db, siteId);
   redirect(`${settingsPath(siteId)}?shopify=checked`);
+}
+
+/** What the storefront password form shows. Never holds the password. */
+export interface StorefrontPasswordState {
+  error?: string;
+  saved?: boolean;
+}
+
+const UNLOCK_REFUSED: Record<"wrong_password" | "not_protected" | "error", string> = {
+  wrong_password: "That password didn't open the storefront.",
+  not_protected: "Your storefront isn't behind a password, so HUI doesn't need one.",
+  error: "HUI couldn't reach your storefront to check the password. Try again in a few minutes.",
+};
+
+/**
+ * useActionState action (bind `siteId`): the password of a password-protected Shopify storefront,
+ * so the crawl can read its pages. Only for a site linked to a Shopify store; the password must
+ * open the store's storefront before it is stored, encrypted. An empty value clears it. Owner and
+ * session only: reading a store is not plan-gated, so no paid check and allowed while paused. The
+ * password is never returned, logged or put in a URL.
+ */
+export async function saveStorefrontPassword(siteId: string, _prev: StorefrontPasswordState, formData: FormData): Promise<StorefrontPasswordState> {
+  await requireOwner(siteId);
+  const password = formData.get("storefrontPassword");
+  if (typeof password !== "string") return { error: "Enter the storefront password." };
+  if (password === "") {
+    await db.update(siteSettings).set({ storefrontPasswordEnc: null, updatedAt: new Date() }).where(eq(siteSettings.siteId, siteId));
+    return { saved: false };
+  }
+  if (password.length > MAX_PASSWORD) return { error: "That password is too long." };
+  const store = await storefrontOrigin(db, siteId);
+  if (!store) return { error: "A storefront password is only used for a site connected to a Shopify store." };
+
+  const unlock = await unlockStorefront(store.origin, password);
+  if (!unlock.ok) return { error: UNLOCK_REFUSED[unlock.reason] };
+  const storefrontPasswordEnc = encryptSecret(password, SECRET_CONTEXT.storefrontPassword(siteId));
+  await db
+    .insert(siteSettings)
+    .values({ siteId, storefrontPasswordEnc })
+    .onConflictDoUpdate({ target: siteSettings.siteId, set: { storefrontPasswordEnc, updatedAt: new Date() } });
+  return { saved: true };
 }
 
 /**

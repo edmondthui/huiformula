@@ -8,6 +8,8 @@ import { AuditRunError, ROBOTS_BLOCKED_REASON, isRetryableError, recordRunFailur
 import { categoryScore } from "@/lib/audit/score";
 import type { Category, Finding } from "@/lib/audit/types";
 import type { crawlSite } from "@/lib/crawl/crawler";
+import type { FetchLike } from "@/lib/crawl/safe-fetch";
+import { crawlStorefront, STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import type { PageSnapshot } from "@/lib/crawl/types";
 import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
@@ -32,6 +34,8 @@ export interface DailyDeps {
   claimId?: string;
   /** False while Trigger will retry a retryable error: the run then stays `running`. Default true. */
   isFinalAttempt?: boolean;
+  /** Test seam: the fetch that unlocks a password-protected Shopify storefront. Default `safeFetch`. */
+  storefrontFetch?: FetchLike;
 }
 
 export { DAILY_RUN_PAUSED_MESSAGE };
@@ -124,11 +128,17 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
   const state = await loadPageState(db, site.id);
   const baseline = state.size === 0;
   const full = baseline || isFullCrawlDay(site.id, localDate);
-  const crawl = await deps.crawl(site.url, { maxPages: DAILY_MAX_PAGES, conditional: !full, previous: state });
+  const { crawl, locked } = await crawlStorefront(
+    db,
+    site,
+    { maxPages: DAILY_MAX_PAGES, conditional: !full, previous: state },
+    deps.crawl,
+    deps.storefrontFetch,
+  );
   // R13: zero 2xx pages without a block (5xx, DNS, timeout, TLS) is an outage, not a site with no pages.
-  // R15: robots.txt disallowing HUIbot is a block, not an outage.
-  const robotsBlocked = !crawl.blocked && crawl.robotsTxt.blocksAll;
-  const reachability: DailyReadout["reachability"] = crawl.blocked || robotsBlocked
+  // R15: robots.txt disallowing HUIbot is a block, not an outage. A storefront behind a password is a block too.
+  const robotsBlocked = !locked && !crawl.blocked && crawl.robotsTxt.blocksAll;
+  const reachability: DailyReadout["reachability"] = locked || crawl.blocked || robotsBlocked
     ? "blocked"
     : crawl.pages.some(is2xx)
       ? "ok"
@@ -145,7 +155,14 @@ async function runDaily(runId: string, deps: DailyDeps, claimId: string, secrets
 
   if (blocked) {
     // Nothing was measured: no diff, no checks, no removed pages, page state left as it was.
-    notMeasured.push({ what: "Site checks", reason: robotsBlocked ? ROBOTS_BLOCKED_REASON : reachability === "blocked" ? CRAWL_BLOCKED_REASON : SITE_UNREACHABLE_REASON });
+    const reason = locked
+      ? STOREFRONT_LOCKED_MESSAGE
+      : robotsBlocked
+        ? ROBOTS_BLOCKED_REASON
+        : reachability === "blocked"
+          ? CRAWL_BLOCKED_REASON
+          : SITE_UNREACHABLE_REASON;
+    notMeasured.push({ what: "Site checks", reason });
   } else {
     const before = new Map([...state].map(([url, s]) => [url, s.snapshot]));
     // A baseline has nothing to compare with: every page would be "new".

@@ -3,7 +3,7 @@
  * reporting on either platform's without a secret. Shopify linking lives in
  * `shopify-installation.ts`.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
@@ -80,6 +80,8 @@ export interface ShopifySummary {
    * its handle, and Shopify's plan page for the store (null when the app handle is unset).
    */
   plan: { status: "active" | "none"; handle: string | null; manageUrl: string | null };
+  /** True when a storefront password is stored for the site. The password itself never leaves the server. */
+  storefrontPasswordSaved?: boolean;
 }
 
 /** A site's connection as Settings shows it. No field holds a secret. */
@@ -420,6 +422,10 @@ export async function getConnectionSummary(db: Db, siteId: string): Promise<Conn
           .from(shopifyInstallations)
           .where(eq(shopifyInstallations.shopDomain, shopDomain))
       : [];
+    const [settings] = await db
+      .select({ saved: sql<boolean>`${siteSettings.storefrontPasswordEnc} is not null` })
+      .from(siteSettings)
+      .where(eq(siteSettings.siteId, siteId));
     return {
       platform: "shopify",
       status: row.status,
@@ -434,6 +440,7 @@ export async function getConnectionSummary(db: Db, siteId: string): Promise<Conn
         handle: install?.billingPlan ?? null,
         manageUrl: shopifyPlanPageUrl(shopDomain),
       },
+      storefrontPasswordSaved: settings?.saved === true,
     };
   }
   return {

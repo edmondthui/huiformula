@@ -1,0 +1,228 @@
+import { eq } from "drizzle-orm";
+import { isShopDomain } from "@/lib/connectors/shopify-oauth";
+import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import type { Db } from "@/lib/db/client";
+import { connections, shopifyInstallations, siteSettings } from "@/lib/db/schema";
+import { DEFAULT_UA, type CrawlOptions, type CrawlResult, type crawlSite } from "./crawler";
+import { readBody } from "./read-body";
+import { safeFetch, type FetchLike } from "./safe-fetch";
+import { normalizeInputUrl } from "./url";
+
+/** The run's notice when a Shopify storefront is behind a password HUI doesn't have (or that stopped working). */
+export const STOREFRONT_LOCKED_MESSAGE =
+  "This store's storefront is behind a password. Enter the storefront password (Shopify admin → Online Store → Preferences) so HUI can read your pages.";
+
+const UNLOCK_TIMEOUT_MS = 20_000;
+const MAX_PAGE_BYTES = 200_000;
+const PLAIN_HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+/** Signs of a CAPTCHA or bot challenge in place of the password form. HUI never tries to get past one. */
+const CHALLENGE_MARKERS = ["/challenge", "g-recaptcha", "h-captcha", "hcaptcha", "cf-chl", "challenge-platform"];
+
+export type UnlockResult = { ok: true; cookie: string } | { ok: false; reason: "wrong_password" | "not_protected" | "error" };
+
+const pathOf = (url: string): string | null => {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return null;
+  }
+};
+
+/** True when `finalUrl` is the storefront's password page (`/password`): the crawl's start URL ended on the gate. */
+export function isStorefrontGate(finalUrl: string): boolean {
+  const path = pathOf(finalUrl);
+  return path !== null && path.replace(/\/+$/, "") === "/password";
+}
+
+/** `name=value` of each Set-Cookie of a reply (attributes dropped). */
+function cookiePairs(res: Response): Map<string, string> {
+  const pairs = new Map<string, string>();
+  for (const line of res.headers.getSetCookie()) {
+    const pair = line.split(";")[0]!.trim();
+    const eq = pair.indexOf("=");
+    if (eq > 0) pairs.set(pair.slice(0, eq), pair.slice(eq + 1));
+  }
+  return pairs;
+}
+
+const cookieHeader = (pairs: Map<string, string>) => [...pairs].map(([k, v]) => `${k}=${v}`).join("; ");
+
+/** Where a redirect points, resolved against `base`; null when it has none or it can't be read. */
+function locationOf(res: Response, base: string): URL | null {
+  const location = res.headers.get("location");
+  if (!location) return null;
+  try {
+    return new URL(location, base);
+  } catch {
+    return null;
+  }
+}
+
+async function discard(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    // already consumed
+  }
+}
+
+/**
+ * Opens a password-protected Shopify storefront the way a visitor does, and returns the `Cookie`
+ * header value that carries the storefront session.
+ *
+ * The form is Shopify's standard theme password form: POST `<origin>/password`,
+ * `application/x-www-form-urlencoded`, fields `form_type=storefront_password`, `utf8=✓`,
+ * `password`. These field names are the standard theme's and must be confirmed on the dev store
+ * (plan 11, Task 9). Redirects are never followed. `not_protected`: a plain GET of `/` doesn't
+ * redirect to `/password`. `wrong_password`: the reply comes back to `/password` (the page again,
+ * or a redirect to it). `ok`: a redirect that leaves `/password` on the same origin and sets at
+ * least one cookie. Anything else (network, 5xx, timeout, a CAPTCHA or challenge) is `error`:
+ * HUI never tries to solve or get round a challenge.
+ *
+ * Requests go to `origin` only (the store's storefront origin, through `safeFetch`). The password
+ * is never logged, put in a URL or in anything returned, and nothing here throws.
+ */
+export async function unlockStorefront(origin: string, password: string, fetch: FetchLike = safeFetch): Promise<UnlockResult> {
+  const base = new URL(origin).origin;
+  const request = (path: string, init: { method?: "GET" | "POST"; headers?: Record<string, string>; body?: string } = {}) =>
+    fetch(`${base}${path}`, {
+      ...init,
+      redirect: "manual",
+      signal: AbortSignal.timeout(UNLOCK_TIMEOUT_MS),
+      headers: { "User-Agent": DEFAULT_UA, Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", ...init.headers },
+    });
+  try {
+    const probe = await request("/");
+    await discard(probe);
+    if (probe.status >= 400) return { ok: false, reason: "error" };
+    const gate = probe.status >= 300 && probe.status < 400 ? locationOf(probe, `${base}/`) : null;
+    if (!gate || gate.origin !== base || !isStorefrontGate(gate.href)) return { ok: false, reason: "not_protected" };
+
+    // Cookies Shopify set on the way in go back with the form, as a browser would send them.
+    const jar = cookiePairs(probe);
+    const body = new URLSearchParams({ form_type: "storefront_password", utf8: "✓", password }).toString();
+    const res = await request("/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", ...(jar.size > 0 ? { Cookie: cookieHeader(jar) } : {}) },
+      body,
+    });
+
+    if (res.status >= 200 && res.status < 300) {
+      const { text } = await readBody(res, MAX_PAGE_BYTES);
+      const lower = text.toLowerCase();
+      return { ok: false, reason: CHALLENGE_MARKERS.some((m) => lower.includes(m)) ? "error" : "wrong_password" };
+    }
+    await discard(res);
+    if (res.status < 300 || res.status >= 400) return { ok: false, reason: "error" };
+    const next = locationOf(res, `${base}/password`);
+    if (!next || next.origin !== base) return { ok: false, reason: "error" };
+    if (isStorefrontGate(next.href)) return { ok: false, reason: "wrong_password" };
+    if (CHALLENGE_MARKERS.some((m) => next.pathname.toLowerCase().startsWith(m))) return { ok: false, reason: "error" };
+    const earned = cookiePairs(res);
+    if (earned.size === 0) return { ok: false, reason: "error" };
+    for (const [k, v] of earned) jar.set(k, v);
+    return { ok: true, cookie: cookieHeader(jar) };
+  } catch {
+    return { ok: false, reason: "error" };
+  }
+}
+
+/**
+ * The storefront origin of the Shopify store a site is linked to (working or broken, not
+ * disconnected): `https://<primary host>`, or `https://<shop>.myshopify.com` when the store has
+ * no primary host on record. Null for a site without a live Shopify link.
+ */
+export async function storefrontOrigin(db: Db, siteId: string): Promise<{ origin: string; shopDomain: string } | null> {
+  const [row] = await db
+    .select({ platform: connections.platform, status: connections.status, shopDomain: connections.shopDomain, primaryHost: shopifyInstallations.shopPrimaryHost })
+    .from(connections)
+    .leftJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
+    .where(eq(connections.siteId, siteId));
+  if (!row || row.platform !== "shopify" || row.status === "disconnected" || !row.shopDomain || !isShopDomain(row.shopDomain)) return null;
+  const primary = row.primaryHost?.toLowerCase() ?? null;
+  const host = primary && PLAIN_HOST.test(primary) ? primary : row.shopDomain.toLowerCase();
+  return { origin: `https://${host}`, shopDomain: row.shopDomain };
+}
+
+/** True when the crawl's start URL ended on the storefront's password page (or was refused on the way to it). */
+function landedOnGate(crawl: CrawlResult): boolean {
+  const start = crawl.pages.find((p) => p.url === crawl.startUrl || p.redirectChain[0] === crawl.startUrl);
+  if (start) return isStorefrontGate(start.url);
+  return crawl.skipped.some((s) => s.reason === "robots" && isStorefrontGate(s.url));
+}
+
+/** A crawl that read nothing: what a run records when it could not read the storefront. */
+function nothingRead(startUrl: string, from?: CrawlResult): CrawlResult {
+  const { startUrl: start, origin } = normalizeInputUrl(startUrl);
+  return {
+    startUrl: from?.startUrl ?? start,
+    origin: from?.origin ?? origin,
+    pages: [],
+    robotsTxt: from?.robotsTxt ?? { found: false, raw: null, blocksAll: false, blockedAiCrawlers: [] },
+    sitemap: { found: false, urls: [], errors: [] },
+    llmsTxt: { found: false },
+    skipped: [],
+    blocked: false,
+    httpsRedirect: null,
+    stats: from?.stats ?? { fetches: 0, notModified: 0, bytes: 0 },
+    validators: new Map(),
+    reused: new Set(),
+  };
+}
+
+export interface StorefrontCrawl {
+  crawl: CrawlResult;
+  /** The storefront is behind a password HUI doesn't have, or the stored one stopped working: record STOREFRONT_LOCKED_MESSAGE. */
+  locked: boolean;
+}
+
+/**
+ * A run's crawl of a site. A site without a live Shopify link is crawled exactly as before. For a
+ * Shopify store: with a stored storefront password, the storefront is unlocked once for the run
+ * and crawled from the store's own storefront origin with the session cookie, which goes to that
+ * exact origin only (`sameOriginHeaders`). Without one, or when the stored one no longer opens it,
+ * a start URL that lands on `/password` makes the run `locked` with nothing read. A storefront
+ * that can't be reached while unlocking reads nothing, like a failed crawl. robots.txt rules are
+ * the crawler's, unchanged.
+ */
+export async function crawlStorefront(
+  db: Db,
+  site: { id: string; url: string },
+  opts: CrawlOptions,
+  crawl: typeof crawlSite,
+  fetch: FetchLike = safeFetch,
+): Promise<StorefrontCrawl> {
+  const store = await storefrontOrigin(db, site.id);
+  if (!store) return { crawl: await crawl(site.url, opts), locked: false };
+
+  const guarded = async (url: string, o: CrawlOptions): Promise<StorefrontCrawl> => {
+    const result = await crawl(url, o);
+    if (landedOnGate(result)) return { crawl: nothingRead(url, result), locked: true };
+    // A page reached without the cookie (another host's link redirected back) is the gate, not the store's page.
+    return { crawl: { ...result, pages: result.pages.filter((p) => !isStorefrontGate(p.url)) }, locked: false };
+  };
+
+  const password = await storedPassword(db, site.id, store.shopDomain);
+  if (password === null) return guarded(site.url, opts);
+
+  const unlock = await unlockStorefront(store.origin, password, fetch);
+  if (unlock.ok) {
+    const { pathname, search } = new URL(normalizeInputUrl(site.url).startUrl);
+    return guarded(`${store.origin}${pathname}${search}`, { ...opts, sameOriginHeaders: { Cookie: unlock.cookie } });
+  }
+  if (unlock.reason === "not_protected") return guarded(site.url, opts);
+  if (unlock.reason === "wrong_password") return { crawl: nothingRead(site.url), locked: true };
+  return { crawl: nothingRead(site.url), locked: false };
+}
+
+/** The site's storefront password, or null when none is stored (or it can't be read). Never logged. */
+async function storedPassword(db: Db, siteId: string, shopDomain: string): Promise<string | null> {
+  const [row] = await db.select({ enc: siteSettings.storefrontPasswordEnc }).from(siteSettings).where(eq(siteSettings.siteId, siteId));
+  if (!row?.enc) return null;
+  try {
+    return decryptSecret(row.enc, SECRET_CONTEXT.storefrontPassword(siteId));
+  } catch (err) {
+    console.error("storefront password unreadable:", err instanceof Error ? err.name : "unknown error", shopDomain);
+    return null;
+  }
+}

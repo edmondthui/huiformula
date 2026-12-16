@@ -6,6 +6,7 @@ import type { SeoPlugin } from "@/lib/connectors/wordpress";
 import { CHANGE_TYPE_LABEL, CHANGE_TYPES, SITE_WIDE, type ChangeType } from "@/lib/queue/types";
 import { ConnectWpForm } from "./connect-wp-form";
 import { ShopifyPlanLink, SHOPIFY_NO_PLAN, shopifyPlanLine } from "./shopify-plan";
+import { StorefrontPasswordForm } from "./storefront-password-form";
 
 export const MANUAL_COPY = "HUI shows each fix for you to copy into your site.";
 /** Shown when the connected user can't change site settings (no site-wide type is available). */
@@ -178,6 +179,7 @@ function ShopifyConnected({ siteId, live }: { siteId: string; live: ShopifySumma
         </form>
       </div>
       <p className="text-sm text-fog-400">{SHOPIFY_DISCONNECT_NOTE}</p>
+      <StorefrontPasswordForm siteId={siteId} saved={live.storefrontPasswordSaved === true} />
     </div>
   );
 }

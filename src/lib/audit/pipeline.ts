@@ -4,6 +4,8 @@ import { TokenBudget } from "@/lib/ai/budget";
 import { sanitizeError } from "@/lib/ai/providers";
 import type { StepRecorder } from "@/lib/ai/run-ai-step";
 import type { crawlSite } from "@/lib/crawl/crawler";
+import type { FetchLike } from "@/lib/crawl/safe-fetch";
+import { crawlStorefront, STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { PAUSED_RUN_MESSAGE } from "@/lib/daily/run-display";
 import type { Db } from "@/lib/db/client";
 import { auditReports, findings as findingsTable, pageSnapshots, runs, sites } from "@/lib/db/schema";
@@ -35,6 +37,8 @@ export interface AuditDeps {
   isFinalAttempt?: boolean;
   /** Called at the start of each phase that runs. Its errors are swallowed: progress reporting never fails a run. */
   onStage?: (stage: AuditStage) => void | Promise<void>;
+  /** Test seam: the fetch that unlocks a password-protected Shopify storefront. Default `safeFetch`. */
+  storefrontFetch?: FetchLike;
 }
 
 export interface NotMeasuredEntry {
@@ -245,7 +249,7 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
 
   const free = run.mode === "free"; // beta (and paid) get the full 100 pages and 8 sample pages
   await stage("crawling");
-  const crawl = await deps.crawl(site.url, { maxPages: free ? 25 : 100 });
+  const { crawl, locked } = await crawlStorefront(db, site, { maxPages: free ? 25 : 100 }, deps.crawl, deps.storefrontFetch);
   const ok = crawl.pages.filter((p) => p.status >= 200 && p.status < 300);
 
   const notMeasured: NotMeasuredEntry[] = [];
@@ -258,9 +262,15 @@ async function runAudit(runId: string, deps: AuditDeps, claimId: string): Promis
   let actionPlan: unknown[] = [];
 
   const stepStatus = new Map<string, string>();
-  const noEvidence = crawl.blocked || ok.length === 0;
+  const noEvidence = locked || crawl.blocked || ok.length === 0;
   // robots.txt disallowing HUIbot leaves no pages and no error statuses: say so, not "no pages".
-  const noEvidenceReason = crawl.blocked ? BLOCKED_REASON : crawl.robotsTxt.blocksAll ? ROBOTS_BLOCKED_REASON : NO_PAGES_REASON;
+  const noEvidenceReason = locked
+    ? STOREFRONT_LOCKED_MESSAGE
+    : crawl.blocked
+      ? BLOCKED_REASON
+      : crawl.robotsTxt.blocksAll
+        ? ROBOTS_BLOCKED_REASON
+        : NO_PAGES_REASON;
 
   if (!noEvidence) {
     await stage("checking");

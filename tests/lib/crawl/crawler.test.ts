@@ -313,6 +313,47 @@ describe("crawlSite", () => {
     expect(sorted.length).toBeGreaterThanOrEqual(5);
   });
 
+  it("the cookie is sent to the store's host and not to another host", async () => {
+    const S = "https://teddy-shop.com";
+    const sent: { url: string; cookie: string | undefined }[] = [];
+    const routes: Record<string, Spec | string> = {
+      [`${S}/`]: html("Home", ["/a", "https://www.teddy-shop.com/w", "https://cdn.teddy-shop.com/c", "/leave", "/loop", "https://teddy-shop.com.evil.test/x"]),
+      [`${S}/a`]: html("A"),
+      "https://www.teddy-shop.com/w": html("W"),
+      // A redirect that leaves the host and comes back: the cookie stays behind from the hop that left.
+      [`${S}/loop`]: redirect("https://www.teddy-shop.com/back"),
+      "https://www.teddy-shop.com/back": redirect(`${S}/after`),
+      [`${S}/after`]: html("After"),
+      [`${S}/leave`]: redirect("https://other.example/landing"),
+    };
+    const fetchImpl: FetchLike = async (url, init) => {
+      sent.push({ url, cookie: init?.headers?.Cookie });
+      const raw = routes[url];
+      if (raw === undefined) return new Response("not found", { status: 404, headers: { "content-type": "text/plain" } });
+      const spec: Spec = typeof raw === "string" ? { body: raw } : raw;
+      return new Response(spec.body ?? "", { status: spec.status ?? 200, headers: { "content-type": spec.type ?? "text/html", ...spec.headers } });
+    };
+    await crawlSite(`${S}/`, { ...base, maxPages: 20, fetchImpl, sameOriginHeaders: { Cookie: "storefront_digest=abc" } });
+    const withCookie = sent.filter((s) => s.cookie !== undefined).map((s) => s.url);
+    expect(withCookie.length).toBeGreaterThan(0);
+    for (const url of withCookie) expect(new URL(url).origin).toBe(S);
+    expect(withCookie).toEqual(expect.arrayContaining([`${S}/`, `${S}/a`, `${S}/robots.txt`, `${S}/loop`, `${S}/leave`]));
+    // Same site but another host, the plain-http probe, another host, and the hop back after leaving.
+    const without = sent.filter((s) => s.cookie === undefined).map((s) => s.url);
+    expect(without).toEqual(expect.arrayContaining(["https://www.teddy-shop.com/w", "https://www.teddy-shop.com/back", "http://teddy-shop.com/", `${S}/after`]));
+    expect(sent.some((s) => s.url.startsWith("https://other.example") || s.url.includes("evil") || s.url.includes("cdn."))).toBe(false);
+  });
+
+  it("without sameOriginHeaders no Cookie header is sent", async () => {
+    const seen: (string | undefined)[] = [];
+    const fetchImpl: FetchLike = async (_url, init) => {
+      seen.push(init?.headers?.Cookie);
+      return new Response(html("Home"), { headers: { "content-type": "text/html" } });
+    };
+    await crawlSite("https://example.com/", { ...base, maxPages: 1, fetchImpl });
+    expect(seen.every((c) => c === undefined)).toBe(true);
+  });
+
   it("rejects an invalid start URL", async () => {
     await expect(crawlSite("http://127.0.0.1/", { ...base, maxPages: 1, fetchImpl: vi.fn() })).rejects.toThrow();
   });

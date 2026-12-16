@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { encryptSecret } from "@/lib/crypto/secrets";
+import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import { aiCredentials, connections, shopifyInstallations, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
@@ -40,7 +40,7 @@ vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
 vi.mock("@/lib/free-audit/enqueue", () => ({ enqueueAuditRunFromWeb: async () => {}, getDailyTokenCap: () => 0 }));
 vi.mock("@/lib/gsc/properties", () => ({ listVerifiedProperties: async () => [] }));
 vi.mock("@/app/(app)/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
-vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn(), saveWritingSettings: vi.fn(), saveVoiceStory: vi.fn(), rebuildVoice: vi.fn(), checkShopifyAction: vi.fn(), disconnectShopifyAction: vi.fn() }));
+vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn(), saveWritingSettings: vi.fn(), saveVoiceStory: vi.fn(), rebuildVoice: vi.fn(), checkShopifyAction: vi.fn(), disconnectShopifyAction: vi.fn(), saveStorefrontPassword: vi.fn() }));
 
 import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { SettingsContent } from "@/components/site/settings-content";
@@ -186,6 +186,17 @@ describe("Settings for a Shopify-connected site", () => {
     // Paid sections stay locked away: no AI key summary, no switches.
     expect(screen.queryByText("No AI key yet")).toBeNull();
     expect(fake.partnerCalls()).toHaveLength(0);
+  });
+
+  it("a saved storefront password shows as saved, and the page holds nothing of it", async () => {
+    const storefrontPassword = "open sesame 1";
+    const enc = encryptSecret(storefrontPassword, SECRET_CONTEXT.storefrontPassword(state.site!.id));
+    await db.insert(siteSettings).values({ siteId: state.site!.id, storefrontPasswordEnc: enc });
+    const { container } = await page();
+    expect(screen.getByText("Storefront password saved")).toBeTruthy();
+    expect(screen.queryByLabelText("Storefront password")).toBeNull();
+    expect(container.innerHTML).not.toContain(storefrontPassword);
+    expect(container.innerHTML).not.toContain(enc);
   });
 
   it("opening Settings re-checks a stale plan", async () => {

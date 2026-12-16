@@ -5,6 +5,7 @@ import type { ChangeType } from "@/lib/queue/types";
 
 const connectWp = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; wpUrl?: string; wpUser?: string }> => ({})));
 const startWpConnect = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; wpUrl?: string }> => ({})));
+const saveStorefrontPassword = vi.hoisted(() => vi.fn(async (): Promise<{ error?: string; saved?: boolean }> => ({})));
 vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({
   connectWp,
   startWpConnect,
@@ -12,6 +13,7 @@ vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({
   disconnectShopifyAction: vi.fn(),
   checkShopifyAction: vi.fn(),
   saveAutoTypes: vi.fn(),
+  saveStorefrontPassword,
 }));
 
 import { AiKeySummary } from "@/components/site/ai-key-summary";
@@ -239,6 +241,41 @@ describe("ConnectionCard (Shopify)", () => {
     expect(screen.getByText("Shopify didn't accept HUI's access. Open HUI from Apps in your Shopify admin to reconnect.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect WordPress" })).toBeNull();
+  });
+
+  it("a store without a saved storefront password shows the field; the typed password never stays on the page", async () => {
+    saveStorefrontPassword.mockResolvedValueOnce({ error: "That password didn't open the storefront." });
+    card(store({ storefrontPasswordSaved: false }));
+    const field = screen.getByLabelText("Storefront password") as HTMLInputElement;
+    expect(field.type).toBe("password");
+    expect(field.autocomplete).toBe("new-password");
+    expect(field.maxLength).toBe(200);
+    expect(field.defaultValue).toBe("");
+    expect(screen.queryByText("Storefront password saved")).toBeNull();
+    fireEvent.change(field, { target: { value: "open sesame 1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save password" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("That password didn't open the storefront."));
+    expect((screen.getByLabelText("Storefront password") as HTMLInputElement).value).toBe("");
+    expect(document.body.innerHTML).not.toContain("open sesame 1");
+  });
+
+  it("a saved storefront password shows only that it is saved, and can be removed", async () => {
+    saveStorefrontPassword.mockResolvedValueOnce({ saved: false });
+    card(store({ storefrontPasswordSaved: true }));
+    expect(screen.getByText("Storefront password saved")).toBeTruthy();
+    expect(screen.queryByLabelText("Storefront password")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(screen.getByLabelText("Storefront password")).toBeTruthy());
+    expect(screen.queryByText("Storefront password saved")).toBeNull();
+  });
+
+  it("after a good password the card says it is saved", async () => {
+    saveStorefrontPassword.mockResolvedValueOnce({ saved: true });
+    card(store());
+    fireEvent.change(screen.getByLabelText("Storefront password"), { target: { value: "open sesame 1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save password" }));
+    await waitFor(() => expect(screen.getByText("Storefront password saved")).toBeTruthy());
+    expect(document.body.innerHTML).not.toContain("open sesame 1");
   });
 
   it("shows the removed-from-store message after an uninstall", () => {

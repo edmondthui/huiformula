@@ -22,6 +22,12 @@ export interface CrawlOptions {
   previous?: ReadonlyMap<string, PreviousPage>;
   /** Send If-None-Match / If-Modified-Since for URLs found in `previous`. Default false. */
   conditional?: boolean;
+  /**
+   * Headers (a storefront session cookie) sent only on requests to the start URL's own origin:
+   * never to another host (`www.` or any subdomain included), never over plain http, and never on
+   * the hops of a redirect chain after it has left that origin.
+   */
+  sameOriginHeaders?: Record<string, string>;
 }
 
 export interface PreviousPage {
@@ -81,6 +87,15 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
   const maxBytes = opts.maxBytes ?? 5_000_000;
   const userAgent = opts.userAgent ?? DEFAULT_UA;
   const fetchImpl = opts.fetchImpl ?? safeFetch;
+  const sameOriginHeaders = opts.sameOriginHeaders;
+  const startOrigin = new URL(start).origin;
+  const isStartOrigin = (url: string) => {
+    try {
+      return new URL(url).origin === startOrigin;
+    } catch {
+      return false;
+    }
+  };
 
   // Per-host politeness: requests to one host form a chain. Each waits until the previous
   // request's ACTUAL start + delayMs (a late timer cannot squeeze two requests together),
@@ -100,12 +115,14 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
     started(Date.now());
   }
 
-  async function request(url: string, extraHeaders?: Record<string, string>): Promise<Response> {
+  /** `sameOrigin`: the request may carry `sameOriginHeaders` (it still must be to the start URL's origin). */
+  async function request(url: string, extraHeaders?: Record<string, string>, sameOrigin = true): Promise<Response> {
     await throttle(url);
+    const scoped = sameOrigin && sameOriginHeaders && isStartOrigin(url) ? sameOriginHeaders : undefined;
     return fetchImpl(url, {
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
-      headers: { "User-Agent": userAgent, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5", ...extraHeaders },
+      headers: { "User-Agent": userAgent, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5", ...extraHeaders, ...scoped },
     });
   }
 
@@ -117,10 +134,13 @@ export async function crawlSite(startUrl: string, opts: CrawlOptions): Promise<C
   ): Promise<Hop | { kind: "robots"; url: string }> {
     const chain: string[] = [];
     let current = url;
+    // Once a hop leaves the start origin, the rest of the chain goes without sameOriginHeaders.
+    let stayed = true;
     for (;;) {
+      stayed &&= isStartOrigin(current);
       let res: Response;
       try {
-        res = await request(current, headersFor?.(current));
+        res = await request(current, headersFor?.(current), stayed);
       } catch (e) {
         return { kind: "error", detail: errMsg(e) };
       }
