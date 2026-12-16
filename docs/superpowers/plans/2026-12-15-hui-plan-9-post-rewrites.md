@@ -236,7 +236,7 @@ Per the 2026-12-16 update, this plan runs on WordPress before the Shopify and Gi
 
 **Files:**
 - Modify: `src/lib/db/schema.ts` (`articles`), `src/lib/articles/types.ts`
-- Create: `drizzle/0019_revise_articles.sql`, using `pnpm db:generate --name revise_articles`. If plan 10 landed first and took 0019, use the next free number.
+- Create: `drizzle/0023_revise_articles.sql`, using `pnpm db:generate --name revise_articles`. 0019 is main's `ai_auto_models` and 0020 to 0022 are the Shopify connector's (plan 11), so 0023 is the next free number; if another migration lands first, take the next free one after it. Always generate it with drizzle-kit (never hand-write the file or copy an old journal entry), so its journal `when` is later than 0022's: drizzle's migrator skips a migration whose `when` is older than the newest one applied.
 - Test: `tests/lib/articles/types.test.ts` (or `schema.test.ts` beside it)
 
 **Interfaces:**

@@ -310,3 +310,37 @@ either deploys**, or every AI key load fails on the missing column:
 Worker and Vercel must agree on who has paid access: `HUI_BETA_EMAILS` has to hold the same list
 in both. A beta owner missing from the worker's list gets `no_key` on topics, articles and the
 other AI work, and no daily runs.
+
+### Plan 11 (Shopify)
+
+Migrations `drizzle/0020_shopify_connector.sql` (tables `shopify_installations` and
+`shopify_webhook_events`; `connections.shop_domain`, `connected_at` and the one-live-link-per-store
+index; `site_settings.storefront_password_enc`; `articles.wp_post_id` / `category_id` widened to
+bigint), `0021_shopify_billing_attempt.sql` (`shopify_installations.billing_attempted_at`) and
+`0022_shopify_webhook_events_shop_idx.sql` (index on `shopify_webhook_events.shop_domain`). All
+additive except the two bigint widenings, which are safe on a live table. Their journal times are
+later than main's 0019, so `pnpm db:migrate` applies them in order.
+
+| Variable | Vercel | Trigger worker | Where the value comes from |
+| --- | --- | --- | --- |
+| `SHOPIFY_CLIENT_ID` | required | required (in `WORKER_ENV`) | Dev Dashboard → the HUI app → Settings → Client ID. The worker refreshes store tokens with it. |
+| `SHOPIFY_CLIENT_SECRET` | required | required (in `WORKER_ENV`) | Same page, Client secret. Verifies install, callback and webhook HMACs (web) and refreshes tokens (worker). Never logged. |
+| `SHOPIFY_APP_HANDLE` | required | required (in `WORKER_ENV`) | The app's handle (`handle` in `shopify/shopify.app.toml`, also in the app's admin URL). Without it a linked store has no "Choose your plan" button and the plan check is off. |
+| `SHOPIFY_APP_LISTING_URL` | set after App Store approval | not used | The public App Store listing URL. Empty until approval: the Connection card then says HUI isn't in the App Store yet. |
+| `SHOPIFY_PARTNER_ORG_ID` | required | required (in `WORKER_ENV`) | The Partner organisation id: the number in `partners.shopify.com/<id>/...`. |
+| `SHOPIFY_PARTNER_APP_ID` | required | required (in `WORKER_ENV`) | The app's Partner API id: the number in the Partner Dashboard URL of the app. |
+| `SHOPIFY_PARTNER_API_TOKEN` | required | required (in `WORKER_ENV`) | Partner Dashboard → Settings → Partner API clients → a client with "Manage apps" → its token (`prtapi_…`). A server secret: sent only to `partners.shopify.com`, never logged. |
+
+Set none of them and HUI simply has no Shopify app. Set some but not all the required six and the
+web app logs `shopify env incomplete on web: <names> not set` once at startup (the worker logs the
+same with `on worker` at its daily upkeep); the line names variables only, never values. Export the
+six worker variables in the shell that runs `deploy`: `WORKER_ENV` copies them from there.
+
+Order:
+
+1. `pnpm db:migrate` with the production `DATABASE_URL` (0020, 0021, 0022).
+2. Deploy the worker (Shopify token refresh, the daily Partner API plan sweep, Shopify applies and
+   article publishing).
+3. Push to main (Vercel). Check the startup log has no `shopify env incomplete` line.
+
+Task 15 adds the app configuration release, the IP allowlist and the development-store protocol.
