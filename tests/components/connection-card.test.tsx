@@ -161,7 +161,7 @@ describe("ConnectionCard (Shopify)", () => {
     ).toBeTruthy();
     const link = screen.getByRole("link", { name: "Install HUI from the Shopify App Store" });
     expect(link.getAttribute("href")).toBe(LISTING);
-    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(link.getAttribute("target")).toBeNull();
     expect(screen.queryByLabelText(/store/i)).toBeNull();
     expect(screen.queryByPlaceholderText(/myshopify/i)).toBeNull();
     // The WordPress form is still there.
@@ -208,12 +208,19 @@ describe("ConnectionCard (Shopify)", () => {
     expect(container.innerHTML).not.toMatch(/shpat_|shprt_/);
   });
 
+  it("an active plan whose name Shopify didn't give reads as a plan, not a status word", () => {
+    card(store({ plan: { status: "active", handle: null, manageUrl: PLAN_URL } }));
+    expect(screen.getByText("HUI plan active, billed by Shopify")).toBeTruthy();
+    expect(screen.queryByText(/Plan: active/)).toBeNull();
+  });
+
   it("the card shows the plan and the change link, and no Stripe link", () => {
     const { container } = card(store());
     expect(screen.getByText("Plan: hui-starter, billed by Shopify")).toBeTruthy();
     const link = screen.getByRole("link", { name: "Change plan in Shopify" });
     expect(link.getAttribute("href")).toBe(PLAN_URL);
-    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(link.getAttribute("target")).toBeNull();
+    expect(link.getAttribute("rel")).toBeNull();
     expect(screen.queryByRole("link", { name: "Choose a plan in Shopify" })).toBeNull();
     // No price, no Stripe or HUI plan link, no upgrade button of HUI's own.
     expect(container.textContent).not.toMatch(/\$\d/);

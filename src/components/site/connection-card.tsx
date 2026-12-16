@@ -108,7 +108,7 @@ function ShopifyInstall() {
       {listing ? (
         <>
           <p className="text-sm text-fog-300">{SHOPIFY_INSTALL_COPY}</p>
-          <a href={listing} rel="noopener" className={buttonVariants({ variant: "outline" })}>Install HUI from the Shopify App Store</a>
+          <a href={listing} className={buttonVariants({ variant: "outline" })}>Install HUI from the Shopify App Store</a>
         </>
       ) : (
         <p className="text-sm text-fog-400">{SHOPIFY_NOT_LISTED_COPY}</p>

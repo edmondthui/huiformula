@@ -209,7 +209,6 @@ describe("/shopify/link page", () => {
     expect(await screen.findByText("Last step: choose your HUI plan. Shopify adds it to your Shopify bill.")).toBeTruthy();
     const link = screen.getByRole("link", { name: "Choose a plan in Shopify" });
     expect(link.getAttribute("href")).toBe(PLAN_URL);
-    expect(link.getAttribute("rel")).toContain("noopener");
     expect(link.getAttribute("target")).toBeNull();
     expect((await connectionOf(siteId)).status).toBe("active");
     // No price, no Stripe link.
