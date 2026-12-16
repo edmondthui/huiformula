@@ -24,8 +24,9 @@
  *   there exactly once writes nothing. The Admin API has no conditional update, so an owner's
  *   save that lands between that read and HUI's update (one request apart) is overwritten;
  * - a product image that is in the description exactly once is changed there; otherwise it is
- *   a media file only when exactly one of the product's media has that file name; none,
- *   several, or a media list too long to see whole is never guessed at;
+ *   a media file only when exactly one of the product's media has that exact file name, or, when
+ *   none has, exactly one is the same file at another size (`_<w>x<h>`); none, several of the
+ *   chosen kind, or a media list too long to see whole is never guessed at;
  * - HUI never deletes store content. `metafieldsDelete` only removes HUI's own SEO field value,
  *   which is how an undo restores "nothing set"; `fileUpdate` carries an id and alt text only.
  *   Unpublishing an article HUI published hides it (and moves its handle aside) by the id HUI

@@ -78,7 +78,6 @@ const bare = (host: string) => host.toLowerCase().replace(/\.$/, "").replace(/^w
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
-/** A host name as Shopify gives it, lowercased; null for anything that isn't a plain host. */
 /** A plain host name in its ASCII form (an internationalised domain as its `xn--` name); else null. */
 const hostOf = (v: unknown): string | null => {
   const s = str(v);
