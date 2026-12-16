@@ -191,6 +191,36 @@ export function openWithKey(blob: string, key: Buffer, aad: string): string {
   return open(key, Buffer.from(parts[0], "base64url"), Buffer.from(parts[1], "base64url"), Buffer.from(parts[2], "base64url"), Buffer.from(aad, "utf8"));
 }
 
+/**
+ * A short-lived signed-and-encrypted cookie value: `payload` plus an `exp` (ms), sealed with a
+ * subkey for `info` and the cookie name as AAD, then base64url so it is cookie-safe. Another
+ * purpose or cookie name never opens it.
+ */
+export function sealCookie(info: string, aad: string, payload: object, ttlSeconds: number, now = Date.now()): string {
+  const sealed = sealWithKey(JSON.stringify({ ...payload, exp: now + ttlSeconds * 1000 }), deriveSubkey(info), aad);
+  return Buffer.from(sealed).toString("base64url");
+}
+
+/** The payload when the cookie opens, passes `isShape` and is unexpired; otherwise null. */
+export function openCookie<T extends { exp: number }>(
+  info: string,
+  aad: string,
+  cookie: string | undefined,
+  isShape: (v: unknown) => v is Omit<T, "exp">,
+  now = Date.now(),
+): T | null {
+  if (!cookie) return null;
+  try {
+    const sealed = Buffer.from(cookie, "base64url").toString("utf8");
+    const v = JSON.parse(openWithKey(sealed, deriveSubkey(info), aad)) as unknown;
+    if (!isShape(v)) return null;
+    const exp = (v as unknown as { exp?: unknown }).exp;
+    return typeof exp === "number" && exp > now ? (v as unknown as T) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Shows only the last 4 characters of a secret, e.g. `••••1234`. */
 export function maskSecret(plain: string): string {
   if (plain.length < MASK_MIN_LENGTH) return MASK_PREFIX;

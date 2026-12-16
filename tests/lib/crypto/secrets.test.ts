@@ -195,3 +195,24 @@ describe("shopify contexts", () => {
     expect(SECRET_CONTEXT.storefrontPassword("site-1")).toBe("site_settings:storefront_password_enc:site-1");
   });
 });
+
+describe("sealCookie / openCookie", () => {
+  const isP = (v: unknown): v is { a: string } => typeof (v as { a?: unknown })?.a === "string";
+
+  it("round-trips a payload with an expiry and refuses it afterwards", async () => {
+    const { sealCookie, openCookie } = await import("@/lib/crypto/secrets");
+    const c = sealCookie("hui/test", "cookie_a", { a: "x" }, 60, 1_000);
+    expect(openCookie("hui/test", "cookie_a", c, isP, 2_000)).toEqual({ a: "x", exp: 61_000 });
+    expect(openCookie("hui/test", "cookie_a", c, isP, 61_000)).toBeNull();
+  });
+
+  it("does not open under another purpose, another cookie name, a bad shape or garbage", async () => {
+    const { sealCookie, openCookie } = await import("@/lib/crypto/secrets");
+    const c = sealCookie("hui/test", "cookie_a", { a: "x" }, 60, 1_000);
+    expect(openCookie("hui/other", "cookie_a", c, isP, 2_000)).toBeNull();
+    expect(openCookie("hui/test", "cookie_b", c, isP, 2_000)).toBeNull();
+    expect(openCookie("hui/test", "cookie_a", c, (v): v is { a: string } => false, 2_000)).toBeNull();
+    expect(openCookie("hui/test", "cookie_a", "garbage", isP, 2_000)).toBeNull();
+    expect(openCookie("hui/test", "cookie_a", undefined, isP, 2_000)).toBeNull();
+  });
+});
