@@ -152,10 +152,9 @@ export async function saveInstallation(
     installedAt: now,
     uninstalledAt: null,
     lastError: null,
-    // A new grant (a reinstall, maybe after a lost uninstall webhook) asks the Partner API afresh:
-    // no stored plan answer and no recent attempt, so the next check goes out at once.
-    billingStatus: "none" as const,
-    billingPlan: null,
+    // A new grant (a reinstall, maybe after a lost uninstall webhook) keeps the last plan answer
+    // until the next check, but clears when it was checked and attempted, so that check goes out
+    // at once. A new installation starts unpaid (the column default).
     billingCheckedAt: null,
     billingAttemptedAt: null,
     updatedAt: new Date(),

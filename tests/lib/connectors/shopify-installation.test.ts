@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import { getConnectionSummary } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
 import { SHOPIFY_TYPES } from "@/lib/connectors/shopify";
@@ -133,13 +134,23 @@ describe("saveInstallation", () => {
     expect(await installation()).toBeUndefined();
   });
 
-  it("a reinstall clears the stored plan answer so the Partner API is asked again", async () => {
-    // A reinstall whose uninstall webhook was lost must not read as paid until the next check.
+  it("a reinstall keeps the stored plan answer but makes the next check ask the Partner API at once", async () => {
+    // A reinstall (maybe after a lost uninstall webhook) keeps the last answer until the next
+    // check; with no check or attempt time left, that check goes out at once, whatever its maxAge.
     await save();
     const earlier = new Date(now.getTime() - HOUR);
     await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "growth", billingCheckedAt: earlier, billingAttemptedAt: earlier });
     await save();
-    expect(await installation()).toMatchObject({ status: "active", billingStatus: "none", billingPlan: null, billingCheckedAt: null, billingAttemptedAt: null });
+    expect(await installation()).toMatchObject({ status: "active", billingStatus: "active", billingPlan: "growth", billingCheckedAt: null, billingAttemptedAt: null });
+
+    vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", shop.store.partner.orgId);
+    vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
+    vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
+    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", shop.store.partner.token);
+    shop.setSubscription(null);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now, maxAgeMs: 6 * HOUR })).toBe("none");
+    expect(shop.partnerCalls()).toHaveLength(1);
+    expect(await installation()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: now });
   });
 });
 
@@ -376,8 +387,8 @@ describe("uninstall and reinstall", () => {
     })) as unknown as typeof db.update);
     await markUninstalled(db, SHOP, at);
     const row = await installation();
-    // The reinstall itself clears the plan answer (asked again); the uninstall wrote nothing: still active, tokens readable.
-    expect(row).toMatchObject({ status: "active", installedAt: now, uninstalledAt: null, billingStatus: "none", billingCheckedAt: null });
+    // The reinstall only clears the check times (asked again soon); the uninstall wrote nothing: still active, tokens readable.
+    expect(row).toMatchObject({ status: "active", installedAt: now, uninstalledAt: null, billingStatus: "active", billingCheckedAt: null });
     expect(decryptSecret(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(SHOP))).toBe(shop.store.accessToken);
     expect(await connectionOf(siteId)).toMatchObject({ status: "active", lastError: null });
   });
