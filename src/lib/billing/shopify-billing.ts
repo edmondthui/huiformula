@@ -154,7 +154,8 @@ export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Pr
  *   nothing written (the Partner API needs no store token, so a store in `error` is still checked);
  * - checked less than `maxAgeMs` ago (default and minimum `SHOPIFY_BILLING_MIN_GAP_MS`) → the stored answer, no request;
  * - a check of this store was already attempted (successful or not) less than
- *   `SHOPIFY_BILLING_MIN_GAP_MS` ago, whatever the caller's `maxAgeMs` → the stored answer, no request. The attempt is claimed with one conditional update of
+ *   `SHOPIFY_BILLING_MIN_GAP_MS` ago, whatever the caller's `maxAgeMs` → the stored answer, no request
+ *   (`planChanged`, Shopify's signed plan-change webhook only: neither gap applies). The attempt is claimed with one conditional update of
  *   `billingAttemptedAt` before the request, so concurrent callers make one request between them,
  *   and a failing Partner API is asked at most once per gap per store;
  * - the request fails → `"unknown"`, the stored answer untouched, the error's name logged with the shop;
@@ -166,9 +167,12 @@ export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Pr
 export async function refreshShopifyBilling(
   db: Db,
   shopDomain: string,
-  opts: { fetch?: FetchLike; now?: Date; maxAgeMs?: number; startAudit?: StartAudit } = {},
+  opts: { fetch?: FetchLike; now?: Date; maxAgeMs?: number; startAudit?: StartAudit; planChanged?: boolean } = {},
 ): Promise<"active" | "none" | "unknown"> {
   const now = opts.now ?? new Date();
+  // Shopify's signed `app_subscriptions/update` says the plan just changed: ask whatever the last
+  // check or attempt (Shopify bounds how often it sends these; nothing a browser can trigger).
+  const gapMs = opts.planChanged ? 0 : SHOPIFY_BILLING_MIN_GAP_MS;
   const [install] = await db
     .select({ status: shopifyInstallations.status, shopGid: shopifyInstallations.shopGid, billingStatus: shopifyInstallations.billingStatus, billingCheckedAt: shopifyInstallations.billingCheckedAt })
     .from(shopifyInstallations)
@@ -176,7 +180,7 @@ export async function refreshShopifyBilling(
   const cfg = shopifyPartner();
   if (!install || !BILLING_CHECKED_STATES.includes(install.status) || !install.shopGid || !cfg) return "unknown";
 
-  const maxAge = Math.max(opts.maxAgeMs ?? SHOPIFY_BILLING_MIN_GAP_MS, SHOPIFY_BILLING_MIN_GAP_MS);
+  const maxAge = Math.max(opts.maxAgeMs ?? SHOPIFY_BILLING_MIN_GAP_MS, gapMs);
   if (install.billingCheckedAt && now.getTime() - install.billingCheckedAt.getTime() < maxAge) return install.billingStatus;
 
   // Claim the attempt before asking: one conditional write, so concurrent callers and callers
@@ -189,7 +193,7 @@ export async function refreshShopifyBilling(
       and(
         eq(shopifyInstallations.shopDomain, shopDomain),
         inArray(shopifyInstallations.status, BILLING_CHECKED_STATES),
-        or(isNull(shopifyInstallations.billingAttemptedAt), lte(shopifyInstallations.billingAttemptedAt, new Date(now.getTime() - SHOPIFY_BILLING_MIN_GAP_MS))),
+        or(isNull(shopifyInstallations.billingAttemptedAt), lte(shopifyInstallations.billingAttemptedAt, new Date(now.getTime() - gapMs))),
       ),
     )
     .returning({ shopDomain: shopifyInstallations.shopDomain });
@@ -206,12 +210,13 @@ export async function refreshShopifyBilling(
 
   const changed = await db.transaction(async (tx) => {
     const [row] = await tx
-      .select({ billingStatus: shopifyInstallations.billingStatus, billingCheckedAt: shopifyInstallations.billingCheckedAt })
+      .select({ status: shopifyInstallations.status, billingStatus: shopifyInstallations.billingStatus, billingCheckedAt: shopifyInstallations.billingCheckedAt })
       .from(shopifyInstallations)
       .where(eq(shopifyInstallations.shopDomain, shopDomain))
       .for("update");
-    // Uninstalled meanwhile, or a newer answer was stored: keep it.
-    if (!row || (row.billingCheckedAt && row.billingCheckedAt.getTime() >= now.getTime())) return null;
+    // Uninstalled (or gone) meanwhile, or a newer answer was stored: keep it, and nothing follows.
+    if (!row || !BILLING_CHECKED_STATES.includes(row.status)) return null;
+    if (row.billingCheckedAt && row.billingCheckedAt.getTime() >= now.getTime()) return null;
     await tx
       .update(shopifyInstallations)
       .set({ billingStatus: status, billingPlan: plan?.planHandle || null, billingCheckedAt: now, updatedAt: now })
@@ -294,13 +299,29 @@ export async function afterShopifyLinkChange(db: Db, siteId: string, opts: { now
 }
 
 /**
- * The daily sweep: re-checks `active` and `error` installations whose answer is older than
- * `SHOPIFY_BILLING_STALE_MS` (never checked first) and that weren't attempted within
- * `SHOPIFY_BILLING_MIN_GAP_MS`, at most `SHOPIFY_BILLING_SWEEP_LIMIT` per run. Each store is asked
- * at most once per run; a failed check is counted and the rest go on.
+ * Wall time one sweep may spend starting checks (each can take the 20 s timeout): the prune task
+ * that runs it has 900 s in all, and the sweep runs last.
  */
-export async function refreshStaleShopifyBilling(db: Db, now: Date, fetch?: FetchLike): Promise<{ checked: number; failed: number }> {
+export const SHOPIFY_BILLING_SWEEP_BUDGET_MS = 5 * 60_000;
+
+/**
+ * The daily sweep: re-checks `active` and `error` installations whose answer is older than
+ * `SHOPIFY_BILLING_STALE_MS` and that weren't attempted within `SHOPIFY_BILLING_MIN_GAP_MS`, at
+ * most `SHOPIFY_BILLING_SWEEP_LIMIT` per run and no new check once `budgetMs` of wall time is
+ * spent. The least recently attempted go first (never attempted first), so stores that keep
+ * failing take their turn behind the ones a run didn't reach. Each store is asked at most once per
+ * run; a failed check is counted and the rest go on.
+ */
+export async function refreshStaleShopifyBilling(
+  db: Db,
+  now: Date,
+  fetch?: FetchLike,
+  opts: { budgetMs?: number; clock?: () => number } = {},
+): Promise<{ checked: number; failed: number }> {
   if (!shopifyPartner()) return { checked: 0, failed: 0 };
+  const clock = opts.clock ?? Date.now;
+  const budgetMs = opts.budgetMs ?? SHOPIFY_BILLING_SWEEP_BUDGET_MS;
+  const started = clock();
   const cutoff = new Date(now.getTime() - SHOPIFY_BILLING_STALE_MS);
   const due = await db
     .select({ shopDomain: shopifyInstallations.shopDomain })
@@ -313,11 +334,16 @@ export async function refreshStaleShopifyBilling(db: Db, now: Date, fetch?: Fetc
         or(isNull(shopifyInstallations.billingAttemptedAt), lt(shopifyInstallations.billingAttemptedAt, new Date(now.getTime() - SHOPIFY_BILLING_MIN_GAP_MS))),
       ),
     )
-    .orderBy(sql`${shopifyInstallations.billingCheckedAt} asc nulls first`, asc(shopifyInstallations.shopDomain))
+    .orderBy(
+      sql`${shopifyInstallations.billingAttemptedAt} asc nulls first`,
+      sql`${shopifyInstallations.billingCheckedAt} asc nulls first`,
+      asc(shopifyInstallations.shopDomain),
+    )
     .limit(SHOPIFY_BILLING_SWEEP_LIMIT);
   let checked = 0;
   let failed = 0;
   for (const { shopDomain } of due) {
+    if (clock() - started >= budgetMs) break;
     try {
       const result = await refreshShopifyBilling(db, shopDomain, { fetch, now, maxAgeMs: SHOPIFY_BILLING_STALE_MS });
       if (result === "unknown") failed += 1;

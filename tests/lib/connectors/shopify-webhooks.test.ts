@@ -289,21 +289,39 @@ describe("app_subscriptions/update", () => {
   });
 });
 
+describe("app_subscriptions/update right after another check", () => {
+  it("asks the Partner API even within 30 s of the last check: the plan just changed", async () => {
+    // The welcome link checked a moment ago, before Shopify had the new plan in place.
+    shop.setSubscription(null);
+    await db.update(shopifyInstallations).set({ billingStatus: "none", billingCheckedAt: new Date(NOW.getTime() - 5_000), billingAttemptedAt: new Date(NOW.getTime() - 5_000) });
+    shop.setSubscription({ handle: "hui-growth" });
+    expect(await handle(delivery({ topic: "app_subscriptions/update" }))).toBe("handled");
+    expect(shop.partnerCalls()).toHaveLength(1);
+    expect(await installation()).toMatchObject({ billingStatus: "active", billingPlan: "hui-growth", billingCheckedAt: NOW });
+  });
+});
+
 describe("privacy topics", () => {
-  const snapshot = async () => ({
+  /** Every row a privacy topic could touch; webhook ids except the deliveries handled since (`handled`). */
+  const snapshot = async (handled: string[] = []) => ({
     installations: await db.select().from(shopifyInstallations),
     connections: await db.select().from(connections),
     items: await db.select().from(changeItems),
     sites: await db.select().from(sites),
     settings: await db.select().from(siteSettings),
+    webhookEvents: (await db.select().from(shopifyWebhookEvents)).filter((e) => !handled.includes(e.id)),
   });
 
   it("customer topics change nothing", async () => {
     await addItem("shopify");
+    await handle(delivery());
     const before = await snapshot();
-    expect(await handle(delivery({ topic: "customers/data_request" }))).toBe("handled");
-    expect(await handle(delivery({ topic: "customers/redact" }))).toBe("handled");
-    expect(await snapshot()).toEqual(before);
+    expect(before.webhookEvents).toHaveLength(1);
+    const dataRequest = delivery({ topic: "customers/data_request" });
+    const redact = delivery({ topic: "customers/redact" });
+    expect(await handle(dataRequest)).toBe("handled");
+    expect(await handle(redact)).toBe("handled");
+    expect(await snapshot([dataRequest.id, redact.id])).toEqual(before);
     expect(shop.calls).toEqual([]);
   });
 
@@ -343,9 +361,63 @@ describe("privacy topics", () => {
     expect(await handle(delivery({ triggeredAt: new Date(INSTALLED.getTime() + HOUR) }))).toBe("handled");
     await install(new Date(INSTALLED.getTime() + 2 * HOUR));
     const before = await snapshot();
-    expect(await handle(delivery({ topic: "shop/redact" }))).toBe("ignored");
-    expect(await snapshot()).toEqual(before);
+    expect(before.webhookEvents).toHaveLength(1);
+    const redact = delivery({ topic: "shop/redact" });
+    expect(await handle(redact)).toBe("ignored");
+    expect(await snapshot([redact.id])).toEqual(before);
     expect(await accessToken()).toBe(shop.store.accessToken);
+  });
+
+  describe("shop/redact for a store in error (its uninstall webhook may have been lost)", () => {
+    /** The token was rejected once (installation and link in `error`); the access token is still in date. */
+    const breakStore = () =>
+      db.update(shopifyInstallations).set({ status: "error", lastError: "Shopify didn't accept HUI's request." }).where(eq(shopifyInstallations.shopDomain, SHOP));
+
+    it("Shopify rejecting the stored token means the app is gone: one shop { id } call, then the store is redacted", async () => {
+      await addItem("shopify");
+      await breakStore();
+      // Uninstalling revokes the token.
+      shop.store.accessToken = "shpat_fake_issued_after_uninstall";
+      const at = new Date(INSTALLED.getTime() + 30 * MINUTE);
+      expect(await handle(delivery({ topic: "shop/redact" }), at)).toBe("handled");
+      expect(shop.graphqlCalls()).toHaveLength(1);
+      expect(shop.graphqlCalls()[0].operation).toBe("HuiShopCheck");
+      expect(await installation()).toBeUndefined();
+      expect(await db.select().from(connections)).toEqual([]);
+      expect(await db.select().from(changeItems)).toEqual([]);
+      // Only the probe: no mutation, nothing deleted in the store.
+      expect(shop.calls.filter((c) => /mutation/.test(c.document ?? ""))).toEqual([]);
+    });
+
+    it("a store that still answers keeps everything", async () => {
+      await addItem("shopify");
+      await breakStore();
+      const before = await snapshot();
+      const redact = delivery({ topic: "shop/redact" });
+      expect(await handle(redact, new Date(INSTALLED.getTime() + 30 * MINUTE))).toBe("ignored");
+      expect(shop.graphqlCalls()).toHaveLength(1);
+      expect(await snapshot([redact.id])).toEqual(before);
+    });
+
+    it("an expired access token proves nothing: no call, nothing deleted", async () => {
+      await breakStore();
+      shop.store.accessToken = "shpat_fake_issued_after_uninstall";
+      const before = await snapshot();
+      const redact = delivery({ topic: "shop/redact" });
+      expect(await handle(redact, new Date(INSTALLED.getTime() + 2 * HOUR))).toBe("ignored");
+      expect(shop.calls).toEqual([]);
+      expect(await snapshot([redact.id])).toEqual(before);
+    });
+
+    it("Shopify unreachable: the delivery fails so Shopify retries it, nothing deleted", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await breakStore();
+      shop.store.graphqlStatuses.push(503, 503, 503, 503, 503, 503);
+      const redact = delivery({ topic: "shop/redact" });
+      await expect(handle(redact, new Date(INSTALLED.getTime() + 30 * MINUTE))).rejects.toThrow();
+      expect(await installation()).toMatchObject({ status: "error" });
+      expect((await db.select().from(shopifyWebhookEvents)).map((e) => e.id)).not.toContain(redact.id);
+    });
   });
 });
 

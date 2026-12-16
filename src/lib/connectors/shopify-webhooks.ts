@@ -9,7 +9,8 @@
  *   whose handling failed releases its id, so Shopify's retry is handled rather than swallowed;
  * - an uninstall is dated by Shopify's trigger time, so a late delivery never undoes a reinstall;
  * - `shop/redact` deletes only HUI's own rows about the store, never anything in the store, and
- *   only once the app is gone from it.
+ *   only once the app is gone from it (for a store in `error`, a rejected `shop { id }` probe
+ *   counts as gone).
  *
  * Logs carry an error's name, the topic and the shop only.
  */
@@ -18,7 +19,7 @@ import { afterShopifyLinkChange, refreshShopifyBilling } from "@/lib/billing/sho
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
 import { changeItems, connections, shopifyInstallations, shopifyWebhookEvents, siteSettings } from "@/lib/db/schema";
-import { markUninstalled } from "./shopify-installation";
+import { markUninstalled, probeBrokenInstallation } from "./shopify-installation";
 import { normalizeShop } from "./shopify-oauth";
 
 export const SHOPIFY_TOPICS = ["app/uninstalled", "app_subscriptions/update", "customers/data_request", "customers/redact", "shop/redact"] as const;
@@ -87,13 +88,17 @@ async function handleTopic(db: Db, d: ShopifyDelivery & { topic: ShopifyTopic },
     }
     case "app_subscriptions/update":
       // Asks the Partner API; the answer doesn't change ours (the daily sweep catches up on a failure).
-      await refreshShopifyBilling(db, d.shop, { fetch, now, maxAgeMs: 0 });
+      await refreshShopifyBilling(db, d.shop, { fetch, now, maxAgeMs: 0, planChanged: true });
       return "handled";
     case "customers/data_request":
     case "customers/redact":
       // HUI keeps no customer data: nothing to send, nothing to delete.
       return "handled";
     case "shop/redact":
+      // Sent after the app was removed. A store still in `error` may have lost its uninstall
+      // webhook: one probe with its stored token, and a rejected token finishes the uninstall
+      // first. A store that answers (reinstalled) is left alone.
+      if ((await probeBrokenInstallation(db, d.shop, fetch, now)) === "rejected") await markUninstalled(db, d.shop, now);
       return (await redactShop(db, d.shop, d.id)) ? "handled" : "ignored";
   }
 }

@@ -10,7 +10,7 @@ import {
   SHOPIFY_BILLING_STALE_MS,
 } from "@/lib/billing/shopify-billing";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, shopifyInstallations, sites, user } from "@/lib/db/schema";
+import { connections, runs, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 
@@ -199,6 +199,33 @@ describe("refreshShopifyBilling", () => {
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(1);
   });
 
+  it("a store uninstalled while the Partner API answered gets nothing written and no follow-up", async () => {
+    fake.setSubscription({ handle: "hui-starter" });
+    // The uninstall commits between the request and the answer's write.
+    const racing: typeof fake.fetch = async (url, init) => {
+      await db.update(shopifyInstallations).set({ status: "uninstalled" }).where(eq(shopifyInstallations.shopDomain, SHOP));
+      return fake.fetch(url, init);
+    };
+    await refreshShopifyBilling(db, SHOP, { fetch: racing, now: NOW });
+    expect(await stored()).toMatchObject({ status: "uninstalled", billingStatus: "none", billingCheckedAt: null });
+    expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(0);
+  });
+
+  it("a plan that ends re-applies the account's site limit, and the linked store's site stays outside the Stripe count", async () => {
+    // A Stripe Starter account (one site) with the linked store's site plus one more site.
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    const [other] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" }).returning();
+    const [third] = await db.insert(sites).values({ accountId: "acct", url: "https://third.example/", domain: "third.example", createdAt: new Date(Date.now() + 60_000) }).returning();
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
+    fake.setSubscription(null);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
+    // Two unlinked sites on a one-site plan: the newer one is paused; the store's site never is.
+    const paused = (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((r) => r.pausedAt !== null).map((r) => r.id);
+    expect(paused).toEqual([third.id]);
+    expect(paused).not.toContain(other.id);
+    expect(paused).not.toContain(siteId);
+  });
+
   it("hands the first audit off when a starter is given", async () => {
     fake.setSubscription({ handle: "hui-starter" });
     const enqueue = vi.fn(async () => undefined);
@@ -283,6 +310,29 @@ describe("refreshStaleShopifyBilling", () => {
     fake.setSubscription({ handle: "hui-starter" });
     expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + 60 * 60_000), fake.fetch)).toEqual({ checked: 1, failed: 0 });
     expect(fake.partnerCalls()).toHaveLength(2);
+  });
+
+  it("the least recently attempted stores go first, so failing stores can't starve the rest", async () => {
+    // Shop 1 failed in the last run (attempted then, still never answered); shop 3 was not reached.
+    await db.update(shopifyInstallations).set({ billingAttemptedAt: new Date(NOW.getTime() - 60 * 60_000) });
+    await installation("waiting-store.myshopify.com", { shopGid: "gid://shopify/Shop/3", billingCheckedAt: new Date(NOW.getTime() - 30 * 60 * 60_000), billingAttemptedAt: new Date(NOW.getTime() - 30 * 60 * 60_000) });
+    await refreshStaleShopifyBilling(db, NOW, fake.fetch);
+    expect(fake.partnerCalls().map((c) => c.variables?.shopId)).toEqual(["gid://shopify/Shop/3", "gid://shopify/Shop/1"]);
+  });
+
+  it("stops starting checks once its time budget is spent", async () => {
+    await installation("second-store.myshopify.com", { shopGid: "gid://shopify/Shop/2" });
+    await installation("third-store.myshopify.com", { shopGid: "gid://shopify/Shop/3" });
+    // Each check takes two minutes of wall time; the budget is five.
+    let t = 0;
+    const clock = () => {
+      const now = t;
+      t += 2 * 60_000;
+      return now;
+    };
+    const result = await refreshStaleShopifyBilling(db, NOW, fake.fetch, { budgetMs: 5 * 60_000, clock });
+    expect(fake.partnerCalls()).toHaveLength(2);
+    expect(result).toEqual({ checked: 2, failed: 0 });
   });
 
   it("counts a failed check and goes on", async () => {

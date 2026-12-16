@@ -22,7 +22,7 @@ import { and, eq, lte, ne } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { afterShopifyLinkChange, type StartAudit } from "@/lib/billing/shopify-billing";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
-import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
 import { keepAllowedAutoTypes } from "./connections";
@@ -364,6 +364,52 @@ export async function installationWorks(
     // unless the installation stopped being active meanwhile.
     const after = await getInstallationRow(db, domain);
     return { works: after?.status === "active", installedAt: after?.installedAt ?? null };
+  }
+}
+
+/** A stored access token this close to its end isn't used to probe: an expiring token's 401 proves nothing. */
+const PROBE_MARGIN_MS = 60_000;
+
+/**
+ * For a store in `error` (its token was rejected once and the app may have been removed with the
+ * uninstall webhook lost): one `shop { id }` query with the stored access token while it is still
+ * in date, never a refresh. `"rejected"`: Shopify refused the token (removing the app revokes it);
+ * `"installed"`: the store answered, or refused for another reason; `"unknown"`: not in `error`, or
+ * no in-date token to ask with, so nothing is sent. Throws a transient `ConnectorError` when
+ * Shopify can't be reached, so the caller can try again later. Reads only, never writes.
+ */
+export async function probeBrokenInstallation(
+  db: Db,
+  shop: string,
+  fetch: FetchLike = safeFetch,
+  now: Date = new Date(),
+): Promise<"rejected" | "installed" | "unknown"> {
+  const domain = normalizeShop(shop);
+  if (!domain) return "unknown";
+  const install = await getInstallationRow(db, domain);
+  if (!install || install.status !== "error" || !install.accessEnc) return "unknown";
+  if (!install.tokenExpiresAt || install.tokenExpiresAt.getTime() - now.getTime() < PROBE_MARGIN_MS) return "unknown";
+  let token: string;
+  try {
+    token = decryptSecret(install.accessEnc, SECRET_CONTEXT.shopifyAccessToken(domain));
+  } catch {
+    return "unknown";
+  }
+  try {
+    const client = shopifyClient({
+      shopDomain: domain,
+      getToken: async (o) => {
+        if (o?.rejected !== undefined) throw new ConnectorError(UNINSTALLED_MESSAGE, { authFailed: true });
+        return token;
+      },
+      fetch,
+    });
+    await client.query(SHOP_CHECK);
+    return "installed";
+  } catch (err) {
+    if (err instanceof ConnectorError && err.authFailed) return "rejected";
+    if (err instanceof ConnectorError && !err.transient) return "installed";
+    throw err;
   }
 }
 
