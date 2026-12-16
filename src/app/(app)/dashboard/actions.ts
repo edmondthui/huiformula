@@ -1,22 +1,28 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
 import { syncAgencyExtraSites } from "@/lib/billing/site-limit";
 import { getStripe } from "@/lib/billing/stripe";
-import { addSite as addSiteForAccount } from "@/lib/dashboard/add-site";
+import { addSite as addSiteForAccount, type AddSiteNotice } from "@/lib/dashboard/add-site";
 import { db } from "@/lib/db/client";
 import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enqueue";
 
+export interface AddSiteState {
+  notice?: AddSiteNotice;
+}
+
 /**
- * "Add a site": runs the first audit on HUI's key. The session, entitlement and verified email
- * are re-checked here (the form is not trusted). Started/queued go to the live progress page;
- * a denial goes back to the dashboard with ?add=<reason> (plus the plan's limit for site_limit,
- * and the submitted url for confirm_extra_site so the confirmation can resubmit it).
+ * useActionState action for "Add a site": runs the first audit on HUI's key. The session,
+ * entitlement and verified email are re-checked here (the form is not trusted). Started/queued
+ * open the audit inside the new site's workspace (sidebar stays); a denial comes back as state so
+ * the form shows why next to the field (plus the plan's limit for site_limit, and the submitted
+ * url for confirm_extra_site so the confirmation can resubmit it).
  * `confirmExtraSite=1` is the Agency owner accepting the extra-site charge.
  */
-export async function addSite(formData: FormData): Promise<void> {
+export async function addSite(_prev: AddSiteState, formData: FormData): Promise<AddSiteState> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent("/dashboard")}`);
   const raw = formData.get("url");
@@ -32,11 +38,11 @@ export async function addSite(formData: FormData): Promise<void> {
     syncExtraSites: (accountId) => syncAgencyExtraSites(db, accountId, { stripe: getStripe() }),
   });
   if (decision.kind === "denied") {
-    const params = new URLSearchParams({ add: decision.reason });
-    if (decision.reason === "site_limit") params.set("limit", String(decision.limit));
-    else if (decision.siteId) params.set("site", decision.siteId);
-    if (decision.reason === "confirm_extra_site") params.set("url", rawUrl);
-    redirect(`/dashboard?${params.toString()}`);
+    if (decision.reason === "site_limit") return { notice: { reason: "site_limit", limit: decision.limit } };
+    if (decision.reason === "confirm_extra_site") return { notice: { reason: "confirm_extra_site", url: rawUrl } };
+    return { notice: { reason: decision.reason, siteId: decision.siteId } };
   }
-  redirect(`/audits/${decision.runId}`);
+  // The sidebar's site list lives in the shared app layout: refresh it so the new site shows.
+  revalidatePath("/", "layout");
+  redirect(`/sites/${decision.siteId}/audits/${decision.runId}`);
 }

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { Brand } from "@/components/brand";
+import { AddSiteButton } from "@/components/dashboard/add-site-button";
 
 export type SidebarSite = { id: string; domain: string };
 
@@ -61,14 +62,12 @@ function SidebarBody({ sitesSlot, onNavigate }: { sitesSlot: ReactNode; onNaviga
       </ul>
       <GroupLabel>Sites</GroupLabel>
       {sitesSlot}
-      <Link
-        href="/dashboard#add-site"
-        onClick={onNavigate}
-        className={cn(ITEM, "mt-0.5 text-fog-500 hover:bg-ink-800 hover:text-fog-100")}
-      >
+      {/* Opens the add-site dialog in place. The mobile drawer stays open behind the modal and
+          closes itself when the add navigates to the audit's progress page. */}
+      <AddSiteButton className={cn(ITEM, "mt-0.5 w-full cursor-pointer text-fog-500 hover:bg-ink-800 hover:text-fog-100")}>
         <Plus aria-hidden className="size-4 shrink-0" />
         Add a site
-      </Link>
+      </AddSiteButton>
       <GroupLabel>Account</GroupLabel>
       <ul className="space-y-0.5">
         <li>

@@ -29,6 +29,8 @@ vi.mock("@/lib/connectors/wp-authorize", async (importOriginal) => {
 const enqueue = vi.hoisted(() => ({ buildVoice: vi.fn(async () => {}) }));
 vi.mock("@/lib/articles/enqueue", () => ({ enqueueBuildVoice: enqueue.buildVoice }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
+const revalidatePath = vi.hoisted(() => vi.fn());
+vi.mock("next/cache", () => ({ revalidatePath }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
   notFound: () => { throw new Error("NOT_FOUND"); },
@@ -509,6 +511,8 @@ describe("removeSite", () => {
 
   it("removes the site once its domain is typed (case and spaces ignored), then goes to the dashboard", async () => {
     await expect(removeSite(siteId, {}, confirm("  Shop.Example "))).rejects.toThrow("REDIRECT:/dashboard");
+    // The sidebar (shared app layout) drops the removed domain without a page refresh.
+    expect(revalidatePath).toHaveBeenCalledWith("/", "layout");
     expect(await siteIds()).toEqual([otherSiteId]);
   });
 

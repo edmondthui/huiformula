@@ -22,6 +22,9 @@ export type AddSiteDecision =
 
 export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason"];
 
+/** A refused add, as the add-site form shows it. `url` is echoed back for confirm_extra_site. */
+export type AddSiteNotice = { reason: AddSiteReason; siteId?: string; limit?: number; url?: string };
+
 /**
  * "Add a site": creates the site and its first audit run (mode 'beta', HUI's own key, until BYOK
  * audits arrive) in one transaction, reserving the run's budget against the platform daily cap.
