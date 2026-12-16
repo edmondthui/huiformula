@@ -3,7 +3,7 @@
 import { useRealtimeRun } from "@trigger.dev/react-hooks";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AuditScan } from "./audit-scan";
 import type { RunMode } from "@/lib/db/schema";
 import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
@@ -34,8 +34,20 @@ const STAGES = [
 /** A Trigger.dev run in one of these states will not report anything further. */
 const TERMINAL_RUN_STATUSES = new Set(["COMPLETED", "FAILED", "CRASHED", "CANCELED", "SYSTEM_FAILURE", "TIMED_OUT", "EXPIRED", "INTERRUPTED"]);
 const POLL_MS = 15_000;
+/** Safety check while realtime looks healthy: a stream can stall silently and never report the end. */
+const CHECK_MS = 20_000;
 
 type RealtimeRunState = ReturnType<typeof useRealtimeRun>["run"];
+
+function subscribeVisibility(onChange: () => void) {
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+
+/** False while the tab is in the background: no point asking the server for a page nobody sees. */
+function usePageVisible(): boolean {
+  return useSyncExternalStore(subscribeVisibility, () => document.visibilityState !== "hidden", () => true);
+}
 
 /**
  * Owns one realtime subscription. useRealtimeRun does not resubscribe when its accessToken changes
@@ -98,16 +110,19 @@ export function AuditProgress({
   const run = sub && rt && sub.token === rt.token ? sub.run : undefined;
 
   // The database is the source of truth: a Trigger run can complete while the HUI run failed.
-  const syncFromDb = useCallback(async () => {
+  // `adoptToken`: take a fresh realtime token from the response (fallback polling). The safety check
+  // passes false: it asks the route not to mint one (`?realtime=0`, a Trigger.dev API call) and must
+  // not resubscribe a healthy stream every time it looks.
+  const syncFromDb = useCallback(async (adoptToken = true) => {
     try {
-      const res = await fetch(`/api/runs/${runId}`, { cache: "no-store" });
+      const res = await fetch(`/api/runs/${runId}${adoptToken ? "" : "?realtime=0"}`, { cache: "no-store" });
       if (res.status === 401 || res.status === 404) {
         setSignedOut(true);
         return;
       }
       if (!res.ok) return;
       const body = (await res.json()) as RunBody;
-      if (body.realtime) setRt(body.realtime);
+      if (adoptToken && body.realtime) setRt(body.realtime);
       setError(body.error ?? null);
       setStatus(body.status);
       if (body.status === "succeeded") router.refresh();
@@ -127,14 +142,34 @@ export function AuditProgress({
 
   // Fallback polling: no token yet (e.g. queued under the cap), a broken subscription (until a fresh
   // token's subscription delivers data), or a Trigger run that ended while the HUI run has not.
-  // Never while healthy realtime is carrying updates. A subscription that ends silently (no error,
-  // no terminal status) cannot be detected: the hook exposes no such signal.
+  // Both timers pause while the tab is hidden; coming back checks once straight away (below).
+  const visible = usePageVisible();
   const polling = !finished && !signedOut && (rt === null || degraded || rtDone);
   useEffect(() => {
-    if (!polling) return;
+    if (!polling || !visible) return;
     const poll = setInterval(() => void syncFromDb(), POLL_MS);
     return () => clearInterval(poll);
-  }, [polling, syncFromDb]);
+  }, [polling, visible, syncFromDb]);
+
+  // While realtime looks healthy, still ask the DB now and then: a subscription that stalls silently
+  // (no error, no terminal status; the hook exposes no such signal) would otherwise leave the page
+  // on "Auditing" after the run has finished.
+  const checking = !finished && !signedOut && !polling;
+  useEffect(() => {
+    if (!checking || !visible) return;
+    const check = setInterval(() => void syncFromDb(false), CHECK_MS);
+    return () => clearInterval(check);
+  }, [checking, visible, syncFromDb]);
+
+  // Back from a hidden tab: the run may have finished meanwhile, so look once now.
+  useEffect(() => {
+    if (finished || signedOut) return;
+    const onChange = () => {
+      if (document.visibilityState !== "hidden") void syncFromDb(polling);
+    };
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, [finished, signedOut, polling, syncFromDb]);
 
   if (status === "failed") {
     return (
