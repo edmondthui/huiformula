@@ -199,6 +199,19 @@ describe("Settings for a Shopify-connected site", () => {
     expect(screen.getByText("No AI key yet")).toBeTruthy();
   });
 
+  it("Settings still renders when the plan re-check fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: new Date(Date.now() - 7 * 3600_000) });
+    fake.store.partner.statuses.push(503);
+    await page();
+    expect(fake.partnerCalls()).toHaveLength(1);
+    // The stored answer stands: still paid, still the plan line.
+    expect(screen.getByText("Plan: hui-starter, billed by Shopify")).toBeTruthy();
+    expect(screen.getByText("No AI key yet")).toBeTruthy();
+    for (const [line] of error.mock.calls) expect(String(line)).not.toContain("prtapi_");
+    error.mockRestore();
+  });
+
   it("a gated tab on an unpaid store links to Shopify's plan page, not HUI's pricing", async () => {
     render(await GatedTab({ params: Promise.resolve({ siteId: state.site!.id }), slug: "loop", title: "Daily loop" }));
     expect(screen.getByText(NO_PLAN)).toBeTruthy();

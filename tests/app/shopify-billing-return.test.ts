@@ -123,6 +123,17 @@ describe("GET /api/shopify/billing/return", () => {
     expect(state.enqueue).toHaveBeenCalledTimes(1);
   });
 
+  it("concurrent or repeated welcome links make one Partner request per gap", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    fake.store.partner.statuses.push(503);
+    const all = await Promise.all([welcome(`shop=${SHOP}`), welcome(`shop=${SHOP}`), welcome(`shop=${SHOP}`)]);
+    for (const res of all) expect(res.headers.get("location")).toBe("https://huiformula.com/shopify/link?plan=checked");
+    // The Partner API failed: an immediate repeat still sends nothing.
+    await welcome(`shop=${SHOP}&plan_handle=agency`);
+    expect(fake.partnerCalls()).toHaveLength(1);
+    expect(await stored()).toMatchObject({ billingStatus: "none" });
+  });
+
   it("a Partner API failure keeps the stored answer and still goes to the link page", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const earlier = new Date(Date.now() - 3600_000);

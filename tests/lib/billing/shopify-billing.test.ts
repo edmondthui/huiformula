@@ -7,6 +7,7 @@ import {
   refreshStaleShopifyBilling,
   shopifyPartner,
   SHOPIFY_BILLING_MIN_GAP_MS,
+  SHOPIFY_BILLING_STALE_MS,
 } from "@/lib/billing/shopify-billing";
 import type { Db } from "@/lib/db/client";
 import { connections, runs, shopifyInstallations, sites, user } from "@/lib/db/schema";
@@ -78,7 +79,9 @@ describe("refreshShopifyBilling", () => {
     await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null });
     fake.setSubscription({ handle: "hui-starter" });
     fake.store.partner.errors.push([{ message: "Internal error" }]);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("unknown");
+    // Past the gap the failed attempt claimed.
+    const next = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: next })).toBe("unknown");
     expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: earlier });
 
     // Logged by error name and shop only.
@@ -99,6 +102,46 @@ describe("refreshShopifyBilling", () => {
     const later = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS + 1000);
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: later, maxAgeMs: 0 })).toBe("none");
     expect(fake.partnerCalls()).toHaveLength(2);
+  });
+
+  it("two concurrent refreshes make one Partner request", async () => {
+    fake.setSubscription({ handle: "hui-starter" });
+    const results = await Promise.all([
+      refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 }),
+      refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 }),
+    ]);
+    expect(fake.partnerCalls()).toHaveLength(1);
+    expect(results).toContain("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingAttemptedAt: NOW });
+  });
+
+  it("a failed check followed by an immediate repeat makes one Partner request", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    fake.setSubscription({ handle: "hui-starter" });
+    fake.store.partner.statuses.push(503);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 })).toBe("unknown");
+    // The stored answer stands; no second request while the Partner API is failing.
+    const soon = new Date(NOW.getTime() + 1000);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: soon, maxAgeMs: 0 })).toBe("none");
+    expect(fake.partnerCalls()).toHaveLength(1);
+    expect(await stored()).toMatchObject({ billingStatus: "none", billingCheckedAt: null, billingAttemptedAt: NOW });
+  });
+
+  it("a check after the gap is allowed again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    fake.setSubscription({ handle: "hui-starter" });
+    fake.store.partner.statuses.push(503);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 })).toBe("unknown");
+    const later = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: later, maxAgeMs: 0 })).toBe("active");
+    expect(fake.partnerCalls()).toHaveLength(2);
+    // A longer maxAge widens the attempt gap too: a 6-hour re-check doesn't retry a failure for 6 hours.
+    fake.store.partner.statuses.push(503);
+    const after = new Date(later.getTime() + SHOPIFY_BILLING_STALE_MS + 1000);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: after, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("unknown");
+    const retry = new Date(after.getTime() + 60_000);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: retry, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("active");
+    expect(fake.partnerCalls()).toHaveLength(3);
   });
 
   it("is unknown with nothing written when the store isn't installed or the Partner API isn't configured", async () => {
@@ -202,6 +245,14 @@ describe("refreshStaleShopifyBilling", () => {
     expect(fake.partnerCalls().map((c) => c.variables?.shopId).sort()).toEqual(["gid://shopify/Shop/1", "gid://shopify/Shop/3"]);
     expect((await stored("never-store.myshopify.com")).billingStatus).toBe("active");
     expect((await stored("fresh-store.myshopify.com")).billingCheckedAt).toEqual(new Date(NOW.getTime() - 60 * 60_000));
+  });
+
+  it("the sweep skips a store whose check was attempted within the window, even if it failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    fake.store.partner.statuses.push(500);
+    expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 0, failed: 1 });
+    expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + 60 * 60_000), fake.fetch)).toEqual({ checked: 0, failed: 0 });
+    expect(fake.partnerCalls()).toHaveLength(1);
   });
 
   it("counts a failed check and goes on", async () => {

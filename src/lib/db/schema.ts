@@ -490,7 +490,13 @@ export const shopifyInstallations = pgTable("shopify_installations", {
   lastError: text("last_error"),
   billingPlan: text("billing_plan"),
   billingStatus: text("billing_status").$type<"active" | "none">().notNull().default("none"),
+  /** When the last successful Partner API answer was stored. */
   billingCheckedAt: timestamp("billing_checked_at", { withTimezone: true }),
+  /**
+   * When HUI last claimed a Partner API check for this store, successful or not: claimed with a
+   * conditional update before the request, so concurrent or failing callers can't repeat it inside the gap.
+   */
+  billingAttemptedAt: timestamp("billing_attempted_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

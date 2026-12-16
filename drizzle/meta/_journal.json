@@ -141,6 +141,13 @@
       "when": 1797388670603,
       "tag": "0019_shopify_connector",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797412964007,
+      "tag": "0020_shopify_billing_attempt",
+      "breakpoints": true
     }
   ]
 }

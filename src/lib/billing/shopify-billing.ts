@@ -10,7 +10,7 @@
  * `partners.shopify.com`, and never appears in a thrown message or a log (logs carry the error's
  * name and the shop domain only).
  */
-import { and, asc, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { readBody } from "@/lib/crawl/read-body";
 import { SHOPIFY_API_VERSION, SHOPIFY_TIMEOUT_MS } from "@/lib/connectors/shopify-client";
@@ -147,6 +147,10 @@ export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Pr
  *
  * - no `active` installation, no store id, or the Partner API not configured → `"unknown"`, nothing written;
  * - checked less than `maxAgeMs` ago (default and minimum `SHOPIFY_BILLING_MIN_GAP_MS`) → the stored answer, no request;
+ * - a check of this store was already attempted (successful or not) less than that gap ago → the
+ *   stored answer, no request. The attempt is claimed with one conditional update of
+ *   `billingAttemptedAt` before the request, so concurrent callers make one request between them,
+ *   and a failing Partner API is asked at most once per gap per store;
  * - the request fails → `"unknown"`, the stored answer untouched, the error's name logged with the shop;
  * - else the answer is written (an older answer never overwrites a newer one). When it changed,
  *   `enforceSiteLimit` runs for the account of the store's linked site; when the store's plan just
@@ -168,6 +172,21 @@ export async function refreshShopifyBilling(
 
   const maxAge = Math.max(opts.maxAgeMs ?? SHOPIFY_BILLING_MIN_GAP_MS, SHOPIFY_BILLING_MIN_GAP_MS);
   if (install.billingCheckedAt && now.getTime() - install.billingCheckedAt.getTime() < maxAge) return install.billingStatus;
+
+  // Claim the attempt before asking: one conditional write, so concurrent callers and callers
+  // after a failed check (which stores no answer) can't send another request inside the gap.
+  const [claimed] = await db
+    .update(shopifyInstallations)
+    .set({ billingAttemptedAt: now })
+    .where(
+      and(
+        eq(shopifyInstallations.shopDomain, shopDomain),
+        eq(shopifyInstallations.status, "active"),
+        or(isNull(shopifyInstallations.billingAttemptedAt), lte(shopifyInstallations.billingAttemptedAt, new Date(now.getTime() - maxAge))),
+      ),
+    )
+    .returning({ shopDomain: shopifyInstallations.shopDomain });
+  if (!claimed) return install.billingStatus;
 
   let plan: ShopifyPlan | null;
   try {
@@ -257,7 +276,7 @@ export async function afterShopifyLinkChange(db: Db, siteId: string, opts: { now
 
 /**
  * The daily sweep: re-checks active installations whose answer is older than
- * `SHOPIFY_BILLING_STALE_MS` (never checked first), at most `SHOPIFY_BILLING_SWEEP_LIMIT` per run.
+ * `SHOPIFY_BILLING_STALE_MS` (never checked first) and that weren't attempted within that window, at most `SHOPIFY_BILLING_SWEEP_LIMIT` per run.
  * A failed check is counted and the rest go on.
  */
 export async function refreshStaleShopifyBilling(db: Db, now: Date, fetch?: FetchLike): Promise<{ checked: number; failed: number }> {
@@ -270,6 +289,8 @@ export async function refreshStaleShopifyBilling(db: Db, now: Date, fetch?: Fetc
       and(
         eq(shopifyInstallations.status, "active"),
         or(isNull(shopifyInstallations.billingCheckedAt), lt(shopifyInstallations.billingCheckedAt, cutoff)),
+        // A store attempted within the window (a failing one included) waits: its slot is spent.
+        or(isNull(shopifyInstallations.billingAttemptedAt), lt(shopifyInstallations.billingAttemptedAt, cutoff)),
       ),
     )
     .orderBy(sql`${shopifyInstallations.billingCheckedAt} asc nulls first`, asc(shopifyInstallations.shopDomain))

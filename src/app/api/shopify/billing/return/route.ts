@@ -12,11 +12,13 @@ import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enque
  *
  * It trusts no parameter: only `shop` is read (normalized and checked as a myshopify domain
  * before any database read), and `plan_handle` / `charge_id` are ignored. A store HUI isn't
- * installed in (or removed from) goes to the dashboard. Otherwise, the Partner API is asked at once
- * (`refreshShopifyBilling` with `maxAgeMs: 0`, still at most once per `SHOPIFY_BILLING_MIN_GAP_MS`)
- * and only its answer is stored; a newly paid site's first audit starts right away. A Partner API
- * failure keeps the stored answer. Then the link page, which forwards a signed-in owner to the
- * store's site.
+ * installed in (or removed from) goes to the dashboard. Otherwise the Partner API is asked
+ * (`refreshShopifyBilling` with `maxAgeMs: 0`) and only its answer is stored; a newly paid site's
+ * first audit starts right away. Whoever calls this link, however often or concurrently, HUI asks
+ * the Partner API about one store at most once per `SHOPIFY_BILLING_MIN_GAP_MS`: the attempt is
+ * claimed atomically before the request, and a failed attempt uses up its slot too. Inside the gap
+ * the stored answer stands. A Partner API failure keeps the stored answer. Then the link page,
+ * which forwards a signed-in owner to the store's site.
  *
  * No session is read, no cookie is set, and nothing about the store is in the response. Logs
  * carry the error's name and the shop only.

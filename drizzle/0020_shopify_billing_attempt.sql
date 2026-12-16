@@ -1,0 +1,1 @@
+ALTER TABLE "shopify_installations" ADD COLUMN "billing_attempted_at" timestamp with time zone;
