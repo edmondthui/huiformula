@@ -20,6 +20,7 @@ import { dbStepRecorder, fixedErrorRecorder, runAiStep, type StepResult } from "
 import { sanitizePlainText, sanitizeSectionHtml, sanitizeSlug } from "@/lib/connectors/sanitize";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, articles, articleTopics, interviewMessages, pageSnapshots, runSteps, runs, sites } from "@/lib/db/schema";
+import { samePageKey } from "@/lib/topics/page-kind";
 import type { Intent } from "@/lib/topics/types";
 import { humanizeArticle, ownerQuotes, rewriteProblem } from "./humanize";
 import { appendToProfile, getProfile } from "./profile";
@@ -126,16 +127,17 @@ function cleanBrief(raw: Brief, crawled: Set<string>, supports: { url: string; a
   const seen = new Set<string>();
   const internalLinks: Brief["internalLinks"] = [];
   // The page a topic supports is always linked, first, and counts within LINKS_MAX.
+  // Deduped by page (www, trailing slash), so a variant of a page already linked is skipped.
   if (supports) {
-    seen.add(supports.url);
+    seen.add(samePageKey(supports.url));
     internalLinks.push(supports);
   }
   for (const l of raw.internalLinks) {
     const url = l.url.trim();
     const anchor = plain(l.anchor, 120);
     if (internalLinks.length >= LINKS_MAX) break;
-    if (!crawled.has(url) || anchor === "" || seen.has(url)) continue;
-    seen.add(url);
+    if (!crawled.has(url) || anchor === "" || seen.has(samePageKey(url))) continue;
+    seen.add(samePageKey(url));
     internalLinks.push({ url, anchor });
   }
   return {

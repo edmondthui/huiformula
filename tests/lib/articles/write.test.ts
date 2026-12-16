@@ -301,6 +301,22 @@ describe("writeArticle", () => {
       expect(out.brief.internalLinks[0].url).toBe(SUPPORT);
     });
 
+    it("is not duplicated when the model returns it as a slash or www variant", async () => {
+      await support();
+      await db.delete(pageSnapshots);
+      const variant = SUPPORT.replace("://", "://www.") + "/";
+      await crawlRun([snap("/"), snap("/p0"), snap("/products/cold-brew-kit", { url: variant })]);
+      await builtVoice();
+      const links = [
+        { url: variant, anchor: "the kit" },
+        { url: `${ORIGIN}/p0`, anchor: "page 0" },
+        { url: `${ORIGIN}/p0/`, anchor: "page 0 again" },
+      ];
+      const out = await write(fakeGenerate({ brief: { ...(defaults().brief as object), internalLinks: links } }).generate);
+      if (out.status !== "ready") throw new Error(out.status);
+      expect(out.brief.internalLinks.map((l) => l.url)).toEqual([SUPPORT, `${ORIGIN}/p0`]);
+    });
+
     it("a supported page that is not crawled survives the link unwrapping", async () => {
       await support();
       await builtVoice();
