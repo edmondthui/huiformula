@@ -5,15 +5,16 @@ import {
   disconnectWordPress,
   getConnectionSummary,
   markConnectionError,
+  secretsFor,
   PLUGIN_UPDATE_MESSAGE,
   refreshConnection,
   settleWpUrl,
 } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
 import { createSafeFetch } from "@/lib/crawl/safe-fetch";
-import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
+import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, sites } from "@/lib/db/schema";
+import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
 import { AUTH_MESSAGE, FIREWALL_MESSAGE } from "@/lib/connectors/wp-client";
 import { createTestDb } from "../../helpers/db";
 import { fakeWordPress } from "../../helpers/fake-wp";
@@ -38,6 +39,44 @@ const input = (wp: ReturnType<typeof fakeWordPress>, over: Record<string, string
   ...over,
 });
 const row = async () => (await db.select().from(connections))[0];
+
+describe("secrets of a Shopify site", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  const ACCESS = "shpat_access_0123456789abcdef";
+  const REFRESH = "shprt_refresh_0123456789abcdef";
+
+  beforeEach(async () => {
+    await db.insert(shopifyInstallations).values({
+      shopDomain: SHOP,
+      appId: "app",
+      status: "active",
+      installedAt: new Date(),
+      accessEnc: encryptSecret(ACCESS, SECRET_CONTEXT.shopifyAccessToken(SHOP)),
+      refreshEnc: encryptSecret(REFRESH, SECRET_CONTEXT.shopifyRefreshToken(SHOP)),
+    });
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+  });
+
+  it("secretsFor returns the access and refresh tokens", async () => {
+    expect((await secretsFor(db, siteId)).sort()).toEqual([ACCESS, REFRESH].sort());
+  });
+
+  it("markConnectionError scrubs both tokens from the stored message", async () => {
+    await markConnectionError(db, siteId, `rejected ${ACCESS} and ${REFRESH}`);
+    const stored = await row();
+    expect(stored.status).toBe("error");
+    expect(stored.lastError).not.toContain(ACCESS);
+    expect(stored.lastError).not.toContain(REFRESH);
+    expect(stored.lastError).toContain("rejected");
+  });
+
+  it("an installation with no tokens gives nothing to scrub, and a missing one does not throw", async () => {
+    await db.update(shopifyInstallations).set({ accessEnc: "", refreshEnc: null });
+    expect(await secretsFor(db, siteId)).toEqual([]);
+    await db.delete(shopifyInstallations);
+    expect(await secretsFor(db, siteId)).toEqual([]);
+  });
+});
 
 describe("connectWordPress", () => {
   it("checks the user, the plugin and one post, then stores the connection encrypted", async () => {

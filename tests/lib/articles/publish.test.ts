@@ -19,7 +19,7 @@ import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/c
 import { FORBIDDEN_MESSAGE } from "@/lib/connectors/wp-client";
 import type { Db } from "@/lib/db/client";
 import type { ChangeTarget } from "@/lib/queue/types";
-import { articleTopics, articles, sites, user } from "@/lib/db/schema";
+import { articleTopics, articles, connections, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeWordPress } from "../../helpers/fake-wp";
 
@@ -309,6 +309,28 @@ describe("abandonPublish", () => {
     const published = await addArticle("published", { wpPostId: 40 });
     await abandonPublish(db, published, "unpublish");
     expect(await article(published)).toMatchObject({ status: "published", wpPostId: 40, error: PUBLISH_COPY.unpublishFailed });
+  });
+});
+
+describe("Shopify copy for gave-up publishes", () => {
+  beforeEach(async () => {
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+  });
+
+  it("abandonPublish stores the Shopify copy", async () => {
+    const publishing = await addArticle("publishing");
+    await abandonPublish(db, publishing, "publish");
+    expect(await article(publishing)).toMatchObject({ status: "ready", error: publishCopy("shopify").failed });
+    const published = await addArticle("published", { wpPostId: 900 });
+    await abandonPublish(db, published, "unpublish");
+    expect((await article(published)).error).toBe(publishCopy("shopify").unpublishFailed);
+  });
+
+  it("reapStuckPublishing stores the Shopify copy for a Shopify site", async () => {
+    const now = new Date("2027-01-15T12:00:00Z");
+    const stuck = await addArticle("publishing", { updatedAt: new Date(now.getTime() - 31 * 60_000) });
+    expect(await reapStuckPublishing(db, now)).toEqual([stuck]);
+    expect(await article(stuck)).toMatchObject({ status: "ready", error: publishCopy("shopify").stuck });
   });
 });
 

@@ -451,6 +451,17 @@ describe("AI hook", () => {
     expect((await db.select().from(connections))[0].status).toBe("error");
   });
 
+  it("a rejected Shopify login inside the AI step marks the connection with the Shopify reconnect copy", async () => {
+    const { ConnectorError } = await import("@/lib/connectors/types");
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    const res = await propose(await auditRun([]), { connector: fake({ platform: "shopify" }), ai: { propose: async () => { throw new ConnectorError("nope", { authFailed: true }); } } });
+    expect(res.ai).toBe("error");
+    expect((await db.select().from(connections))[0]).toMatchObject({
+      status: "error",
+      lastError: "Shopify stopped accepting HUI's access. Open HUI from Apps in your Shopify admin to reconnect.",
+    });
+  });
+
   it("an AI failure keeps the deterministic items", async () => {
     const run = await auditRun([{ code: "MISSING_CANONICAL", url: `${ORIGIN}/p1/` }]);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
