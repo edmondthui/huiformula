@@ -382,6 +382,32 @@ describe("keepShopifyTokensFresh", () => {
     expect(linked.tokenCalls()).toHaveLength(1);
   });
 
+  it("a store that stops being active after the list was read is skipped, not counted as failed", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const other = fakeShopify({ shop: "second-store.myshopify.com" });
+    await install(shop, { refreshExpiresAt: new Date(NOW.getTime() + DAY) });
+    await install(other, { refreshExpiresAt: new Date(NOW.getTime() + 2 * DAY) });
+    const fetch: FakeShopify["fetch"] = (url, init) => (new URL(url).host === SHOP ? shop : other).fetch(url, init);
+    // After the first store's refresh, the store not yet refreshed is uninstalled before its turn.
+    let calls = 0;
+    const racing = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== "transaction") return Reflect.get(target, prop, receiver);
+        return async (...args: Parameters<Db["transaction"]>) => {
+          const out = await target.transaction(...args);
+          if (++calls === 1) {
+            const gone = shop.tokenCalls().length === 0 ? SHOP : "second-store.myshopify.com";
+            await target.update(shopifyInstallations).set({ status: "uninstalled" }).where(eq(shopifyInstallations.shopDomain, gone));
+          }
+          return out;
+        };
+      },
+    });
+
+    await expect(keepShopifyTokensFresh(racing, NOW, fetch)).resolves.toEqual({ refreshed: 1, failed: 0 });
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it("counts failures, carries on, and logs the error name only", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const other = fakeShopify({ shop: "second-store.myshopify.com" });

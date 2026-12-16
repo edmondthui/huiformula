@@ -193,6 +193,33 @@ describe("shopifyClient", () => {
     expect((err as ConnectorError).transient).toBe(true);
   });
 
+  it("a 429 with a short Retry-After is waited out (bounded) and retried", async () => {
+    const { shop, sleep, client } = setup();
+    let sent = 0;
+    shop.setIntercept(() => {
+      sent += 1;
+      return sent === 1 ? new Response("{}", { status: 429, headers: { "Retry-After": "2.0" } }) : undefined;
+    });
+    await expect(client.query(SHOP_QUERY)).resolves.toEqual({ shop: { name: "HUI dev test" } });
+    expect(sleep.mock.calls).toEqual([[2000]]);
+    expect(sent).toBe(2);
+  });
+
+  it("a 429 without Retry-After, with one too long, or repeated past the retry budget is transient", async () => {
+    for (const header of [null, "60", "soon"]) {
+      const { shop, sleep, client } = setup();
+      shop.setIntercept(() => new Response("{}", { status: 429, headers: header === null ? {} : { "Retry-After": header } }));
+      const err = await thrown(client.query(SHOP_QUERY));
+      expect(err.transient).toBe(true);
+      expect(err.status).toBe(429);
+      expect(sleep).not.toHaveBeenCalled();
+    }
+    const { shop, sleep, client } = setup();
+    shop.setIntercept(() => new Response("{}", { status: 429, headers: { "Retry-After": "1" } }));
+    expect((await thrown(client.query(SHOP_QUERY))).transient).toBe(true);
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
   it("a redirect is refused", async () => {
     const { shop, client } = setup();
     shop.store.graphqlStatuses.push(302);

@@ -66,6 +66,13 @@ const expiring = (row: Installation, now: Date) =>
 
 const reconnect = () => new ConnectorError(SHOPIFY_RECONNECT_MESSAGE, { authFailed: true });
 
+/** The installation is not active (uninstalled or marked broken): the not-connected copy, nothing sent. */
+class InstallationInactive extends ConnectorError {
+  constructor() {
+    super(notConnectedItemMessage("shopify"));
+  }
+}
+
 /** A refresh that Shopify (or the stored row) rejected, with the refresh token it was tried with. */
 class RefreshRejected {
   constructor(
@@ -94,7 +101,7 @@ async function tokenUnderLock(
       .from(shopifyInstallations)
       .where(eq(shopifyInstallations.shopDomain, shopDomain))
       .for("update");
-    if (!row || row.status !== "active") throw new ConnectorError(notConnectedItemMessage("shopify"));
+    if (!row || row.status !== "active") throw new InstallationInactive();
 
     const access = open(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(shopDomain), shopDomain);
     if (access !== null && !expiring(row, now) && !mustRefresh(row, access)) return { token: access, refreshed: false };
@@ -102,7 +109,8 @@ async function tokenUnderLock(
     const app = shopifyApp();
     if (!app) throw new ConnectorError(HUI_SIDE_MESSAGE, { transient: true });
     const refresh = open(row.refreshEnc, SECRET_CONTEXT.shopifyRefreshToken(shopDomain), shopDomain);
-    // No refresh token (with no recorded expiry: a legacy non-expiring token) is treated as broken: the callback always sends `expiring=1`, so HUI never stores one.
+    // No refresh token (with no recorded expiry: a legacy non-expiring token) is treated as
+    // broken: the callback always sends `expiring=1`, so HUI never stores one.
     if (refresh === null || (row.refreshExpiresAt && row.refreshExpiresAt.getTime() <= now.getTime())) {
       throw new RefreshRejected(reconnect(), row.refreshEnc);
     }
@@ -228,7 +236,9 @@ export async function markInstallationError(db: Db, shopDomain: string, message:
  * A refresh token lasts 90 days and only a refresh renews it, so a store nobody touches for
  * three months would have to be reconnected. This refreshes every active installation (linked
  * to a site or not) whose refresh token ends within 30 days. Failures are counted and logged by
- * error name and shop only; a rejected refresh marks that store broken as usual.
+ * error name and shop only; a rejected refresh marks that store broken as usual. A store that
+ * stopped being active after the list was read (uninstalled, marked broken) is skipped: neither
+ * refreshed nor failed.
  */
 export async function keepShopifyTokensFresh(
   db: Db,
@@ -256,6 +266,7 @@ export async function keepShopifyTokensFresh(
       );
       if (result.refreshed) refreshed += 1;
     } catch (err) {
+      if (err instanceof InstallationInactive) continue;
       failed += 1;
       console.error(`shopify keepalive: ${err instanceof Error ? err.name : "unknown error"} for ${shopDomain}`);
     }

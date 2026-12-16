@@ -39,6 +39,18 @@ const THROTTLE_WAIT_MAX_S = 10;
 /** Under this many points left, the next request waits for them to come back first. */
 const LOW_WATER_POINTS = 100;
 const LOW_WATER_WAIT_MAX_S = 5;
+/**
+ * An HTTP 429 is retried only when `Retry-After` asks for at most this many seconds (and within
+ * the same retry budget as `THROTTLED`); otherwise it is transient and the task's retry takes it.
+ */
+const RETRY_AFTER_MAX_S = 10;
+
+/** `Retry-After` in whole milliseconds when it is a number of seconds within the bound; else null. */
+function retryAfterMs(header: string | null): number | null {
+  if (header === null || !/^\s*\d+(\.\d+)?\s*$/.test(header)) return null;
+  const s = Number(header);
+  return s <= RETRY_AFTER_MAX_S ? Math.max(THROTTLE_WAIT_MIN_S * 1000, Math.ceil(s * 1000)) : null;
+}
 
 /** A refusal from Shopify: the HTTP `status` and, for a GraphQL error, its `extensions.code`. */
 export class ShopifyError extends ConnectorError {
@@ -119,8 +131,9 @@ function waitSeconds(short: number, rate: number, min: number, max: number): num
  * only if that is still the one it holds (another caller may already have refreshed), and
  * retries once. A second 401 is `authFailed`.
  *
- * Throws `ConnectorError`: transient for 429, 5xx, network errors, timeouts, unreadable replies
- * and a GraphQL `INTERNAL_SERVER_ERROR` that returned no data; 403 is neither transient nor `authFailed` (a missing permission or Shopify's IP
+ * Throws `ConnectorError`: transient for 429 (after waiting out a short `Retry-After`), 5xx,
+ * network errors, timeouts, unreadable replies and a GraphQL `INTERNAL_SERVER_ERROR` that returned
+ * no data; 403 is neither transient nor `authFailed` (a missing permission or Shopify's IP
  * allowlist, not a bad token).
  */
 export function shopifyClient(opts: {
@@ -146,7 +159,10 @@ export function shopifyClient(opts: {
     await sleep(waitSeconds(LOW_WATER_POINTS - restored, seen.restoreRate, 1, LOW_WATER_WAIT_MAX_S) * 1000);
   }
 
-  async function send(token: string, body: string): Promise<{ status: number; text: string; truncated: boolean }> {
+  async function send(
+    token: string,
+    body: string,
+  ): Promise<{ status: number; text: string; truncated: boolean; retryAfter: string | null }> {
     try {
       const res = await fetch(endpoint, {
         method: "POST",
@@ -163,10 +179,10 @@ export function shopifyClient(opts: {
       if (res.status >= 300 && res.status < 400) {
         // Never read, never followed: let the connection go.
         await res.body?.cancel().catch(() => undefined);
-        return { status: res.status, text: "", truncated: false };
+        return { status: res.status, text: "", truncated: false, retryAfter: null };
       }
       const { text, truncated } = await readBody(res, SHOPIFY_MAX_BYTES);
-      return { status: res.status, text, truncated };
+      return { status: res.status, text, truncated, retryAfter: res.headers.get("retry-after") };
     } catch (err) {
       // Nothing of the original error is kept: its message or cause could carry the request.
       if (err instanceof BlockedRequestError) throw new ConnectorError(BAD_SHOP_MESSAGE);
@@ -182,7 +198,7 @@ export function shopifyClient(opts: {
 
     for (;;) {
       await beforeRequest();
-      const { status, text, truncated } = await send(token, body);
+      const { status, text, truncated, retryAfter } = await send(token, body);
 
       if (status >= 300 && status < 400) throw new ShopifyError(REDIRECTED_MESSAGE, status);
       if (status === 401) {
@@ -193,6 +209,15 @@ export function shopifyClient(opts: {
       }
       if (status === 403) throw new ShopifyError(SHOPIFY_FORBIDDEN_MESSAGE, status);
       if (status === 402 || status === 404 || status === 423) throw new ShopifyError(SHOPIFY_UNAVAILABLE_MESSAGE, status);
+      if (status === 429 && throttledRetries < MAX_THROTTLE_RETRIES) {
+        const wait = retryAfterMs(retryAfter);
+        if (wait !== null) {
+          throttledRetries += 1;
+          bucket = null;
+          await sleep(wait);
+          continue;
+        }
+      }
       if (status === 429 || status >= 500) {
         throw new ShopifyError(`Shopify isn't responding right now (HTTP ${status}).`, status, null, { transient: true });
       }
