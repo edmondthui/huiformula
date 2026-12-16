@@ -11,7 +11,10 @@ import { rejectItem } from "@/lib/queue/items";
 import { NOT_FOUND_YET, proposeChanges, type AiProposer, type ProposeDeps } from "@/lib/queue/propose";
 import type { ChangeTarget, ChangeType } from "@/lib/queue/types";
 import { capabilitiesFor, wordpressConnector } from "@/lib/connectors/wordpress";
+import { shopifyCapabilities, shopifyConnector } from "@/lib/connectors/shopify";
+import { shopifyClient } from "@/lib/connectors/shopify-client";
 import { createTestDb } from "../../helpers/db";
+import { fakeShopify } from "../../helpers/fake-shopify";
 import { fakeWordPress } from "../../helpers/fake-wp";
 
 const ORIGIN = "https://shop.example";
@@ -153,6 +156,90 @@ describe("proposeChanges: deterministic items", () => {
     await propose(run, { connector, pageReader });
     const modes = Object.fromEntries((await items()).map((i) => [i.type, i.mode]));
     expect(modes).toEqual({ canonical: "manual", noindex: "shopify" });
+  });
+
+  describe("Shopify: a value the store can't give HUI becomes a manual item", () => {
+    const SHOP = "hui-dev-test.myshopify.com";
+    const CDN = "https://cdn.shopify.com/s/files/1/0001/0002";
+    const BEAR: ChangeTarget = { url: `${ORIGIN}/products/bear`, objectType: "product", objectId: 812, imageSrc: `${ORIGIN}/cdn/shop/files/bear_800x.jpg?v=9` };
+    const altDraft = (target: ChangeTarget = BEAR): AiProposer => ({
+      propose: async () => ({ outcome: "ran", drafts: [{ type: "image_alt", target, proposedValue: "A plush bear", reason: "The image has no alt text." }] }),
+    });
+    function store(media: { id: string; alt: string | null; url: string | null }[]) {
+      const shop = fakeShopify();
+      shop.addObject({ type: "product", id: 812, handle: "bear", media });
+      const scopes = ["write_products", "write_content", "write_files"];
+      const connector = shopifyConnector(
+        { shopDomain: SHOP, primaryHost: "shop.example", shopName: "Shop", scopes, capabilities: shopifyCapabilities(scopes) },
+        shopifyClient({ shopDomain: SHOP, getToken: async () => shop.store.accessToken, fetch: shop.fetch, sleep: async () => undefined }),
+      );
+      return { shop, connector };
+    }
+    const front = { id: "gid://shopify/MediaImage/1", alt: "", url: `${CDN}/files/bear.jpg?v=9` };
+
+    it("an image with two matching media files becomes a manual item", async () => {
+      const { shop, connector } = store([front, { id: "gid://shopify/MediaImage/2", alt: "Other", url: `${CDN}/files/bear_1024x1024.jpg?v=2` }]);
+      const pageReader = fake({ platform: "manual", read: () => ({ ok: true, value: null }) });
+      const res = await propose(await auditRun([]), { connector, pageReader, ai: altDraft() });
+      const [item] = await items();
+      expect(item).toMatchObject({ type: "image_alt", mode: "manual", status: "pending", currentValue: null, proposedValue: "A plush bear", target: BEAR });
+      expect(res.created).toEqual([item.id]);
+      // The value came from the live page, and nothing was written to the store.
+      expect(pageReader.reads).toEqual([["image_alt", BEAR]]);
+      expect(shop.graphqlCalls().every((call) => /^\s*query\b/.test(call.document ?? ""))).toBe(true);
+    });
+
+    it("a manual item made this way is never auto-approved", async () => {
+      await db.insert(siteSettings).values({ siteId, autoTypes: ["image_alt"] });
+      const { connector } = store([front, { ...front, id: "gid://shopify/MediaImage/2" }]);
+      const res = await propose(await auditRun([]), { connector, pageReader: fake({ platform: "manual" }), ai: altDraft() });
+      expect((await items())[0]).toMatchObject({ mode: "manual", status: "pending", auto: false });
+      expect(res.autoApproved).toEqual([]);
+      expect(enqueue).not.toHaveBeenCalled();
+    });
+
+    it("an image with exactly one matching media file is a Shopify item read from the store", async () => {
+      const { connector } = store([front]);
+      const pageReader = fake({ platform: "manual", read: () => ({ ok: true, value: "from the page" }) });
+      await propose(await auditRun([]), { connector, pageReader, ai: altDraft() });
+      expect((await items())[0]).toMatchObject({ type: "image_alt", mode: "shopify", currentValue: null });
+      expect(pageReader.reads).toEqual([]);
+    });
+
+    it("a store outage makes no item: the next run reads it again", async () => {
+      const { shop, connector } = store([front]);
+      shop.store.graphqlStatuses.push(503);
+      const pageReader = fake({ platform: "manual", read: () => ({ ok: true, value: null }) });
+      await propose(await auditRun([]), { connector, pageReader, ai: altDraft() });
+      expect(await items()).toEqual([]);
+      expect(pageReader.reads).toEqual([]);
+    });
+
+    it("no item when the live page can't give the value either, or there is no page reader", async () => {
+      const two = [front, { ...front, id: "gid://shopify/MediaImage/2" }];
+      await propose(await auditRun([]), { connector: store(two).connector, pageReader: fake({ platform: "manual", read: () => ({ ok: false, reason: "Image not found.", transient: false }) }), ai: altDraft() });
+      await propose(await auditRun([]), { connector: store(two).connector, ai: altDraft() });
+      expect(await items()).toEqual([]);
+    });
+
+    it("a rejected token still stops the run and marks the connection", async () => {
+      await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+      const { shop, connector } = store([front]);
+      shop.store.graphqlStatuses.push(401, 401);
+      const pageReader = fake({ platform: "manual", read: () => ({ ok: true, value: null }) });
+      await propose(await auditRun([]), { connector, pageReader, ai: altDraft() });
+      expect(await items()).toEqual([]);
+      expect(pageReader.reads).toEqual([]);
+      expect((await db.select().from(connections))[0].status).toBe("error");
+    });
+
+    it("WordPress is unchanged: a value its connector can't read makes no item", async () => {
+      const connector = fake({ read: () => ({ ok: false, reason: "Image not found exactly once in the post content.", transient: false }) });
+      const pageReader = fake({ platform: "manual", read: () => ({ ok: true, value: null }) });
+      await propose(await auditRun([]), { connector, pageReader, ai: altDraft({ url: `${ORIGIN}/p7/`, objectType: "post", objectId: 7, imageSrc: `${ORIGIN}/a.png` }) });
+      expect(await items()).toEqual([]);
+      expect(pageReader.reads).toEqual([]);
+    });
   });
 
   it("robots.txt proposals keep the Sitemap lines WordPress reports", async () => {

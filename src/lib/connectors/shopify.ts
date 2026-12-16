@@ -1,7 +1,9 @@
 /**
  * Shopify connector: maps a storefront URL to a product, collection, page or blog article by
- * handle, and reads and writes its SEO title and meta description (metafields
- * `global.title_tag` / `global.description_tag`) through the Admin GraphQL API.
+ * handle, and reads and writes through the Admin GraphQL API: its SEO title and meta description
+ * (metafields `global.title_tag` / `global.description_tag`), one section, one link or one
+ * image's alt text inside its body HTML (`descriptionHtml` / `body`), and the alt text of a
+ * product's media image.
  *
  * Safety rules:
  * - a URL maps to an object only when exactly one object has exactly that handle (and, for an
@@ -15,16 +17,38 @@
  * - reads are the Admin API's value (`null` = no metafield), never the rendered page;
  * - a value is never written lossily: if the sanitizer would have to change it, it is refused;
  * - a write compares what Shopify says it stored with what was sent; on a difference the old
- *   value is written back and the write fails;
+ *   value is written back once and the write fails;
+ * - a body edit reads the body again in the same call and splices the one change into that fresh
+ *   copy (`content.ts`: source offsets, never re-serialised), so everything else, including an
+ *   edit the owner made a moment ago, is sent back byte for byte. A change whose place isn't
+ *   there exactly once writes nothing. The Admin API has no conditional update, so an owner's
+ *   save that lands between that read and HUI's update (one request apart) is overwritten;
+ * - a product image is a media file only when exactly one of the product's media has that file
+ *   name; none, several, or a media list too long to see whole is never guessed at;
  * - HUI never deletes store content. `metafieldsDelete` only removes HUI's own SEO field value,
- *   which is how an undo restores "nothing set".
+ *   which is how an undo restores "nothing set"; `fileUpdate` carries an id and alt text only.
  *
  * Each GraphQL document is a named constant; nothing here selects customers, orders or comments.
  */
+import * as cheerio from "cheerio";
 import type { ChangeTarget, ChangeType } from "@/lib/queue/types";
 import { isLocale } from "@/lib/topics/page-kind";
-import { sanitizePlainText } from "./sanitize";
-import { userErrorMessage, type ShopifyClient } from "./shopify-client";
+import {
+  getImageAlt,
+  getLink,
+  getSection,
+  linkPhrase,
+  phraseState,
+  removeImageAlt,
+  replaceSection,
+  setImageAlt,
+  unlinkPhrase,
+  unwrapLink,
+  urlMatches,
+} from "./content";
+import { linkedForm } from "./html-fields";
+import { sanitizePlainText, sanitizeSectionHtml } from "./sanitize";
+import { SHOPIFY_FORBIDDEN_MESSAGE, userErrorMessage, type ShopifyClient } from "./shopify-client";
 import { ConnectorError, type Connector, type ReadResult, type WriteResult } from "./types";
 import { normalizeValue } from "./values";
 import { TEXT_LIMIT } from "./wordpress";
@@ -120,12 +144,104 @@ const SEO_FIELD_QUERY: Record<ShopifyObjectType, string> = {
   article: ARTICLE_SEO_FIELD,
 };
 
+export const PRODUCT_BODY = `query HuiProductBody($id: ID!) {
+  product(id: $id) { id descriptionHtml }
+}`;
+
+export const COLLECTION_BODY = `query HuiCollectionBody($id: ID!) {
+  collection(id: $id) { id descriptionHtml }
+}`;
+
+export const PAGE_BODY = `query HuiPageBody($id: ID!) {
+  page(id: $id) { id body }
+}`;
+
+export const ARTICLE_BODY = `query HuiArticleBody($id: ID!) {
+  article(id: $id) { id body }
+}`;
+
+export const PRODUCT_BODY_UPDATE = `mutation HuiProductBodyUpdate($product: ProductUpdateInput!) {
+  productUpdate(product: $product) {
+    product { id descriptionHtml }
+    userErrors { field message }
+  }
+}`;
+
+// In 2026-10 the argument is `input: CollectionInput!`. 2027-01 renames it to
+// `collection: CollectionUpdateInput` (the schema shopify.dev serves as latest on 2026-12-15
+// already has only that form): change this document together with SHOPIFY_API_VERSION.
+// Not yet run against a 2026-10 store; Task 9 confirms it on the development store.
+export const COLLECTION_BODY_UPDATE = `mutation HuiCollectionBodyUpdate($input: CollectionInput!) {
+  collectionUpdate(input: $input) {
+    collection { id descriptionHtml }
+    userErrors { field message }
+  }
+}`;
+
+export const PAGE_BODY_UPDATE = `mutation HuiPageBodyUpdate($id: ID!, $page: PageUpdateInput!) {
+  pageUpdate(id: $id, page: $page) {
+    page { id body }
+    userErrors { field message }
+  }
+}`;
+
+export const ARTICLE_BODY_UPDATE = `mutation HuiArticleBodyUpdate($id: ID!, $article: ArticleUpdateInput!) {
+  articleUpdate(id: $id, article: $article) {
+    article { id body }
+    userErrors { field message }
+  }
+}`;
+
+/** A product's media, first page only: `pageInfo` says when there are more than HUI can see. */
+export const PRODUCT_MEDIA = `query HuiProductMedia($id: ID!) {
+  product(id: $id) {
+    id
+    media(first: 50) {
+      nodes { id alt ... on MediaImage { image { url } } }
+      pageInfo { hasNextPage }
+    }
+  }
+}`;
+
+/** Alt text only: HUI sends `{ id, alt }` and nothing that replaces, renames or detaches a file. */
+export const FILE_UPDATE = `mutation HuiFileUpdate($files: [FileUpdateInput!]!) {
+  fileUpdate(files: $files) {
+    files { id alt }
+    userErrors { field message }
+  }
+}`;
+
+type BodyField = "descriptionHtml" | "body";
+
+/** Where each object keeps its body HTML, and how its update mutation takes the id and the body. */
+const BODY: Record<ShopifyObjectType, { field: BodyField; query: string; mutation: string; payload: string; variables: (id: string, html: string) => Record<string, unknown> }> = {
+  product: {
+    field: "descriptionHtml",
+    query: PRODUCT_BODY,
+    mutation: PRODUCT_BODY_UPDATE,
+    payload: "productUpdate",
+    variables: (id, descriptionHtml) => ({ product: { id, descriptionHtml } }),
+  },
+  collection: {
+    field: "descriptionHtml",
+    query: COLLECTION_BODY,
+    mutation: COLLECTION_BODY_UPDATE,
+    payload: "collectionUpdate",
+    variables: (id, descriptionHtml) => ({ input: { id, descriptionHtml } }),
+  },
+  page: { field: "body", query: PAGE_BODY, mutation: PAGE_BODY_UPDATE, payload: "pageUpdate", variables: (id, body) => ({ id, page: { body } }) },
+  article: { field: "body", query: ARTICLE_BODY, mutation: ARTICLE_BODY_UPDATE, payload: "articleUpdate", variables: (id, body) => ({ id, article: { body } }) },
+};
+
 // ------------------------------------------------------------------ copy
 
 const SEO_NAMESPACE = "global";
 const SEO_KEY = { seo_title: "title_tag", meta_description: "description_tag" } as const;
 type SeoType = keyof typeof SEO_KEY;
 const isSeoType = (type: ChangeType): type is SeoType => type === "seo_title" || type === "meta_description";
+/** Changes to one place inside the body HTML. */
+type BodyType = "content_edit" | "broken_link_fix" | "internal_link";
+const isBodyType = (type: ChangeType): type is BodyType => type === "content_edit" || type === "broken_link_fix" || type === "internal_link";
 
 const OTHER_HOST = "This address isn't on the connected Shopify store.";
 const UNMAPPED = "This page isn't matched to a Shopify product, collection, page or blog post.";
@@ -136,6 +252,17 @@ const UNEXPECTED = "Shopify sent a reply HUI didn't expect.";
 const RESTORED = "Shopify saved something different from what HUI sent, so HUI put the old value back.";
 const NOT_RESTORED = "Shopify saved something different from what HUI sent, and HUI could not put the old value back.";
 const UNSAFE = "HUI won't write this value because it would have to change it to make it safe.";
+const PART_NOT_FOUND = "HUI couldn't find that part of the page in Shopify any more.";
+const IMAGE_NOT_FOUND = "HUI couldn't find that image in Shopify.";
+const SECTION_NOT_FOUND = "HUI couldn't find that section exactly once in Shopify.";
+const SECTION_EMPTY = "This section is empty, so HUI can't change it.";
+const SECTION_HOLDS_MEDIA = "This section holds an image, a table or an embed, so HUI won't replace it.";
+/** What a rewritten section can't carry (the sanitizer drops them): a section holding one is left alone. */
+const NOT_REWRITABLE = /<(img|picture|figure|table|iframe|video|audio|embed|object|svg|form|script|style)\b/i;
+const LINK_NOT_FOUND = "HUI couldn't find that link exactly once in Shopify.";
+const PHRASE_NOT_FOUND = "HUI couldn't find that phrase in Shopify.";
+
+const SHOPIFY_CDN_HOST = "cdn.shopify.com";
 
 /** Collection handles Shopify keeps for itself: every product, and the vendor and type listings. */
 const RESERVED_COLLECTIONS = new Set(["all", "vendors", "types"]);
@@ -148,6 +275,55 @@ const HANDLE_RE = /^[\p{L}\p{N}\p{M}_-]{1,255}$/u;
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, "");
 const empty = (v: string | null): v is null => v === null || v.trim() === "";
+const sameLines = (a: string, b: string) => a.replace(/\r\n?/g, "\n") === b.replace(/\r\n?/g, "\n");
+const failed = (reason: string): ReadResult => ({ ok: false, reason, transient: false });
+
+/** An http(s) URL; a protocol-relative address (`//host/…`) is read as https. Null when it isn't one. */
+function httpUrl(raw: string): URL | null {
+  const text = raw.trim();
+  try {
+    const url = new URL(text.startsWith("//") ? `https:${text}` : text);
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What names a file on Shopify's CDN: its folder and file name (`files/bear.jpg`), without the
+ * query string and without a `_<w>x<h>` / `_<w>x` size suffix, plus the store's own path when the
+ * address is on `cdn.shopify.com` (`/s/files/1/0001/0002/`). The same file is also served under
+ * `/cdn/shop/` on the store's domain, where no store path shows. Null for any other address.
+ */
+function shopifyImageKey(raw: string): { store: string | null; file: string } | null {
+  const url = httpUrl(raw);
+  if (!url) return null;
+  const onCdn = url.hostname.toLowerCase() === SHOPIFY_CDN_HOST;
+  const m = onCdn
+    ? /^(\/s\/files\/(?:\d+\/)+)((?:files|products)\/[^/]+)$/.exec(url.pathname)
+    : /^(\/cdn\/shop\/)((?:files|products)\/[^/]+)$/.exec(url.pathname);
+  if (!m) return null;
+  let file: string;
+  try {
+    file = decodeURIComponent(m[2]);
+  } catch {
+    return null;
+  }
+  return { store: onCdn ? m[1] : null, file: file.replace(/_\d+x\d*(?=\.[^./]+$)/, "") };
+}
+
+/**
+ * Whether two addresses are the same image file on Shopify's CDN: the same folder and file name
+ * after dropping the query string (`?v=…&width=…`) and a size suffix (`bear_800x.jpg`,
+ * `bear_800x600.jpg`). Two `cdn.shopify.com` addresses must also be the same store's. An address
+ * that isn't a Shopify CDN image is never the same as anything.
+ */
+export function sameShopifyImage(a: string, b: string): boolean {
+  const x = shopifyImageKey(a);
+  const y = shopifyImageKey(b);
+  if (!x || !y || x.file !== y.file) return false;
+  return x.store === null || y.store === null || x.store === y.store;
+}
 
 /** The path's segments, percent-decoded; null when one can't be decoded. */
 function segmentsOf(pathname: string): string[] | null {
@@ -314,14 +490,265 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
     throw new ConnectorError(RESTORED, { liveValue: before.value });
   }
 
+  // -------------------------------------------------------------- body HTML
+
+  type Owner = { objectType: ShopifyObjectType; gid: string };
+
+  /** The object's body HTML as the Admin API holds it; null when the object is gone. */
+  async function readBody(owner: Owner): Promise<string | null> {
+    const spec = BODY[owner.objectType];
+    const data = await client.query<Record<string, unknown>>(spec.query, { id: owner.gid });
+    const object = data[owner.objectType];
+    if (object === null) return null;
+    if (!isRecord(object) || object.id !== owner.gid) throw new ConnectorError(UNEXPECTED);
+    const html = object[spec.field];
+    if (typeof html !== "string") throw new ConnectorError(UNEXPECTED);
+    return html;
+  }
+
+  /** Sends the whole body and returns what Shopify says it stored. */
+  async function saveBody(owner: Owner, html: string): Promise<string> {
+    const spec = BODY[owner.objectType];
+    const data = await client.query<Record<string, unknown>>(spec.mutation, spec.variables(owner.gid, html));
+    const payload = data[spec.payload];
+    refuseUserErrors(payload);
+    const object = payload[owner.objectType];
+    // No userError and no body back: nothing says the body was stored.
+    if (!isRecord(object) || object.id !== owner.gid || typeof object[spec.field] !== "string") throw new ConnectorError(UNEXPECTED);
+    return object[spec.field] as string;
+  }
+
+  /**
+   * Writes `next` in place of `before` (the body read in this call). Shopify's reply must be the
+   * body as sent (line endings aside); if it isn't, `before` is sent once more and the write
+   * fails either way. `valueIn` reads this change's value out of a body, for the error.
+   */
+  async function replaceBody(owner: Owner, before: string, next: string, valueIn: (html: string) => ReadResult): Promise<void> {
+    if (next === before) return;
+    const stored = await saveBody(owner, next);
+    if (sameLines(stored, next)) return;
+    let live = stored;
+    let back = false;
+    try {
+      live = await saveBody(owner, before);
+      back = sameLines(live, before);
+    } catch {
+      // `live` stays what the first write stored.
+    }
+    const value = valueIn(live);
+    throw new ConnectorError(back ? RESTORED : NOT_RESTORED, value.ok ? { liveValue: value.value } : {});
+  }
+
+  /** Relative addresses in a body are read against the page's own URL. */
+  const baseOf = (t: ChangeTarget): string | undefined => (httpUrl(t.url) ? t.url : undefined);
+
+  /** How many links in the body point at `href`. */
+  function linkCount(html: string, href: string, base: string | undefined): number {
+    const $ = cheerio.load(html, null, false);
+    return $("a[href]")
+      .toArray()
+      .filter((el) => urlMatches($(el).attr("href") ?? "", href, base)).length;
+  }
+
+  /** A link HUI may add: a path on this store, or an address on one of its own hosts. */
+  function isInternal(href: string): boolean {
+    if (/^\/(?![/\\])/.test(href)) return true;
+    if (!/^https?:\/\//i.test(href)) return false;
+    const url = httpUrl(href);
+    if (!url || url.username !== "" || url.password !== "") return false;
+    const host = url.hostname.toLowerCase();
+    return bareHost(host) === primaryHost || host === shopDomain;
+  }
+
+  /** The change's current value in `html`. Same value shapes as the WordPress connector. */
+  function bodyValue(type: BodyType, t: ChangeTarget, html: string): ReadResult {
+    const base = baseOf(t);
+    if (type === "content_edit") {
+      if (!t.sectionHeading) return failed(SECTION_NOT_FOUND);
+      const section = getSection(html, t.sectionHeading);
+      if (section === null) return failed(SECTION_NOT_FOUND);
+      // HUI can't write an empty section back, so it must never change one: no undo, no apply.
+      if (section === "") return failed(SECTION_EMPTY);
+      return { ok: true, value: section };
+    }
+    if (type === "broken_link_fix") {
+      if (!t.linkHref) return failed(LINK_NOT_FOUND);
+      const link = getLink(html, t.linkHref, base);
+      if (link) return { ok: true, value: linkedForm(link.text, t.linkHref) };
+      // Fixed only when no link to it is left and its text is there once as plain text.
+      if (t.anchorText && linkCount(html, t.linkHref, base) === 0 && phraseState(html, t.anchorText, t.linkHref, base).unlinked === 1) {
+        return { ok: true, value: t.anchorText };
+      }
+      return failed(LINK_NOT_FOUND);
+    }
+    if (!t.anchorText || !t.linkTo) return failed(PHRASE_NOT_FOUND);
+    const state = phraseState(html, t.anchorText, t.linkTo, base);
+    if (state.linked > 0) return { ok: true, value: linkedForm(t.anchorText, t.linkTo) };
+    if (state.unlinked > 0) return { ok: true, value: t.anchorText };
+    return failed(PHRASE_NOT_FOUND);
+  }
+
+  /** The body with the one change made; null when its place isn't there exactly once. */
+  function editBody(type: BodyType, t: ChangeTarget, html: string, value: string | null): string | null {
+    if (empty(value)) return null;
+    const base = baseOf(t);
+    if (type === "content_edit") {
+      if (!t.sectionHeading) return null;
+      // HTML the allowlist sanitizer would have to change is refused, never written lossily.
+      if (normalizeValue(type, sanitizeSectionHtml(value)) !== normalizeValue(type, value)) throw new ConnectorError(UNSAFE);
+      // Replacing the section would delete what it holds beyond text: HUI never deletes store content.
+      if (NOT_REWRITABLE.test(getSection(html, t.sectionHeading) ?? "")) throw new ConnectorError(SECTION_HOLDS_MEDIA);
+      return replaceSection(html, t.sectionHeading, value);
+    }
+    if (type === "broken_link_fix") {
+      if (!t.linkHref) return null;
+      const link = getLink(html, t.linkHref, base);
+      // Fix: the proposed value is the link's own text, left in place without the link.
+      if (link) return normalizeValue(type, value) === normalizeValue(type, link.text) ? unwrapLink(html, t.linkHref, base) : null;
+      // Undo: the stored value is the linked form of the same text.
+      if (t.anchorText && linkCount(html, t.linkHref, base) === 0 && value === linkedForm(t.anchorText, t.linkHref)) {
+        return linkPhrase(html, t.anchorText, t.linkHref);
+      }
+      return null;
+    }
+    if (!t.anchorText || !t.linkTo) return null;
+    if (value === linkedForm(t.anchorText, t.linkTo)) return isInternal(t.linkTo) ? linkPhrase(html, t.anchorText, t.linkTo) : null;
+    if (normalizeValue(type, value) === normalizeValue(type, t.anchorText)) return unlinkPhrase(html, t.anchorText, t.linkTo, base);
+    return null;
+  }
+
+  async function writeBody(type: BodyType, owner: Owner, t: ChangeTarget, value: string | null): Promise<void> {
+    // The fresh copy, read in this call: the change is spliced into it and nothing else moves.
+    const before = await readBody(owner);
+    if (before === null) throw new ConnectorError(GONE);
+    const next = editBody(type, t, before, value);
+    if (next === null) throw new ConnectorError(PART_NOT_FOUND);
+    await replaceBody(owner, before, next, (html) => bodyValue(type, t, html));
+  }
+
+  // -------------------------------------------------------------- image alt
+
+  type ImageSpot =
+    | { where: "media"; id: string; alt: string | null }
+    | { where: "body"; html: string; alt: string | null }
+    | { where: "nowhere" }
+    | { where: "gone" };
+
+  /** An image address a product's media can be matched from: Shopify's CDN, or one of this store's own hosts. */
+  function servedByThisStore(src: string): boolean {
+    const host = httpUrl(src)?.hostname.toLowerCase();
+    return host !== undefined && (host === SHOPIFY_CDN_HOST || bareHost(host) === primaryHost || host === shopDomain);
+  }
+
+  /**
+   * A product's media images with the file name of `src`. `"gone"` when the product no longer
+   * exists; null when its media list is longer than HUI reads (a match could be out of sight, so
+   * none is trusted).
+   */
+  async function mediaMatches(owner: Owner, src: string): Promise<{ id: string; alt: string | null }[] | null | "gone"> {
+    const data = await client.query<{ product?: unknown }>(PRODUCT_MEDIA, { id: owner.gid });
+    if (data.product === null) return "gone";
+    const media = isRecord(data.product) && data.product.id === owner.gid ? data.product.media : null;
+    if (!isRecord(media) || !Array.isArray(media.nodes) || !isRecord(media.pageInfo) || typeof media.pageInfo.hasNextPage !== "boolean") {
+      throw new ConnectorError(UNEXPECTED);
+    }
+    if (media.pageInfo.hasNextPage) return null;
+    if (!servedByThisStore(src)) return [];
+    return media.nodes.flatMap((n) => {
+      if (!isRecord(n) || typeof n.id !== "string" || !n.id.startsWith("gid://shopify/MediaImage/")) return [];
+      if (!isRecord(n.image) || typeof n.image.url !== "string" || !sameShopifyImage(src, n.image.url)) return [];
+      return [{ id: n.id, alt: typeof n.alt === "string" && n.alt !== "" ? n.alt : null }];
+    });
+  }
+
+  /**
+   * Where the target's image is. A product: its one media image with that file name, else an
+   * `<img>` in the description. Collection, page, article: an `<img>` in the body. Anything not
+   * found exactly once is nowhere.
+   */
+  async function locateImage(owner: Owner, t: ChangeTarget): Promise<ImageSpot> {
+    if (!t.imageSrc) return { where: "nowhere" };
+    if (owner.objectType === "product") {
+      const matches = await mediaMatches(owner, t.imageSrc);
+      if (matches === "gone") return { where: "gone" };
+      if (matches === null || matches.length > 1) return { where: "nowhere" };
+      if (matches.length === 1) return { where: "media", ...matches[0] };
+    }
+    const html = await readBody(owner);
+    if (html === null) return { where: "gone" };
+    const img = getImageAlt(html, t.imageSrc, baseOf(t));
+    return img ? { where: "body", html, alt: img.alt } : { where: "nowhere" };
+  }
+
+  async function readAlt(owner: Owner, t: ChangeTarget): Promise<ReadResult> {
+    const spot = await locateImage(owner, t);
+    if (spot.where === "gone") return failed(GONE);
+    if (spot.where === "nowhere") return failed(IMAGE_NOT_FOUND);
+    return { ok: true, value: spot.alt };
+  }
+
+  /** Sends the alt text of one media file and returns what Shopify says it stored (`""` = none). */
+  async function setMediaAlt(id: string, alt: string): Promise<string> {
+    const data = await client.query<{ fileUpdate?: unknown }>(FILE_UPDATE, { files: [{ id, alt }] });
+    const payload = data.fileUpdate;
+    refuseUserErrors(payload);
+    const file = (Array.isArray(payload.files) ? payload.files : []).find((f) => isRecord(f) && f.id === id);
+    if (!isRecord(file) || (file.alt !== null && typeof file.alt !== "string")) throw new ConnectorError(UNEXPECTED);
+    return file.alt ?? "";
+  }
+
+  async function writeAlt(owner: Owner, t: ChangeTarget, value: string | null): Promise<void> {
+    let alt = "";
+    if (!empty(value)) {
+      const clean = sanitizePlainText(value, TEXT_LIMIT.image_alt);
+      if (clean === null || normalizeValue("image_alt", clean) !== normalizeValue("image_alt", value)) throw new ConnectorError(UNSAFE);
+      alt = clean;
+    }
+    const sameAlt = (a: string | null, b: string | null) => normalizeValue("image_alt", a) === normalizeValue("image_alt", b);
+    // Found again in this call, so the write goes to what is there now.
+    const spot = await locateImage(owner, t);
+    if (spot.where === "gone") throw new ConnectorError(GONE);
+    if (spot.where === "nowhere" || !t.imageSrc) throw new ConnectorError(IMAGE_NOT_FOUND);
+
+    if (spot.where === "body") {
+      // null: back to no alt attribute at all (an undo); "" keeps a deliberate empty alt.
+      const base = baseOf(t);
+      const src = t.imageSrc;
+      const next = value === null ? removeImageAlt(spot.html, src, base) : setImageAlt(spot.html, src, alt, base);
+      if (next === null) throw new ConnectorError(IMAGE_NOT_FOUND);
+      return replaceBody(owner, spot.html, next, (html) => {
+        const img = getImageAlt(html, src, base);
+        return img ? { ok: true, value: img.alt } : failed(IMAGE_NOT_FOUND);
+      });
+    }
+
+    // A media file is changed with `fileUpdate`, which needs `write_files`: without it the change fails, plainly.
+    if (!conn.scopes.includes("write_files")) throw new ConnectorError(SHOPIFY_FORBIDDEN_MESSAGE);
+    if (sameAlt(spot.alt, alt)) return;
+    const stored = await setMediaAlt(spot.id, alt);
+    if (sameAlt(stored, alt)) return;
+    let back = false;
+    try {
+      // One attempt, with the old alt text as it was read.
+      back = sameAlt(await setMediaAlt(spot.id, spot.alt ?? ""), spot.alt);
+    } catch {
+      // judged below: not put back
+    }
+    if (back) throw new ConnectorError(RESTORED, { liveValue: spot.alt });
+    throw new ConnectorError(NOT_RESTORED, { liveValue: stored === "" ? null : stored });
+  }
+
   // -------------------------------------------------------------- read / write
 
   async function read(type: ChangeType, target: ChangeTarget): Promise<ReadResult> {
-    if (!supports(type) || !isSeoType(type)) return { ok: false, reason: CANT_READ, transient: false };
+    if (!supports(type) || !(isSeoType(type) || isBodyType(type) || type === "image_alt")) return failed(CANT_READ);
     const owner = supports(type, target) ? ownerOf(target) : null;
-    if (!owner) return { ok: false, reason: UNMAPPED, transient: false };
+    if (!owner) return failed(UNMAPPED);
     try {
-      return await readSeoField(type, owner);
+      if (isSeoType(type)) return await readSeoField(type, owner);
+      if (type === "image_alt") return await readAlt(owner, target);
+      const html = await readBody(owner);
+      return html === null ? failed(GONE) : bodyValue(type, target, html);
     } catch (err) {
       // A rejected token is the caller's to act on (mark the connection); everything else is a failed read.
       if (err instanceof ConnectorError && !err.authFailed) {
@@ -332,10 +759,13 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
   }
 
   async function write(type: ChangeType, target: ChangeTarget, value: string | null): Promise<WriteResult | void> {
-    if (!supports(type) || !isSeoType(type)) throw new ConnectorError(CANT_WRITE);
+    if (!supports(type)) throw new ConnectorError(CANT_WRITE);
     const owner = supports(type, target) ? ownerOf(target) : null;
     if (!owner) throw new ConnectorError(UNMAPPED);
-    return writeSeoField(type, owner, value);
+    if (isSeoType(type)) return writeSeoField(type, owner, value);
+    if (isBodyType(type)) return writeBody(type, owner, target, value);
+    if (type === "image_alt") return writeAlt(owner, target, value);
+    throw new ConnectorError(CANT_WRITE);
   }
 
   return { platform: "shopify", supports, resolve, read, write };

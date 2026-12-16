@@ -7,7 +7,7 @@
  *    Every draft's current value is read through a connector, never taken from the crawl; a
  *    value that can't be read means no item. `mode` is `wordpress` only when the WordPress
  *    connector can change that type on that target; otherwise the item is `manual` and its
- *    value is read from the live page.
+ *    value is read from the live page. (Shopify: also `manual` when the store can't give the value.)
  * 4. Auto mode: an item whose type the owner switched on (never a NEVER_AUTO type) and that HUI
  *    can write is approved with `auto = true` and handed to the apply task.
  *
@@ -148,10 +148,19 @@ export async function proposeChanges(
     return resolved.get(url)!;
   };
 
-  /** Reads the live value, decides the mode and stores the proposal (no item when the read fails). */
+  /**
+   * Reads the live value, decides the mode and stores the proposal (no item when the read fails).
+   * Shopify only: a value the store can't give HUI for good (an image that matches no media file
+   * or several, a section that isn't in the body) is not a lost finding but the owner's to change,
+   * so it is read from the live page and stored as a manual item. A passing fault makes no item.
+   */
   async function store(type: ChangeType, target: ChangeTarget, proposed: (current: string | null) => { value: string; target?: Partial<ChangeTarget> } | null, meta: { reason: string; findingCode: string | null }): Promise<void> {
-    const wp = onPlatform(type, target);
-    const read = await (wp ? connector : reader).read(type, target);
+    let wp = onPlatform(type, target);
+    let read = await (wp ? connector : reader).read(type, target);
+    if (!read.ok && !read.transient && wp && connector.platform === "shopify" && reader !== connector) {
+      wp = false;
+      read = await reader.read(type, target);
+    }
     if (!read.ok) return;
     const built = proposed(read.value);
     if (!built) return;

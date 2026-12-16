@@ -6,7 +6,8 @@ import type { FetchLike } from "@/lib/crawl/safe-fetch";
  * (`on`); each task that adds a query or mutation registers its own here.
  *
  * Built in: the connector's handle lookups, SEO metafield reads, `metafieldsSet` and
- * `metafieldsDelete` (see `registerConnectorOperations`).
+ * `metafieldsDelete` (see `registerConnectorOperations`); body reads and updates, product media
+ * and `fileUpdate` (see `registerContentOperations`).
  */
 
 export const FAKE_SHOPIFY_API_VERSION = "2026-10";
@@ -54,6 +55,17 @@ export interface FakeObject {
   blog: string | null;
   /** By `namespace.key` (`global.title_tag`). A key that isn't there is a metafield never set. */
   metafields: Record<string, string>;
+  /** A product's or collection's `descriptionHtml`, a page's or article's `body`. */
+  body: string;
+  /** A product's media, in order. */
+  media: FakeMedia[];
+}
+
+/** One media file of a product. `url` is null for media that isn't an image (a video, a 3D model). */
+export interface FakeMedia {
+  id: string;
+  alt: string | null;
+  url: string | null;
 }
 
 const GID_TYPE: Record<FakeObjectType, string> = { product: "Product", collection: "Collection", page: "Page", article: "Article" };
@@ -83,6 +95,8 @@ export interface FakeStore {
   userErrors: Record<string, FakeUserError[]>;
   /** Products, collections, pages and articles, by gid. */
   objects: Map<string, FakeObject>;
+  /** What the store keeps of a body it is sent (a store that changes HTML on save); null keeps it as sent. */
+  bodyFilter: ((html: string) => string) | null;
   /** Free space for the objects later tasks keep. */
   data: Record<string, unknown>;
 }
@@ -138,6 +152,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     },
     userErrors: {},
     objects: new Map<string, FakeObject>(),
+    bodyFilter: null,
     data: {},
   };
   const calls: FakeShopifyCall[] = [];
@@ -271,6 +286,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
   };
 
   registerConnectorOperations(handlers);
+  registerContentOperations(handlers);
 
   return {
     fetch,
@@ -278,7 +294,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     store,
     json,
     /** Adds a product, collection, page or article (an article needs its blog's handle). */
-    addObject: (o: { type: FakeObjectType; id: number; handle: string; blog?: string; metafields?: Record<string, string> }): FakeObject => {
+    addObject: (o: { type: FakeObjectType; id: number; handle: string; blog?: string; metafields?: Record<string, string>; body?: string; media?: FakeMedia[] }): FakeObject => {
       const object: FakeObject = {
         gid: `gid://shopify/${GID_TYPE[o.type]}/${o.id}`,
         type: o.type,
@@ -286,6 +302,8 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
         handle: o.handle,
         blog: o.type === "article" ? (o.blog ?? "news") : null,
         metafields: { ...o.metafields },
+        body: o.body ?? "",
+        media: (o.media ?? []).map((m) => ({ ...m })),
       };
       store.objects.set(object.gid, object);
       return object;
@@ -378,6 +396,64 @@ function registerConnectorOperations(handlers: Map<string, FakeOperationHandler>
       return { ownerId: m.ownerId, namespace: m.namespace, key: m.key };
     });
     return { metafieldsDelete: { deletedMetafields, userErrors: [] } };
+  });
+}
+
+const BODY_FIELD: Record<FakeObjectType, "descriptionHtml" | "body"> = { product: "descriptionHtml", collection: "descriptionHtml", page: "body", article: "body" };
+
+/** Body reads and updates of the four object types, a product's media list, and `fileUpdate` (alt text only). */
+function registerContentOperations(handlers: Map<string, FakeOperationHandler>): void {
+  const record = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+  const find = (store: FakeStore, type: FakeObjectType, id: unknown): FakeObject | null => {
+    const o = store.objects.get(String(id));
+    return o && o.type === type ? o : null;
+  };
+
+  for (const type of ["product", "collection", "page", "article"] as const) {
+    const field = BODY_FIELD[type];
+    handlers.set(`Hui${GID_TYPE[type]}Body`, (ctx) => {
+      const o = find(ctx.store, type, ctx.variables.id);
+      return { [type]: o ? { id: o.gid, [field]: o.body } : null };
+    });
+
+    // Where each mutation carries the id and the body: `product: {…}`, `input: {…}`, or `id` beside `page` / `article`.
+    const input = (v: Record<string, unknown>): { id: unknown; fields: Record<string, unknown> } => {
+      if (type === "product") return { id: record(v.product).id, fields: record(v.product) };
+      if (type === "collection") return { id: record(v.input).id, fields: record(v.input) };
+      return { id: v.id, fields: record(v[type]) };
+    };
+    const payload = `${type}Update`;
+    handlers.set(`Hui${GID_TYPE[type]}BodyUpdate`, (ctx) => {
+      const refused = (userErrors: FakeUserError[]) => ({ [payload]: { [type]: null, userErrors } });
+      if (ctx.userErrors.length > 0) return refused(ctx.userErrors);
+      const { id, fields } = input(ctx.variables);
+      const o = find(ctx.store, type, id);
+      if (!o) return refused([{ field: ["id"], message: `${GID_TYPE[type]} does not exist` }]);
+      const body = fields[field];
+      if (typeof body !== "string") return refused([{ field: [field], message: "Body is missing." }]);
+      o.body = ctx.store.bodyFilter ? ctx.store.bodyFilter(body) : body;
+      return { [payload]: { [type]: { id: o.gid, [field]: o.body }, userErrors: [] } };
+    });
+  }
+
+  handlers.set("HuiProductMedia", (ctx) => {
+    const o = find(ctx.store, "product", ctx.variables.id);
+    if (!o) return { product: null };
+    const nodes = o.media.slice(0, 50).map((m) => (m.url === null ? { id: m.id, alt: m.alt } : { id: m.id, alt: m.alt, image: { url: m.url } }));
+    return { product: { id: o.gid, media: { nodes, pageInfo: { hasNextPage: o.media.length > 50 } } } };
+  });
+
+  handlers.set("HuiFileUpdate", (ctx) => {
+    if (ctx.userErrors.length > 0) return { fileUpdate: { files: [], userErrors: ctx.userErrors } };
+    const files = Array.isArray(ctx.variables.files) ? (ctx.variables.files as { id?: unknown; alt?: unknown }[]) : [];
+    const all = [...ctx.store.objects.values()].flatMap((o) => o.media);
+    const found = files.map((f) => all.find((m) => m.id === f.id));
+    // All or nothing, as Shopify does it.
+    if (found.some((m) => !m)) return { fileUpdate: { files: [], userErrors: [{ field: ["files"], message: "File does not exist." }] } };
+    files.forEach((f, i) => {
+      if (typeof f.alt === "string") found[i]!.alt = f.alt;
+    });
+    return { fileUpdate: { files: found.map((m) => ({ id: m!.id, alt: m!.alt })), userErrors: [] } };
   });
 }
 
