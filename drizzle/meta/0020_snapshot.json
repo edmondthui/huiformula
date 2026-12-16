@@ -1,6 +1,6 @@
 {
-  "id": "47dd6092-8b3f-4519-9d28-3fca74e0d2d3",
-  "prevId": "5908f1c0-651a-4347-9636-c03e891f8540",
+  "id": "4d52a7e1-6bd9-41d9-8709-622c195664fc",
+  "prevId": "01a013af-3f3f-4dae-b2c1-22e0cad1941f",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -184,6 +184,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": false
+        },
+        "auto_models": {
+          "name": "auto_models",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "validated_at": {
           "name": "validated_at",
@@ -2824,12 +2831,6 @@
         },
         "billing_checked_at": {
           "name": "billing_checked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "billing_attempted_at": {
-          "name": "billing_attempted_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
