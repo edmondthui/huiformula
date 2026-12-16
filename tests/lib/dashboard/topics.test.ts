@@ -72,6 +72,21 @@ describe("loadTopicsView kind, page and position", () => {
     expect(support).toMatchObject({ kind: "new", targetUrl: null, supportsUrl: "https://shop.example/products/kit", position: null });
   });
 
+  it("skips malformed Search Console rows when finding the position", async () => {
+    await topic("Cold brew", { kind: "improve", targetUrl: "https://shop.example/blog/cold-brew", targetKey: "shop.example/blog/cold-brew", queryKey: "cold brew", targetQuery: "cold brew" });
+    const good = { query: "cold brew", page: "https://shop.example/blog/cold-brew", clicks: 1, impressions: 10, ctr: 0.1, position: 9 };
+    const bad = [
+      { ...good, query: null },
+      { ...good, page: 42 },
+      { ...good, position: "3" },
+      { ...good, position: null },
+      null,
+    ];
+    await db.insert(gscWindows).values({ siteId, window: "current", startDate: "2026-11-12", endDate: "2026-12-09", rows: [...bad, good] as never });
+    const view = await loadTopicsView(db, siteId, {});
+    expect(view.topics[0]).toMatchObject({ title: "Cold brew", position: 9 });
+  });
+
   it("the kind filter narrows the list and the counts", async () => {
     await topic("A new", { createdAt: at(1) });
     await topic("B improve", { kind: "improve", targetUrl: "https://shop.example/a", targetKey: "shop.example/a", status: "accepted", createdAt: at(2) });

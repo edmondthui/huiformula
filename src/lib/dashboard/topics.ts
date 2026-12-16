@@ -129,6 +129,8 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
   // Best (lowest) position per page+query across the current window's rows.
   const best = new Map<string, number>();
   for (const r of gscRows?.rows ?? []) {
+    // Stored JSON from the API: skip a row without a string query/page or a finite position.
+    if (!r || typeof r.query !== "string" || typeof r.page !== "string" || !Number.isFinite(r.position)) continue;
     const k = `${samePageKey(r.page)}\n${queryKey(r.query)}`;
     const cur = best.get(k);
     if (cur === undefined || r.position < cur) best.set(k, r.position);
