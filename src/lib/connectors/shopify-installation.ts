@@ -18,7 +18,7 @@
  * Errors kept or returned pass `sanitizeError` with both tokens; logs carry an error's name
  * and the shop only.
  */
-import { and, eq, lte, ne } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { afterShopifyLinkChange, type StartAudit } from "@/lib/billing/shopify-billing";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
@@ -301,41 +301,50 @@ export async function unlinkShopifyStore(db: Db, siteId: string, reason?: string
 export async function markUninstalled(db: Db, shop: string, at: Date): Promise<boolean> {
   const domain = normalizeShop(shop);
   if (!domain) return false;
-  // One conditional write: a reinstall stored a moment ago (installed after `at`) is not touched.
-  const changed = await db
-    .update(shopifyInstallations)
-    .set({
-      status: "uninstalled",
-      accessEnc: "",
-      refreshEnc: null,
-      tokenExpiresAt: null,
-      refreshExpiresAt: null,
-      billingStatus: "none",
-      billingPlan: null,
-      uninstalledAt: at,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(shopifyInstallations.shopDomain, domain),
-        ne(shopifyInstallations.status, "uninstalled"),
-        lte(shopifyInstallations.installedAt, at),
-      ),
-    )
-    .returning({ shopDomain: shopifyInstallations.shopDomain });
-  // Whether or not this call wiped it: only a store that is uninstalled now has its links cut, so
-  // a reinstall (active or error) keeps its connection.
-  const [current] = await db
-    .select({ status: shopifyInstallations.status })
-    .from(shopifyInstallations)
-    .where(eq(shopifyInstallations.shopDomain, domain));
-  if (!current || current.status !== "uninstalled") return changed.length > 0;
-  const linked = await db
-    .select({ siteId: connections.siteId })
-    .from(connections)
-    .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, domain), ne(connections.status, "disconnected")));
-  for (const { siteId } of linked) await unlinkShopifyStore(db, siteId, UNINSTALLED_MESSAGE);
-  return changed.length > 0 || linked.length > 0;
+  // One transaction holding the installation row (`for update`): the wipe and the disconnects
+  // commit together, and a reinstall (whose upsert waits for the lock) lands either wholly before
+  // (installed after `at`: untouched, its link kept) or wholly after (its link stays cut, F-22).
+  const result = await db.transaction(async (tx) => {
+    const t = tx as unknown as Db;
+    const [row] = await t
+      .select({ status: shopifyInstallations.status, installedAt: shopifyInstallations.installedAt })
+      .from(shopifyInstallations)
+      .where(eq(shopifyInstallations.shopDomain, domain))
+      .for("update");
+    if (!row) return null;
+    const wipe = row.status !== "uninstalled" && row.installedAt.getTime() <= at.getTime();
+    if (wipe) {
+      await t
+        .update(shopifyInstallations)
+        .set({
+          status: "uninstalled",
+          accessEnc: "",
+          refreshEnc: null,
+          tokenExpiresAt: null,
+          refreshExpiresAt: null,
+          billingStatus: "none",
+          billingPlan: null,
+          uninstalledAt: at,
+          updatedAt: new Date(),
+        })
+        .where(eq(shopifyInstallations.shopDomain, domain));
+    }
+    // Only a store that is uninstalled now has its links cut, so a reinstall (active or error)
+    // keeps its connection. A store already uninstalled whose link is still live (an earlier call
+    // that failed part way) is finished here.
+    if (!wipe && row.status !== "uninstalled") return { wiped: false, siteIds: [] as string[] };
+    const linked = await t
+      .update(connections)
+      .set({ status: "disconnected", capabilities: [], lastError: UNINSTALLED_MESSAGE })
+      .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, domain), ne(connections.status, "disconnected")))
+      .returning({ siteId: connections.siteId });
+    for (const { siteId } of linked) await keepAllowedAutoTypes(t, siteId);
+    return { wiped: wipe, siteIds: linked.map((l) => l.siteId) };
+  });
+  if (!result) return false;
+  // Committed: each unlinked site is back in the Stripe count, so the plan's site limit applies again.
+  for (const siteId of result.siteIds) await afterShopifyLinkChange(db, siteId);
+  return result.wiped || result.siteIds.length > 0;
 }
 
 /**

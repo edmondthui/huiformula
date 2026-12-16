@@ -364,30 +364,14 @@ describe("uninstall and reinstall", () => {
     expect(await connectionOf(siteId)).toMatchObject({ status: "active" });
   });
 
-  it("a reinstall stored between the uninstall's read and its write is untouched", async () => {
+  it("a reinstall committed before the uninstall takes the row lock is untouched", async () => {
+    // markUninstalled reads the installation `for update`, so a reinstall's upsert lands wholly
+    // before or wholly after it. Before: the uninstall (dated earlier) changes nothing.
     const at = new Date(now.getTime() + DAY);
-    const realUpdate = db.update.bind(db);
-    // The reinstall lands just before the uninstall's write reaches the database.
-    const reinstall = async () => {
-      now = new Date(now.getTime() + 2 * DAY);
-      expect((await save()).ok).toBe(true);
-    };
-    vi.spyOn(db, "update").mockImplementationOnce(((table: Parameters<typeof realUpdate>[0]) => ({
-      set: (v: Parameters<ReturnType<typeof realUpdate>["set"]>[0]) => {
-        const write = (w: Parameters<ReturnType<ReturnType<typeof realUpdate>["set"]>["where"]>[0]) => ({
-          then: (res: (x: unknown) => unknown, rej: (e: unknown) => unknown) =>
-            reinstall().then(() => realUpdate(table).set(v).where(w)).then(res, rej),
-          returning: (r: Record<string, never>) => ({
-            then: (res: (x: unknown) => unknown, rej: (e: unknown) => unknown) =>
-              reinstall().then(() => realUpdate(table).set(v).where(w).returning(r)).then(res, rej),
-          }),
-        });
-        return { where: write };
-      },
-    })) as unknown as typeof db.update);
-    await markUninstalled(db, SHOP, at);
+    now = new Date(now.getTime() + 2 * DAY);
+    expect((await save()).ok).toBe(true);
+    expect(await markUninstalled(db, SHOP, at)).toBe(false);
     const row = await installation();
-    // The reinstall only clears the check times (asked again soon); the uninstall wrote nothing: still active, tokens readable.
     expect(row).toMatchObject({ status: "active", installedAt: now, uninstalledAt: null, billingStatus: "active", billingCheckedAt: null });
     expect(decryptSecret(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(SHOP))).toBe(shop.store.accessToken);
     expect(await connectionOf(siteId)).toMatchObject({ status: "active", lastError: null });

@@ -183,23 +183,33 @@ describe("app/uninstalled", () => {
     expect(await accessToken()).toBe(shop.store.accessToken);
   });
 
-  it("a retry finishes an uninstall that failed after the installation was wiped", async () => {
+  it("the wipe and the unlink commit together: a failing unlink leaves the store as it was", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const d = delivery();
-    const realUpdate = db.update.bind(db);
-    const down = Object.assign(new Error("connection reset"), { name: "DbDownError" });
-    // The installation write goes through; the site's unlink (the next write) fails.
-    vi.spyOn(db, "update")
-      .mockImplementationOnce(realUpdate)
-      .mockImplementationOnce((() => {
-        throw down;
-      }) as unknown as typeof db.update);
-    await expect(handle(d)).rejects.toBe(down);
-    expect(await installation()).toMatchObject({ status: "uninstalled", accessEnc: "" });
+    // The site's unlink (inside the uninstall's transaction) fails.
+    await db.execute(`create or replace function fail_unlink() returns trigger as $$ begin raise exception 'boom'; end $$ language plpgsql`);
+    await db.execute(`create trigger fail_unlink before update on connections for each row execute function fail_unlink()`);
+    await expect(handle(d)).rejects.toThrow();
+    expect(await installation()).toMatchObject({ status: "active" });
+    expect(await accessToken()).toBe(shop.store.accessToken);
     expect(await connectionOf(siteId)).toMatchObject({ status: "active" });
-    expect(await pausedIds()).toEqual([]);
+    expect(await db.select().from(shopifyWebhookEvents)).toEqual([]);
 
+    await db.execute(`drop trigger fail_unlink on connections`);
     expect(await handle(d)).toBe("handled");
+    expect(await installation()).toMatchObject({ status: "uninstalled", accessEnc: "" });
+    expect(await connectionOf(siteId)).toMatchObject({ status: "disconnected", capabilities: [], lastError: UNINSTALLED_MESSAGE });
+    expect(await pausedIds()).toEqual([otherSiteId]);
+  });
+
+  it("a retry finishes an uninstall an earlier version left half done (installation wiped, site still linked)", async () => {
+    await db
+      .update(shopifyInstallations)
+      .set({ status: "uninstalled", accessEnc: "", refreshEnc: null, billingStatus: "none", billingPlan: null, uninstalledAt: NOW })
+      .where(eq(shopifyInstallations.shopDomain, SHOP));
+    expect(await connectionOf(siteId)).toMatchObject({ status: "active" });
+
+    expect(await handle(delivery())).toBe("handled");
     expect(await connectionOf(siteId)).toMatchObject({ status: "disconnected", capabilities: [], lastError: UNINSTALLED_MESSAGE });
     expect((await db.select().from(siteSettings).where(eq(siteSettings.siteId, siteId)))[0].autoTypes).toEqual([]);
     expect(await pausedIds()).toEqual([otherSiteId]);
@@ -249,10 +259,10 @@ describe("app/uninstalled", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const d = delivery();
     const down = Object.assign(new Error("connection reset"), { name: "DbDownError" });
-    // The uninstall's first write fails.
-    vi.spyOn(db, "update").mockImplementationOnce((() => {
+    // The uninstall's transaction fails.
+    vi.spyOn(db, "transaction").mockImplementationOnce((() => {
       throw down;
-    }) as unknown as typeof db.update);
+    }) as unknown as typeof db.transaction);
     await expect(handle(d)).rejects.toBe(down);
     expect(await installation()).toMatchObject({ status: "active" });
     // The failed delivery's id was released, so Shopify's retry is handled, not acknowledged as a duplicate.

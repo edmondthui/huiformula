@@ -121,8 +121,8 @@ describe("POST /api/shopify/webhooks", () => {
 
   it("a handler error is 500", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    // The delivery id is recorded, then the uninstall's write fails: the handler releases the id.
-    vi.spyOn(state.db, "update").mockImplementationOnce(() => {
+    // The delivery id is recorded, then the uninstall's transaction fails: the handler releases the id.
+    vi.spyOn(state.db, "transaction").mockImplementationOnce(() => {
       throw Object.assign(new Error(`update failed for ${body}`), { name: "DbDownError" });
     });
     const res = await post(body, headers());
