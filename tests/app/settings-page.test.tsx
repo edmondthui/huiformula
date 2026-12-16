@@ -32,7 +32,7 @@ vi.mock("@/lib/daily/view", () => ({
 }));
 vi.mock("@/lib/gsc/properties", () => ({ listVerifiedProperties: async () => [] }));
 vi.mock("@/app/(app)/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
-vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn(), saveWritingSettings: vi.fn(), saveVoiceStory: vi.fn(), rebuildVoice: vi.fn() }));
+vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn(), saveWritingSettings: vi.fn(), saveVoiceStory: vi.fn(), rebuildVoice: vi.fn(), removeSite: vi.fn() }));
 
 import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { SettingsContent } from "@/components/site/settings-content";
@@ -66,11 +66,12 @@ async function connect(over: Partial<typeof connections.$inferInsert> = {}) {
 }
 
 describe("Settings tab", () => {
-  it("sections in order: Site, Connection, AI key, Automatic fixes, Search Console", async () => {
+  it("sections in order: Site, Connection, AI key, Automatic fixes, Search Console, Remove site", async () => {
     await page();
-    expect(headings()).toEqual(["Site", "Connection", "AI key", "Automatic fixes", "Writing", "Voice and story"]);
+    expect(headings()).toEqual(["Site", "Connection", "AI key", "Automatic fixes", "Writing", "Voice and story", "Remove site"]);
+    expect((screen.getByRole("button", { name: "Remove this site" }) as HTMLButtonElement).disabled).toBe(true);
     const sections = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
-    expect(sections).toEqual(["Connection", "AI key", "Automatic fixes", "Writing", "Voice and story", "Search Console"]);
+    expect(sections).toEqual(["Connection", "AI key", "Automatic fixes", "Writing", "Voice and story", "Search Console", "Remove site"]);
   });
 
   it("shows the writing settings with the stored values, the detected language and the voice files", async () => {
