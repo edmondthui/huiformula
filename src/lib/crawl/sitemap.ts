@@ -1,4 +1,6 @@
-const MAX_URLS = 50_000;
+/** The most URLs `loadSitemaps` collects. */
+export const SITEMAP_MAX_URLS = 50_000;
+const MAX_URLS = SITEMAP_MAX_URLS;
 export const MAX_ROOT_SITEMAPS = 5;
 export const MAX_SITEMAP_FETCHES = 20;
 

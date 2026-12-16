@@ -55,7 +55,21 @@ describe("pageKind with a locale prefix (Shopify Markets, WordPress multilingual
     ["https://shop.example/pt-br/blogs/news/x", "article"],
     ["https://shop.example/fr", "home"],
     ["https://shop.example/fr/", "home"],
+    ["https://shop.example/pt-br", "home"],
+    ["https://shop.example/zh-hans/blogs/news/x", "article"],
   ])("%s -> %s", (url, kind) => expect(pageKind(url, site)).toBe(kind));
+  it.each([
+    // Ordinary slugs that look like a locale are pages, not a locale's home.
+    ["https://shop.example/on-sale", "page"],
+    ["https://shop.example/go-pro", "page"],
+    ["https://shop.example/my-blog", "page"],
+    ["https://shop.example/ai-tips", "page"],
+    ["https://shop.example/us", "page"],
+    ["https://shop.example/go", "page"],
+    ["https://shop.example/qa", "page"],
+    ["https://shop.example/ai/x/y", "other"],
+    ["https://shop.example/go/pages/about", "other"],
+  ])("not a locale: %s -> %s", (url, kind) => expect(pageKind(url, site)).toBe(kind));
   it("strips the locale after the base path", () => {
     expect(pageKind("https://user.github.io/repo/de/blog/x", "https://user.github.io/repo/")).toBe("article");
   });

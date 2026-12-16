@@ -24,6 +24,7 @@ import { dbStepRecorder, fixedErrorRecorder, runAiStep } from "@/lib/ai/run-ai-s
 import { sanitizePlainText } from "@/lib/connectors/sanitize";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import { siteSitemapUrls } from "@/lib/crawl/sitemap-urls";
+import { SITEMAP_MAX_URLS } from "@/lib/crawl/sitemap";
 import { isSameSite } from "@/lib/crawl/url";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, articleTopics, auditReports, gscWindows, pageSnapshots, runs, sites } from "@/lib/db/schema";
@@ -332,8 +333,11 @@ async function gscQueries(
   return { queries, ranking };
 }
 
-/** Sitemap URLs read per topics run, before ranking by kind and the sitemapOnly cap. */
-const SITEMAP_READ_MAX = 5_000;
+/**
+ * Sitemap URLs read per topics run, before ranking by kind and the sitemapOnly cap: everything the
+ * loader collects, so a store whose sitemap lists thousands of products first keeps its blog posts.
+ */
+const SITEMAP_READ_MAX = SITEMAP_MAX_URLS;
 /** Which sitemap-only pages the prompt sees first, by kind. */
 const SITEMAP_KIND_ORDER: readonly PageKind[] = ["article", "page", "collection", "product", "home", "other"];
 

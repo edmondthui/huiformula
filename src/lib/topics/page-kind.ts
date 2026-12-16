@@ -43,8 +43,22 @@ function segmentsOf(path: string): string[] {
 /** Segments after a blog listing name that mean a pagination or taxonomy page, not a post. */
 const TAXONOMY_SEGMENTS = new Set(["page", "tag", "tagged", "category", "categories", "author"]);
 const YEAR_RE = /^(19|20)\d\d$/;
-/** A leading locale segment (Shopify Markets, multilingual WordPress): /fr/, /en-us/, /pt-br/. */
-const LOCALE_RE = /^[a-z]{2}(-[a-z]{2,4})?$/i;
+/**
+ * A leading locale segment (Shopify Markets, multilingual WordPress): /fr/, /en-us/, /pt-br/, /zh-hans/.
+ * Only real language codes count, with an optional two-letter region or a script, so ordinary
+ * slugs such as /on-sale, /go-pro or /us stay pages.
+ */
+const LOCALE_RE = /^([a-z]{2})(-([a-z]{2}|hans|hant|latn|cyrl))?$/i;
+const LANGUAGES = new Set(
+  ("en fr de es it pt nl sv da no nb nn fi is pl cs sk hu ro bg el tr ru uk be sr hr bs sl mk sq " +
+    "et lv lt ga cy eu ca gl ja ko zh ar he fa ur hi bn ta te mr gu kn ml pa th vi id ms tl sw af zu")
+    .split(" "),
+);
+
+function isLocale(segment: string): boolean {
+  const m = LOCALE_RE.exec(segment);
+  return m !== null && LANGUAGES.has(m[1].toLowerCase());
+}
 
 /** Whether `url` sits under the site's base path (always true for a site at its domain root). */
 export function isUnderBase(url: string, siteUrl: string): boolean {
@@ -72,7 +86,7 @@ export function pageKind(url: string, siteUrl: string): PageKind {
     segs = segs.slice(base.length);
   }
   // A locale prefix is the same kind of page as without it; a locale alone is that locale's home.
-  if (segs.length > 0 && LOCALE_RE.test(segs[0])) segs = segs.slice(1);
+  if (segs.length > 0 && isLocale(segs[0])) segs = segs.slice(1);
   if (segs.length === 0) return "home";
   const first = segs[0];
 

@@ -501,6 +501,15 @@ describe("gap detection (plan 8)", () => {
     expect(rows.map((r) => r.targetUrl).sort()).toEqual([...posts].sort());
   });
 
+  it("keeps blog posts behind more than 5,000 product URLs", async () => {
+    const site = "https://brewco.com";
+    await db.update(sites).set({ url: `${site}/`, domain: "brewco.com" }).where(eq(sites.id, siteId));
+    const products = Array.from({ length: 6_000 }, (_, i) => `${site}/products/p-${i}`);
+    const posts = [`${site}/blogs/news/decaf-guide`];
+    const c = await buildTopicContext(db, siteId, { fetchImpl: sitemapFetch(site, [...products, ...posts]) });
+    expect(c.sitemapOnly[0]).toBe(posts[0]);
+  });
+
   it("a GitHub project site ignores sitemap and GSC URLs outside its base path", async () => {
     const site = "https://user.github.io/repo/";
     await db.update(sites).set({ url: site, domain: "user.github.io" }).where(eq(sites.id, siteId));
