@@ -1,12 +1,12 @@
 /**
  * A proposal run: turns a succeeded audit's or daily run's findings into change items.
  *
- * 1. Refreshes the WordPress connection (capabilities may have changed), then builds the connector.
+ * 1. Refreshes the site's connection (capabilities or scopes may have changed), then builds the connector.
  * 2. Checks manual items the owner marked as done against the live page.
  * 3. Deterministic drafts (`from-findings.ts`), then the AI hook (Task 11) when given.
  *    Every draft's current value is read through a connector, never taken from the crawl; a
- *    value that can't be read means no item. `mode` is `wordpress` only when the WordPress
- *    connector can change that type on that target; otherwise the item is `manual` and its
+ *    value that can't be read means no item. `mode` is the connector's platform (`wordpress` or
+ *    `shopify`) only when that connector can change that type on that target; otherwise the item is `manual` and its
  *    value is read from the live page. (Shopify: also `manual` when the store can't give the value.)
  * 4. Auto mode: an item whose type the owner switched on (never a NEVER_AUTO type) and that HUI
  *    can write is approved with `auto = true` and handed to the apply task.
@@ -68,7 +68,7 @@ export interface AiProposer {
 export interface ProposeDeps {
   /** The site's connector, or a factory called after the connection refresh (so capabilities are fresh). */
   connector: Connector | (() => Promise<Connector>);
-  /** Reads the live page for manual items (WordPress sites); defaults to `connector`. */
+  /** Reads the live page for manual items; defaults to `connector`. */
   pageReader?: Connector;
   ai?: AiProposer;
   /** Hands an approved item to the apply task. Default `enqueueChangeItem(id, "apply", db)`. */
@@ -88,7 +88,7 @@ export interface ProposeResult {
 
 const logName = (what: string, err: unknown) => console.warn(what, err instanceof Error ? err.name : "unknown");
 
-/** Stops the run's WordPress work once the login is rejected (the connection is marked). */
+/** Stops the run's platform work once its credentials are rejected (the connection is marked). */
 class AuthStop extends Error {}
 
 export async function proposeChanges(
@@ -114,7 +114,7 @@ export async function proposeChanges(
   const onPlatform = (type: ChangeType, target: ChangeTarget) => connector.platform !== "manual" && connector.supports(type, target);
 
   let stopped = false;
-  /** Runs one step; a rejected WordPress login marks the connection and stops further steps. */
+  /** Runs one step; rejected platform credentials mark the connection and stops further steps. */
   async function guarded<T>(what: string, step: () => Promise<T>): Promise<T | null> {
     if (stopped) return null;
     try {

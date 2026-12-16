@@ -1,9 +1,9 @@
 /**
  * Publishing an approved article (plan 7): Approve moves `ready` → `publishing`, the
- * `publish-article` task creates the WordPress post and sets its meta description, and the article
- * becomes `published`. Unpublish moves the post to WordPress's trash and the article back to
- * `ready` (the article stays `published` until that has happened). Sites HUI can't publish to are
- * marked published (and unpublished) by the owner.
+ * `publish-article` task creates the post (a WordPress post or a Shopify blog article) and sets its
+ * meta description, and the article becomes `published`. Unpublish moves a WordPress post to the
+ * trash and the article back to `ready` (the article stays `published` until that has happened).
+ * Sites HUI can't publish to are marked published (and unpublished) by the owner.
  *
  * On Shopify the post is a blog article: one published hidden carries the `hidden` note, and
  * Unpublish hides the article (never deletes it) and leaves the `unpublished` note saying where
@@ -14,26 +14,26 @@
  * gated: it only takes HUI's own article out of view.
  *
  * Every state change is a guarded UPDATE on the status it expects, so a late or duplicate task
- * run changes nothing. Errors shown to the owner are WordPress's (already fixed or scrubbed by the
- * client) scrubbed again of the site's password, or fixed copy. Nothing here logs article text.
+ * run changes nothing. Errors shown to the owner are the platform's (already fixed or scrubbed by the
+ * client) scrubbed again of the site's secrets, or fixed copy. Nothing here logs article text.
  */
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { shopifyWriteAllowed } from "@/lib/billing/entitlement";
 import { markConnectionError, secretsFor } from "@/lib/connectors/connections";
-import { connectionAuthMessage, publishCopy, writePlatformOf, type WritePlatform } from "@/lib/connectors/platform-copy";
+import { connectionAuthMessage, writePlatformOf, type WritePlatform } from "@/lib/connectors/platform-copy";
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import type { Db } from "@/lib/db/client";
 import { articles, connections, sites } from "@/lib/db/schema";
 import type { ChangeTarget } from "@/lib/queue/types";
-import { changedPostNote } from "./copy";
+import { changedPostNote, publishCopy } from "./copy";
 import { PARTIAL_PUBLISH_COPY } from "./types";
 
 /** A `publishing` article untouched this long is given back to the owner (the task retries for a few minutes at most). */
 export const PUBLISH_STUCK_AFTER_MS = 30 * 60_000;
 const MAX_ERROR = 300;
-/** Clock skew allowed between HUI and WordPress when adopting a post an earlier attempt created. */
+/** Clock skew allowed between HUI and the platform (WordPress or Shopify) when adopting a post an earlier attempt created. */
 export const ADOPT_SKEW_MS = 5 * 60_000;
 
 export type PublishAction = "publish" | "unpublish" | "retry_meta";
@@ -57,7 +57,7 @@ async function shownError(db: Db, siteId: string, platform: WritePlatform, err: 
 }
 
 /**
- * Approve (WordPress): `ready` → `publishing`. False when the article isn't ready (a double submit,
+ * Approve (WordPress or Shopify): `ready` → `publishing`. False when the article isn't ready (a double submit,
  * another tab). `publishStartedAt` keeps the first attempt's time until a publish succeeds, so a
  * re-approve after a failed or stuck publish still finds the post that attempt may have created.
  */
@@ -138,7 +138,7 @@ async function adoptablePost(
 
 /**
  * Creates the post for a `publishing` article (status from the site's "When you approve" setting,
- * the article's category or WordPress's default), stores its id and link, marks it `published`,
+ * the article's category or the platform's default blog/category), stores its id and link, marks it `published`,
  * then writes the meta description. A meta failure keeps it `published` with the partial note.
  * A refused create sends it back to `ready` with the error; a transient one is thrown (the task
  * retries, and gives the article back if it never succeeds). Anything but `publishing`: no-op.

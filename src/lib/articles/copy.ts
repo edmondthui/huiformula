@@ -1,4 +1,5 @@
 /** Article writer copy, importable anywhere (no server or Trigger.dev imports here). Fixed text only, never provider text. */
+import type { WritePlatform } from "@/lib/connectors/platform-copy";
 import { ARTICLE_FAILED_COPY } from "./types";
 import type { VoiceOutcome } from "./voice";
 
@@ -61,6 +62,34 @@ export const PUBLISH_COPY = {
   stuck: "Publishing didn't finish. Check WordPress for this post before you approve it again.",
   unpublishFailed: "HUI couldn't move this post to WordPress's trash. Try again.",
 } as const;
+
+/** Publishing copy for each write platform (WordPress's is `PUBLISH_COPY`). */
+export type PublishCopy = { [K in keyof typeof PUBLISH_COPY]: string } & {
+  /** Note on an article published hidden (not visible yet); null where the platform has no such note. */
+  hidden: string | null;
+  /** Note after Unpublish when the post is hidden, not removed; null where it goes to a trash instead. */
+  unpublished: string | null;
+  /** An article that can't be published because the store has no HUI plan yet; null where billing isn't the platform's. */
+  planNeeded: string | null;
+};
+
+const WORDPRESS_PUBLISH_COPY: PublishCopy = { ...PUBLISH_COPY, hidden: null, unpublished: null, planNeeded: null };
+
+const SHOPIFY_PUBLISH_COPY: PublishCopy = {
+  gone: "This blog post was already removed in Shopify.",
+  notConnected: "HUI isn't connected to Shopify for this site. Open HUI from Apps in your Shopify admin to reconnect, then try again.",
+  incomplete: PUBLISH_COPY.incomplete,
+  failed: "HUI couldn't publish this article to Shopify. Approve it again to retry.",
+  stuck: "Publishing didn't finish. Check your Shopify blog for this post before you approve it again.",
+  unpublishFailed: "HUI couldn't hide this blog post in Shopify. Try again.",
+  hidden: "Saved as a hidden blog post. Find it in Shopify under Content → Blog posts.",
+  unpublished: "Hidden in Shopify. The hidden copy stays under Content → Blog posts; delete it there if you don't want it.",
+  planNeeded: "This store has no HUI plan yet. Choose a plan in Shopify, then try again.",
+};
+
+export function publishCopy(p: WritePlatform): PublishCopy {
+  return p === "shopify" ? SHOPIFY_PUBLISH_COPY : WORDPRESS_PUBLISH_COPY;
+}
 
 /** Unpublish found the post's status changed in WordPress (moved to draft, made private, …); it was still trashed. */
 export function changedPostNote(status: string): string {

@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { changedPostNote, PUBLISH_COPY } from "@/lib/articles/copy";
+import { changedPostNote, PUBLISH_COPY, publishCopy } from "@/lib/articles/copy";
 import {
   abandonPublish,
   markPublishedManually,
@@ -13,7 +13,6 @@ import {
 } from "@/lib/articles/publish";
 import { PARTIAL_PUBLISH_COPY } from "@/lib/articles/types";
 import { manualConnector } from "@/lib/connectors/manual";
-import { publishCopy } from "@/lib/connectors/platform-copy";
 import { shopifyCapabilities, shopifyConnector } from "@/lib/connectors/shopify";
 import { shopifyClient } from "@/lib/connectors/shopify-client";
 import type { Connector } from "@/lib/connectors/types";

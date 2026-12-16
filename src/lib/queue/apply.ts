@@ -6,7 +6,7 @@
  * compared (`normalizeValue`) with the value HUI expects there (`current_value` for apply,
  * `applied_value` for undo). A mismatch writes nothing.
  *
- * Errors: a transient `ConnectorError` (WordPress 5xx/429, timeout) is re-thrown so Trigger
+ * Errors: a transient `ConnectorError` (the platform's 5xx/429, timeout) is re-thrown so Trigger
  * retries. Before the write the apply claim is released first (nothing changed on the site, so
  * the owner may still reject); once the write was sent the claim is kept, so the item can't be
  * rejected while HUI's value may be live, and the retry (attempt > 1) reclaims it. A rejected login
