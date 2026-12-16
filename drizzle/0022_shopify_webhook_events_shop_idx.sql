@@ -1,0 +1,1 @@
+CREATE INDEX "shopify_webhook_events_shop_domain_idx" ON "shopify_webhook_events" USING btree ("shop_domain");

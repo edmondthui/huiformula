@@ -503,12 +503,17 @@ export const shopifyInstallations = pgTable("shopify_installations", {
 });
 
 /** Webhook ids already handled (`X-Shopify-Webhook-Id`), so a redelivery is acknowledged once. */
-export const shopifyWebhookEvents = pgTable("shopify_webhook_events", {
-  id: text("id").primaryKey(),
-  topic: text("topic").notNull(),
-  shopDomain: text("shop_domain").notNull(),
-  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const shopifyWebhookEvents = pgTable(
+  "shopify_webhook_events",
+  {
+    id: text("id").primaryKey(),
+    topic: text("topic").notNull(),
+    shopDomain: text("shop_domain").notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  // Account deletion, site removal and shop/redact delete a store's rows by shop domain.
+  (t) => [index("shopify_webhook_events_shop_domain_idx").on(t.shopDomain)],
+);
 
 export const connections = pgTable(
   "connections",

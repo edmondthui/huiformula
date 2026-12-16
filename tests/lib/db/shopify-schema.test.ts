@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { articleTopics, articles, connections, runs, shopifyInstallations, shopifyWebhookEvents, sites } from "@/lib/db/schema";
@@ -61,5 +61,13 @@ describe("shopify schema", () => {
     const db = await createTestDb();
     await db.insert(shopifyWebhookEvents).values({ id: "w-1", topic: "app/uninstalled", shopDomain: SHOP });
     await expect(db.insert(shopifyWebhookEvents).values({ id: "w-1", topic: "app/uninstalled", shopDomain: SHOP })).rejects.toMatchObject({ cause: { message: expect.stringContaining("shopify_webhook_events_pkey") } });
+  });
+
+  it("webhook ids are indexed by shop domain (deletion and shop/redact delete by it)", async () => {
+    const db = await createTestDb();
+    const { rows } = await db.execute<{ indexdef: string }>(
+      sql`select indexdef from pg_indexes where tablename = 'shopify_webhook_events' and indexname = 'shopify_webhook_events_shop_domain_idx'`,
+    );
+    expect(rows.map((r) => r.indexdef)).toEqual([expect.stringContaining("(shop_domain)")]);
   });
 });
