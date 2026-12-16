@@ -12,7 +12,9 @@ import { INACTIVE_COPY } from "@/lib/billing/copy";
 import Link from "next/link";
 import { Notice } from "@/components/app/ui";
 import { getCredentialSummary } from "@/lib/ai/credentials";
-import { getConnectionSummary } from "@/lib/connectors/connections";
+import { getConnectionSummary, liveShopifyDomain, type ConnectionSummary } from "@/lib/connectors/connections";
+import { refreshShopifyBilling, SHOPIFY_BILLING_STALE_MS } from "@/lib/billing/shopify-billing";
+import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enqueue";
 import { EXPIRED_MESSAGE, WP_ERROR_COOKIE } from "@/lib/connectors/wp-authorize";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView } from "@/lib/daily/view";
@@ -124,6 +126,22 @@ function Row({ label, description, children }: { label: string; description?: st
   );
 }
 
+/**
+ * Opening Settings re-checks the store's plan with Shopify when the stored answer is older than
+ * `SHOPIFY_BILLING_STALE_MS`; a newly paid site's first audit starts at once. Best-effort: a
+ * failure keeps the stored answer and logs the error's name and the shop only.
+ */
+async function recheckShopifyPlan(shop: string): Promise<void> {
+  try {
+    await refreshShopifyBilling(db, shop, {
+      maxAgeMs: SHOPIFY_BILLING_STALE_MS,
+      startAudit: { dailyTokenCap: getDailyTokenCap(), enqueue: enqueueAuditRunFromWeb },
+    });
+  } catch (err) {
+    console.error(`shopify plan re-check failed: ${err instanceof Error ? err.name : "unknown error"} ${shop}`);
+  }
+}
+
 export async function SettingsContent({
   params,
   searchParams,
@@ -133,6 +151,9 @@ export async function SettingsContent({
 }) {
   const [{ siteId }, query] = await Promise.all([params, searchParams]);
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/settings`);
+  // A store's plan is billed by Shopify: re-check a stale answer first, since it decides what this page shows.
+  const shop = await liveShopifyDomain(db, siteId);
+  if (shop) await recheckShopifyPlan(shop);
   const { paid, inactive } = await getPaidState(db, user, siteId);
   const paused = site.pausedAt !== null;
   const view = await buildSiteView(db, siteId, user.id, new Date(), user.email, paid);
@@ -149,6 +170,8 @@ export async function SettingsContent({
   }
 
   // Paid-plan sections. Every value passed down is secret-free (summaries and masks only).
+  // A Shopify-connected site without a plan still shows its connection: the store's plan link and Disconnect.
+  const unpaidShopify: ConnectionSummary | null = !paid && shop ? await getConnectionSummary(db, siteId) : null;
   const [connection, credential, settings] = paid
     ? await Promise.all([
         getConnectionSummary(db, siteId),
@@ -232,6 +255,10 @@ export async function SettingsContent({
             </>
           ) : null}
         </>
+      ) : unpaidShopify ? (
+        <Section title="Connection" description="HUI applies the fixes you approve once your store has a HUI plan.">
+          <ConnectionCard siteId={siteId} siteUrl={site.url} summary={unpaidShopify} />
+        </Section>
       ) : (
         <Section title="Connection">
           <p className="rounded-2xl border border-dashed border-ink-600 px-5 py-5 text-sm text-fog-300">

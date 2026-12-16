@@ -9,6 +9,7 @@ import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, siteSettings, sites } from "@/lib/db/schema";
+import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
 import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 import { connectionStoppedMessage, type WritePlatform } from "./platform-copy";
 import { ConnectorError } from "./types";
@@ -74,6 +75,11 @@ export interface ShopifySummary {
   lastCheckedAt: Date | null;
   lastError: string | null;
   note: string | null;
+  /**
+   * The store's HUI plan, billed by Shopify: what the Partner API last said (`active` or `none`),
+   * its handle, and Shopify's plan page for the store (null when the app handle is unset).
+   */
+  plan: { status: "active" | "none"; handle: string | null; manageUrl: string | null };
 }
 
 /** A site's connection as Settings shows it. No field holds a secret. */
@@ -382,6 +388,16 @@ export async function hasLiveShopifyLink(db: Db, siteId: string): Promise<boolea
   return row?.platform === "shopify" && row.status !== "disconnected";
 }
 
+/** The store a site is linked to (working or broken, not disconnected); null when none. */
+export async function liveShopifyDomain(db: Db, siteId: string): Promise<string | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(siteId)) return null;
+  const [row] = await db
+    .select({ platform: connections.platform, status: connections.status, shopDomain: connections.shopDomain })
+    .from(connections)
+    .where(eq(connections.siteId, siteId));
+  return row?.platform === "shopify" && row.status !== "disconnected" && row.shopDomain ? row.shopDomain : null;
+}
+
 /**
  * Keeps the row (so Settings can show it was connected) but destroys the stored password.
  * Only a WordPress row: a Shopify link is cut by `unlinkShopifyStore`.
@@ -400,7 +416,7 @@ export async function getConnectionSummary(db: Db, siteId: string): Promise<Conn
     const shopDomain = row.shopDomain ?? "";
     const [install] = shopDomain
       ? await db
-          .select({ shopName: shopifyInstallations.shopName })
+          .select({ shopName: shopifyInstallations.shopName, billingStatus: shopifyInstallations.billingStatus, billingPlan: shopifyInstallations.billingPlan })
           .from(shopifyInstallations)
           .where(eq(shopifyInstallations.shopDomain, shopDomain))
       : [];
@@ -413,6 +429,11 @@ export async function getConnectionSummary(db: Db, siteId: string): Promise<Conn
       lastCheckedAt: row.lastCheckedAt,
       lastError: row.lastError,
       note: null,
+      plan: {
+        status: install?.billingStatus === "active" ? "active" : "none",
+        handle: install?.billingPlan ?? null,
+        manageUrl: shopifyPlanPageUrl(shopDomain),
+      },
     };
   }
   return {

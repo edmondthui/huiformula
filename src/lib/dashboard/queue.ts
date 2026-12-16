@@ -11,6 +11,7 @@ import { estimateCostUsd } from "@/lib/ai/prices";
 import { NOT_READABLE_FROM_HTML, NOT_READABLE_REASON } from "@/lib/connectors/html-fields";
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
 import { normalizeValue } from "@/lib/connectors/values";
+import { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
 import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
 import { PAUSED_RUN_MESSAGE } from "@/lib/daily/run-display";
 import type { Db } from "@/lib/db/client";
@@ -100,6 +101,8 @@ export interface QueueItemView {
   canUndo: boolean;
   /** `applied`: a note (e.g. saved but not served). `failed`: why it failed. Else a neutral note. */
   error: string | null;
+  /** Failed because the site's store has no HUI plan in Shopify: the plan link shows beside Refresh. */
+  planNeeded: boolean;
   createdAt: string;
 }
 
@@ -306,6 +309,7 @@ export function toItemView(row: Row): QueueItemView {
     selfReported,
     canUndo: row.status === "applied" && isApplyMode(row.mode) && row.appliedAt !== null,
     error: row.error,
+    planNeeded: row.status === "failed" && row.error === SHOPIFY_PLAN_NEEDED_MESSAGE,
     createdAt: row.createdAt.toISOString(),
   };
 }

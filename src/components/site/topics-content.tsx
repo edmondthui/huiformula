@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { AutoRefresh } from "@/components/site/auto-refresh";
 import { Spinner } from "@/components/site/run-now-button";
 import { IMPROVE_NOT_YET_COPY } from "@/lib/articles/copy";
-import { PAGE_TAKEN_COPY, PROMOTED_IMPROVE_COPY } from "@/lib/topics/copy";
+import { articleCapCopy, PAGE_TAKEN_COPY, PROMOTED_IMPROVE_COPY } from "@/lib/topics/copy";
+import { liveShopifyDomain } from "@/lib/connectors/connections";
 import { TopicRow } from "@/components/site/topic-row";
 import { addTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
 import { loadTopicsView, parseSuggestingSince, parseTopicFilters, parseTopicLimit, TOPIC_PAGE, TOPIC_PAGE_MAX, topicsRunFinishedSince, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
@@ -36,7 +37,7 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
   restored: { text: "Topic moved back to suggestions." },
   intent: { text: "Intent updated." },
   no_key: { text: NO_KEY_COPY, error: true },
-  article_cap: { text: "You've reached this month's article limit for this site. It resets at the start of next month, or upgrade your plan in Billing.", error: true },
+  article_cap: { text: articleCapCopy(false), error: true },
   improve: { text: IMPROVE_NOT_YET_COPY, error: true },
   not_accepted: { text: "Accept the topic before writing an article for it.", error: true },
   article_discarded: { text: "Interview discarded. The topic is free for a new article." },
@@ -67,7 +68,10 @@ export async function TopicsContent({ params, searchParams }: { params: Promise<
   // (and refreshing) until a topics run that started after the click has finished.
   const since = parseSuggestingSince(query);
   const [view, finished] = await Promise.all([loadTopicsView(db, siteId, filters, limit), since ? topicsRunFinishedSince(db, siteId, since) : true]);
-  return <TopicsBody siteId={siteId} filters={filters} limit={limit} view={view} handedOff={!finished} q={typeof query.q === "string" ? query.q : undefined} />;
+  const q = typeof query.q === "string" ? query.q : undefined;
+  // A Shopify-connected site's plan is in Shopify: no line about HUI's Billing.
+  const billedByShopify = q === "article_cap" && (await liveShopifyDomain(db, siteId)) !== null;
+  return <TopicsBody siteId={siteId} filters={filters} limit={limit} view={view} handedOff={!finished} q={q} billedByShopify={billedByShopify} />;
 }
 
 function Filters({ siteId, filters, view }: { siteId: string; filters: TopicFilters; view: TopicsView }) {
@@ -196,6 +200,7 @@ function TopicsBody({
   view,
   handedOff,
   q,
+  billedByShopify,
 }: {
   siteId: string;
   filters: TopicFilters;
@@ -203,8 +208,10 @@ function TopicsBody({
   view: TopicsView;
   handedOff: boolean;
   q: string | undefined;
+  billedByShopify: boolean;
 }) {
-  const message = q !== undefined && Object.hasOwn(FLASH, q) && !(q === "no_key" && !view.hasKey) ? FLASH[q] : null;
+  const flashed = q !== undefined && Object.hasOwn(FLASH, q) && !(q === "no_key" && !view.hasKey) ? FLASH[q] : null;
+  const message = q === "article_cap" && billedByShopify ? { text: articleCapCopy(true), error: true } : flashed;
   // What row actions, Suggest and the add form hand back so the redirect keeps the page size.
   const actionFilters = limit > TOPIC_PAGE ? { ...filters, limit } : filters;
   const run = view.latestRun;

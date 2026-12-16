@@ -1,3 +1,4 @@
+import { and, asc, eq, ne } from "drizzle-orm";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -8,8 +9,11 @@ import { currentAccessSubscription, getAccountEntitlement } from "@/lib/billing/
 import { extraSitesFor, PLANS, type PlanId } from "@/lib/billing/plans";
 import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
+import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
 import { db } from "@/lib/db/client";
+import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
 import { ChangePlanForm } from "@/components/billing/change-plan-form";
+import { ShopifyPlanLink, SHOPIFY_BILLED } from "@/components/site/shopify-plan";
 
 const CTA = "inline-flex h-10 items-center rounded-full bg-fog-100 px-5 text-sm font-semibold text-ink-950 transition-colors duration-150 hover:bg-fog-200";
 const CARD = "rounded-2xl border border-ink-700 bg-ink-900 px-5 py-6 sm:px-6";
@@ -42,6 +46,39 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
+/** The account's sites linked to a Shopify store: billed by Shopify, outside the Stripe plan's site count. */
+async function shopifyBilledSites(accountId: string) {
+  const rows = await db
+    .select({ id: sites.id, domain: sites.domain, shopDomain: connections.shopDomain, billingStatus: shopifyInstallations.billingStatus })
+    .from(sites)
+    .innerJoin(connections, eq(connections.siteId, sites.id))
+    .leftJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
+    .where(and(eq(sites.accountId, accountId), eq(connections.platform, "shopify"), ne(connections.status, "disconnected")))
+    .orderBy(asc(sites.createdAt), asc(sites.id));
+  return rows.map((r) => ({ id: r.id, domain: r.domain, active: r.billingStatus === "active", planUrl: r.shopDomain ? shopifyPlanPageUrl(r.shopDomain) : null }));
+}
+
+function ShopifyBilled({ rows }: { rows: Awaited<ReturnType<typeof shopifyBilledSites>> }) {
+  if (rows.length === 0) return null;
+  return (
+    <section aria-label={SHOPIFY_BILLED} className={CARD}>
+      <h2 className="text-lg font-semibold tracking-[-0.01em]">Shopify stores</h2>
+      <p className="mt-1 text-sm text-fog-400">Each store pays for its own site on its Shopify bill. These sites don&apos;t count toward a HUI plan.</p>
+      <ul className="mt-4 divide-y divide-ink-700/80 border-y border-ink-700/80">
+        {rows.map((r) => (
+          <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <span className="text-sm font-medium text-fog-100">{r.domain}</span>
+            <span className="flex flex-wrap items-center gap-3">
+              <span className="text-sm text-fog-400">{SHOPIFY_BILLED}</span>
+              <ShopifyPlanLink href={r.planUrl} active={r.active} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** Shown after "Change plan" redirects back (`?plan=`). */
 const PLAN_NOTICE: Record<string, string> = {
   changed: "Your plan is changing. It can take a few seconds to show here.",
@@ -56,28 +93,34 @@ const PLAN_NOTICE: Record<string, string> = {
 export async function BillingOverview({ searchParams }: { searchParams?: Promise<{ plan?: string }> } = {}) {
   const user = await getSessionUser(await headers());
   if (!user) redirect("/sign-in?next=/dashboard/billing");
-  const entitlement = await getAccountEntitlement(db, user);
+  const [entitlement, shopifySites] = await Promise.all([getAccountEntitlement(db, user), shopifyBilledSites(user.id)]);
+  const withShopify = (main: React.ReactNode) => (
+    <div className="space-y-6">
+      {main}
+      <ShopifyBilled rows={shopifySites} />
+    </div>
+  );
 
   if (entitlement.source === "beta") {
-    return (
+    return withShopify(
       <section className={CARD}>
         <h1 className={TITLE}>Billing</h1>
         <p className="mt-2 text-sm text-fog-400">You&apos;re in the HUI beta. No billing needed.</p>
-      </section>
+      </section>,
     );
   }
 
   const sub = await currentAccessSubscription(db, user.id);
 
   if (!sub) {
-    return (
+    return withShopify(
       <section className={CARD}>
         <h1 className={TITLE}>Billing</h1>
         <p className="mt-2 text-sm text-fog-400">You don&apos;t have a plan yet.</p>
         <Link href="/pricing" className={`mt-4 ${CTA}`}>
           Choose a plan
         </Link>
-      </section>
+      </section>,
     );
   }
 
@@ -92,7 +135,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
   const paymentFailed = params.plan === "payment_failed";
   // A scheduled cancellation can end before the period does.
   const endsOn = sub.cancelAt ?? sub.currentPeriodEnd;
-  return (
+  return withShopify(
     <section className={CARD}>
       <h1 className={TITLE}>Billing</h1>
       {notice ? (
@@ -129,6 +172,6 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
         </button>
       </form>
       {canChange ? <ChangePlanForm plan={sub.plan} interval={sub.interval} founding={founding} /> : null}
-    </section>
+    </section>,
   );
 }

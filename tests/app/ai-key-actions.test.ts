@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials } from "@/lib/db/schema";
+import { aiCredentials, connections, shopifyInstallations, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({
@@ -101,6 +101,40 @@ describe("removeAiKey", () => {
     expect(await rows()).toHaveLength(1);
     state.user = { id: "acct", email: "beta@example.com", emailVerified: true };
     await expect(removeAiKey()).rejects.toThrow("?ai=removed");
+    expect(await rows()).toHaveLength(0);
+  });
+});
+
+describe("AI key for an account paid only through Shopify", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  async function shopifySite(billingStatus: "active" | "none", connection: "active" | "disconnected" = "active") {
+    await db.insert(user).values({ id: "acct", name: "M", email: "merchant@example.com", emailVerified: true });
+    const [site] = await db.insert(sites).values({ accountId: "acct", url: "https://hui-dev-test.com/", domain: "hui-dev-test.com" }).returning();
+    await db.insert(shopifyInstallations).values({ shopDomain: SHOP, shopGid: "gid://shopify/Shop/1", appId: "fake", status: "active", installedAt: new Date(), billingStatus });
+    await db.insert(connections).values({ siteId: site.id, platform: "shopify", status: connection, shopDomain: SHOP, secretEnc: "", capabilities: [] });
+  }
+  beforeEach(() => {
+    // No Stripe plan and not on the beta list.
+    state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+  });
+
+  it("a Shopify-only account with a paid store can save its AI key", async () => {
+    await shopifySite("active");
+    await expect(saveAiKey(idle, form(good))).rejects.toThrow("REDIRECT:/account/ai?ai=saved");
+    expect(await rows()).toHaveLength(1);
+    await expect(removeAiKey()).rejects.toThrow("REDIRECT:/account/ai?ai=removed");
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it("a Shopify-only account whose store has no plan cannot", async () => {
+    await shopifySite("none");
+    await expect(saveAiKey(idle, form(good))).rejects.toThrow(/^REDIRECT:\/account\/ai$/);
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it("a paid store whose link was cut no longer counts", async () => {
+    await shopifySite("active", "disconnected");
+    await expect(saveAiKey(idle, form(good))).rejects.toThrow(/^REDIRECT:\/account\/ai$/);
     expect(await rows()).toHaveLength(0);
   });
 });

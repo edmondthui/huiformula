@@ -104,6 +104,38 @@ export async function shopifyPlanActive(db: Db, siteId: string): Promise<boolean
 }
 
 /**
+ * Whether any site of the account is linked to a store whose HUI plan in Shopify is active. Only
+ * for account-level settings a store's plan needs to work (the AI key HUI runs that site's work
+ * on); it never raises the account's own entitlement.
+ */
+export async function hasAnyShopifyPaidSite(db: Db, accountId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: sites.id })
+    .from(sites)
+    .innerJoin(connections, eq(connections.siteId, sites.id))
+    .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
+    .where(
+      and(
+        eq(sites.accountId, accountId),
+        eq(connections.platform, "shopify"),
+        ne(connections.status, "disconnected"),
+        eq(shopifyInstallations.billingStatus, "active"),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
+ * Whether the account may save, test and remove its own AI key: a paid account (Stripe or beta),
+ * or one that owns a site whose store pays through Shopify (that site's audits, proposals and
+ * articles run on this key).
+ */
+export async function aiKeyAllowed(db: Db, u: { id: string; email: string; emailVerified: boolean }): Promise<boolean> {
+  return hasPaidAccess(await getAccountEntitlement(db, u)) || (await hasAnyShopifyPaidSite(db, u.id));
+}
+
+/**
  * What one site may use. A store's active Shopify plan pays for its own linked site (Starter's
  * limits, no Stripe billing to manage); every other site, and a store without a plan, falls back
  * to the account's entitlement. A store's plan never raises the account or another site.

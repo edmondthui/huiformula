@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueueItemView } from "@/lib/dashboard/queue";
+import { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
 
 const actions = vi.hoisted(() => ({
   approve: vi.fn(async () => {}),
@@ -21,7 +22,7 @@ function item(over: Partial<QueueItemView> = {}): QueueItemView {
     pageUrl: "https://example.com/a/", reason: "This page has no title.",
     current: { kind: "none" }, proposed: { kind: "text", text: "Good title" }, diff: null, slugChange: null, note: null,
     rawProposed: "Good title", copyText: "Good title", seen: 1765670400000, editable: true, editLimit: 300, editHint: "Titles show in full in search results up to about 60 characters.",
-    manualStep: null, doneNote: "HUI checks your live page on the next daily check.", markedDone: false, selfReported: false, canUndo: false, error: null,
+    manualStep: null, doneNote: "HUI checks your live page on the next daily check.", markedDone: false, selfReported: false, canUndo: false, error: null, planNeeded: false,
     createdAt: "2026-12-14T00:00:00.000Z",
     ...over,
   };
@@ -108,6 +109,23 @@ describe("QueueItem", () => {
     expect(screen.getByText("Saved, but your site still serves its own robots.txt.")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(button("Reject")).toBeNull();
+  });
+
+  it("a store without a plan: the failed item shows the plan link beside Refresh", () => {
+    const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
+    const failed = item({ mode: "shopify", status: "failed", statusLabel: "Failed", error: SHOPIFY_PLAN_NEEDED_MESSAGE, planNeeded: true });
+    render(<ul><QueueItem siteId="s1" item={failed} filters={{}} planUrl={PLAN_URL} /></ul>);
+    expect(screen.getByText(SHOPIFY_PLAN_NEEDED_MESSAGE)).toBeTruthy();
+    expect(button("Refresh")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Choose a plan in Shopify" });
+    expect(link.getAttribute("href")).toBe(PLAN_URL);
+    expect(link.getAttribute("rel")).toContain("noopener");
+  });
+
+  it("any other failure shows no plan link", () => {
+    const failed = item({ mode: "shopify", status: "failed", statusLabel: "Failed", error: "Shopify refused the change.", planNeeded: false });
+    render(<ul><QueueItem siteId="s1" item={failed} filters={{}} planUrl="https://admin.shopify.com/store/x/charges/y/pricing_plans" /></ul>);
+    expect(screen.queryByRole("link", { name: "Choose a plan in Shopify" })).toBeNull();
   });
 
   it("failed items show the reason as a failure, with Refresh", () => {

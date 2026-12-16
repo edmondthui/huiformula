@@ -7,12 +7,16 @@ import { CHOOSE_SITE_MESSAGE, NO_STORE_PASS_MESSAGE, storeFromPass } from "@/lib
 import { linkShopifyStore, STORE_TAKEN_MESSAGE } from "@/lib/connectors/shopify-installation";
 import { SHOPIFY_PASS_COOKIE } from "@/lib/connectors/shopify-oauth";
 import { passCookieOptions, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
+import { shopifyWriteAllowed } from "@/lib/billing/entitlement";
+import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
 import { addSite, type AddSiteReason } from "@/lib/dashboard/add-site";
 import { db } from "@/lib/db/client";
 import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enqueue";
 
 export interface LinkShopifyState {
   error?: string;
+  /** Linked, and the store has no HUI plan yet: the last step is choosing one in Shopify. */
+  choosePlan?: { siteId: string; planUrl: string | null };
 }
 
 const ADD_REFUSED: Partial<Record<AddSiteReason, string>> = {
@@ -23,9 +27,11 @@ const ADD_REFUSED: Partial<Record<AddSiteReason, string>> = {
 /**
  * useActionState action of the link page. Session first; then the store pass, re-opened and
  * re-checked (the shop never comes from the form); `siteId` must be one of the sites the page
- * offered, or `"new"` when it offered to add the store's domain. On success the pass is cleared
- * and the owner goes to the site's Settings. A paused site may be linked: linking spends nothing,
- * and a store's own plan is how a Shopify site is paid for.
+ * offered, or `"new"` when it offered to add the store's domain. On success the pass is cleared;
+ * when HUI may write to the store (its plan is active, or the owner is on the beta list) the owner
+ * goes to the site's Settings, else the page shows the last step: choosing a plan in Shopify. A
+ * store already on a plan gets its site's first audit started at once. A paused site may be
+ * linked: linking spends nothing, and a store's own plan is how a Shopify site is paid for.
  */
 export async function linkShopifyStoreAction(_prev: LinkShopifyState, formData: FormData): Promise<LinkShopifyState> {
   const user = await getSessionUser(await headers());
@@ -64,9 +70,11 @@ export async function linkShopifyStoreAction(_prev: LinkShopifyState, formData: 
   }
 
   if (siteId !== options.linkedSiteId) {
-    const linked = await linkShopifyStore(db, { accountId: user.id, siteId, shop });
+    const startAudit = { dailyTokenCap: getDailyTokenCap(), enqueue: enqueueAuditRunFromWeb };
+    const linked = await linkShopifyStore(db, { accountId: user.id, siteId, shop }, { startAudit });
     if (!linked.ok) return { error: linked.error };
   }
   jar.set(SHOPIFY_PASS_COOKIE, "", passCookieOptions(0));
+  if (!(await shopifyWriteAllowed(db, siteId))) return { choosePlan: { siteId, planUrl: shopifyPlanPageUrl(shop) } };
   redirect(`/sites/${siteId}/settings?shopify=connected`);
 }

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
-import { billingCustomers, sites, subscriptions } from "@/lib/db/schema";
+import { billingCustomers, connections, sites, subscriptions } from "@/lib/db/schema";
 import {
   isCouponRejected,
   activeSiteCount,
@@ -205,6 +205,18 @@ describe("db helpers", () => {
       { accountId: "acct_1", url: "https://c.com", domain: "c.com", pausedAt: new Date() },
       { accountId: "other", url: "https://d.com", domain: "d.com" },
     ]);
+    expect(await activeSiteCount(db, "acct_1")).toBe(2);
+  });
+
+  it("activeSiteCount leaves out sites billed by Shopify", async () => {
+    const [, b] = await db.insert(sites).values([
+      { accountId: "acct_1", url: "https://a.com", domain: "a.com" },
+      { accountId: "acct_1", url: "https://b.com", domain: "b.com" },
+    ]).returning();
+    await db.insert(connections).values({ siteId: b.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    expect(await activeSiteCount(db, "acct_1")).toBe(1);
+    // A cut link counts again.
+    await db.update(connections).set({ status: "disconnected" });
     expect(await activeSiteCount(db, "acct_1")).toBe(2);
   });
 

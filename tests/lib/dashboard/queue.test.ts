@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
+import { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
 import type { Db } from "@/lib/db/client";
 import { changeItems, findings, pageSnapshots, runs, sites } from "@/lib/db/schema";
 import {
@@ -95,6 +96,14 @@ describe("buildQueueView", () => {
       { type: "meta_description", label: "Meta description", count: 2 },
     ]);
     expect(view.pendingByType.map((p) => [p.type, p.count, p.bulk])).toEqual([["seo_title", 1, true], ["meta_description", 1, true]]);
+  });
+
+  it("an item that failed for want of a Shopify plan is marked so the plan link shows", async () => {
+    const noPlan = await item({ mode: "shopify", status: "failed", error: SHOPIFY_PLAN_NEEDED_MESSAGE });
+    const other = await item({ mode: "shopify", status: "failed", error: "Shopify refused the change." });
+    const view = await buildQueueView(db, siteId);
+    expect(view.items.find((i) => i.id === noPlan.id)?.planNeeded).toBe(true);
+    expect(view.items.find((i) => i.id === other.id)?.planNeeded).toBe(false);
   });
 
   it("an id from another site never appears, even with filters", async () => {

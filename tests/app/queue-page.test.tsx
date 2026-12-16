@@ -56,7 +56,7 @@ function item(id: string, over: Partial<QueueItemView> = {}): QueueItemView {
     id, type: "seo_title", typeLabel: "SEO title", status: "pending", statusLabel: "Waiting for you", mode: "wordpress", auto: false,
     pageUrl: `https://example.com/${id}/`, reason: `Reason ${id}`, current: { kind: "text", text: "Old" }, proposed: { kind: "text", text: "New" },
     diff: null, slugChange: null, note: null, rawProposed: "New", copyText: "New", seen: 1765670400000, editable: true, editLimit: 300, editHint: null, manualStep: null,
-    doneNote: "", markedDone: false, selfReported: false, canUndo: false, error: null, createdAt: "2026-12-14T00:00:00.000Z",
+    doneNote: "", markedDone: false, selfReported: false, canUndo: false, error: null, planNeeded: false, createdAt: "2026-12-14T00:00:00.000Z",
     ...over,
   };
 }

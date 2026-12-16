@@ -140,10 +140,12 @@ describe("ConnectionCard", () => {
 
 describe("ConnectionCard (Shopify)", () => {
   const LISTING = "https://apps.shopify.com/hui";
+  const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
   const SHOPIFY_TYPES: ChangeType[] = ["seo_title", "meta_description", "content_edit", "broken_link_fix", "internal_link", "image_alt"];
   const store = (over: Partial<ShopifySummary> = {}): ShopifySummary => ({
     platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", shopName: "HUI Dev Test",
     capabilities: SHOPIFY_TYPES, lastCheckedAt: new Date("2026-12-14T09:00:00Z"), lastError: null, note: null,
+    plan: { status: "active", handle: "hui-starter", manageUrl: PLAN_URL },
     ...over,
   });
 
@@ -202,6 +204,33 @@ describe("ConnectionCard (Shopify)", () => {
     expect(screen.queryByRole("button", { name: "Connect WordPress" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Install HUI from the Shopify App Store" })).toBeNull();
     expect(container.innerHTML).not.toMatch(/shpat_|shprt_/);
+  });
+
+  it("the card shows the plan and the change link, and no Stripe link", () => {
+    const { container } = card(store());
+    expect(screen.getByText("Plan: hui-starter, billed by Shopify")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Change plan in Shopify" });
+    expect(link.getAttribute("href")).toBe(PLAN_URL);
+    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(screen.queryByRole("link", { name: "Choose a plan in Shopify" })).toBeNull();
+    // No price, no Stripe or HUI plan link, no upgrade button of HUI's own.
+    expect(container.textContent).not.toMatch(/\$\d/);
+    for (const a of screen.getAllByRole("link")) expect(a.getAttribute("href")).not.toMatch(/stripe|^\/pricing|^\/dashboard\/billing/);
+    expect(screen.queryByRole("button", { name: /upgrade|plan/i })).toBeNull();
+  });
+
+  it("the card shows the choose-a-plan line when there is none", () => {
+    card(store({ plan: { status: "none", handle: null, manageUrl: PLAN_URL } }));
+    expect(screen.getByText("No HUI plan on this store yet. HUI can't change this store until you choose one.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Choose a plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
+    expect(screen.queryByText(/billed by Shopify/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Change plan in Shopify" })).toBeNull();
+  });
+
+  it("without the plan page address, the plan line shows and no link", () => {
+    card(store({ plan: { status: "none", handle: null, manageUrl: null } }));
+    expect(screen.getByText("No HUI plan on this store yet. HUI can't change this store until you choose one.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Choose a plan in Shopify" })).toBeNull();
   });
 
   it("a broken store link shows its error and Disconnect, never the WordPress form", () => {

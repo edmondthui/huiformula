@@ -205,6 +205,7 @@ describe("linkShopifyStore", () => {
       lastCheckedAt: conn.lastCheckedAt,
       lastError: null,
       note: null,
+      plan: { status: "none", handle: null, manageUrl: expect.toSatisfy((v) => v === null || typeof v === "string") },
     });
     const text = JSON.stringify(summary);
     const row = await installation();

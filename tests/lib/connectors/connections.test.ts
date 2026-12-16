@@ -575,6 +575,16 @@ describe("a Shopify connection", () => {
     expect((await connectorForSite(db, siteId, shop.fetch)).platform).toBe("manual");
   });
 
+  it("the summary carries the store's plan and Shopify's plan page, never a price", async () => {
+    vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
+    const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
+    expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "none", handle: null, manageUrl: PLAN_URL } });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
+    expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "active", handle: "hui-starter", manageUrl: PLAN_URL } });
+    vi.stubEnv("SHOPIFY_APP_HANDLE", "");
+    expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "active", manageUrl: null } });
+  });
+
   it("a transient Shopify error marks nothing", async () => {
     shop.addObject({ type: "product", id: 7, handle: "bear" });
     shop.store.graphqlStatuses.push(503);

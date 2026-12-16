@@ -2,14 +2,32 @@
 
 import { useActionState } from "react";
 import { linkShopifyStoreAction, type LinkShopifyState } from "@/app/(app)/shopify/link/actions";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { ShopifyPlanLink, SHOPIFY_PLAN_LAST_STEP } from "./shopify-plan";
 
 const initial: LinkShopifyState = {};
+
+/** Linked, but the store has no HUI plan yet: choose one in Shopify (it goes on the store's Shopify bill). */
+function ChoosePlanStep({ siteId, planUrl }: { siteId: string; planUrl: string | null }) {
+  return (
+    <div className="space-y-4">
+      <p role="status" className="text-sm text-fog-100">{SHOPIFY_PLAN_LAST_STEP}</p>
+      <div className="flex flex-wrap items-center gap-3">
+        <ShopifyPlanLink href={planUrl} active={false} variant="default" />
+        <Link href={`/sites/${siteId}/settings?shopify=connected`} className="text-sm font-medium text-accent-400 underline-offset-4 hover:underline">
+          Go to the site&apos;s settings
+        </Link>
+      </div>
+    </div>
+  );
+}
 
 /**
  * Links the store in this browser's store pass to one of the account's sites: a radio per site on
  * the store's domain, or one to add the store's domain when there is none. The store itself is
- * never a form field: the action reads it from the pass.
+ * never a form field: the action reads it from the pass. Once linked to a store without a plan,
+ * it shows the last step instead: choosing a plan in Shopify.
  */
 export function LinkShopifyForm({
   store,
@@ -21,6 +39,7 @@ export function LinkShopifyForm({
   newSiteDomain: string | null;
 }) {
   const [state, action, pending] = useActionState(linkShopifyStoreAction, initial);
+  if (state.choosePlan) return <ChoosePlanStep {...state.choosePlan} />;
   const options = sites.length > 0 ? sites.map((s) => ({ value: s.id, label: s.domain })) : newSiteDomain ? [{ value: "new", label: `Add ${newSiteDomain} to HUI` }] : [];
   return (
     <form action={action} className="space-y-5">

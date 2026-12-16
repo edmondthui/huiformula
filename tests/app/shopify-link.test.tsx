@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import { linkShopifyStore, markUninstalled, saveInstallation, STORE_TAKEN_MESSAGE } from "@/lib/connectors/shopify-installation";
 import { sealStorePass, SHOPIFY_PASS_COOKIE, type ShopifyTokens } from "@/lib/connectors/shopify-oauth";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, sites, subscriptions } from "@/lib/db/schema";
+import { connections, runs, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
 
@@ -59,6 +59,9 @@ let installedAt: Date;
 let siteId: string;
 
 const NO_PASS = "Open HUI from Apps in your Shopify admin to connect your store.";
+const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
+const choosePlan = (id: string) => ({ choosePlan: { siteId: id, planUrl: PLAN_URL } });
+const givePlan = () => db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: new Date() });
 
 async function install(now = new Date()): Promise<Date> {
   const tokens: ShopifyTokens = {
@@ -102,6 +105,7 @@ beforeEach(async () => {
   state.fetch = shop.fetch;
   vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
   vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
+  vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
   state.cookies.clear();
   state.set = [];
   state.enqueue = vi.fn(async () => {});
@@ -178,6 +182,40 @@ describe("/shopify/link page", () => {
     expect(screen.queryByRole("button", { name: "Connect this store" })).toBeNull();
     expect(screen.queryByRole("radio")).toBeNull();
   });
+
+  it("?plan=checked forwards to the account's Shopify-connected site", async () => {
+    expect(await linkShopifyStore(db, { accountId: "acct", siteId, shop: SHOP })).toEqual({ ok: true });
+    // No store pass: the welcome link from Shopify's plan page.
+    await expect(content({ plan: "checked" })).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings`);
+  });
+
+  it("?plan=checked goes to the dashboard without exactly one Shopify-connected site", async () => {
+    await expect(content({ plan: "checked" })).rejects.toThrow("REDIRECT:/dashboard");
+    // Someone else's store being linked changes nothing for this account.
+    const theirs = await addSite("someone-else", "hui-dev-test.com");
+    expect(await linkShopifyStore(db, { accountId: "someone-else", siteId: theirs, shop: SHOP })).toEqual({ ok: true });
+    await expect(content({ plan: "checked" })).rejects.toThrow("REDIRECT:/dashboard");
+  });
+
+  it("?plan=checked signed out goes to sign-in and comes back to the check", async () => {
+    state.user = null;
+    await expect(content({ plan: "checked" })).rejects.toThrow(`REDIRECT:/sign-in?next=${encodeURIComponent("/shopify/link?plan=checked")}`);
+  });
+
+  it("after linking, a store without a plan sees the choose-a-plan step", async () => {
+    givePass();
+    await content();
+    fireEvent.click(screen.getByRole("button", { name: "Connect this store" }));
+    expect(await screen.findByText("Last step: choose your HUI plan. Shopify adds it to your Shopify bill.")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Choose a plan in Shopify" });
+    expect(link.getAttribute("href")).toBe(PLAN_URL);
+    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(link.getAttribute("target")).toBeNull();
+    expect((await connectionOf(siteId)).status).toBe("active");
+    // No price, no Stripe link.
+    expect(document.body.textContent).not.toMatch(/\$\d/);
+    expect(screen.queryByRole("link", { name: /see plans|pricing/i })).toBeNull();
+  });
 });
 
 describe("linkShopifyStoreAction", () => {
@@ -210,7 +248,7 @@ describe("linkShopifyStoreAction", () => {
     expect(await connectionOf(siteId)).toBeUndefined();
     // With a valid pass, a forged shop field changes nothing about which store is linked.
     givePass();
-    await expect(submit({ siteId, shop: "evil.myshopify.com" })).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?shopify=connected`);
+    expect(await submit({ siteId, shop: "evil.myshopify.com" })).toEqual(choosePlan(siteId));
     expect((await connectionOf(siteId)).shopDomain).toBe(SHOP);
   });
 
@@ -230,7 +268,7 @@ describe("linkShopifyStoreAction", () => {
 
   it("links the matching site and clears the pass", async () => {
     givePass();
-    await expect(submit({ siteId })).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?shopify=connected`);
+    expect(await submit({ siteId })).toEqual(choosePlan(siteId));
     const row = await connectionOf(siteId);
     expect(row).toMatchObject({ platform: "shopify", status: "active", shopDomain: SHOP });
     expect(passCleared()).toBe(true);
@@ -243,6 +281,7 @@ describe("linkShopifyStoreAction", () => {
     await markUninstalled(db, SHOP, new Date(Date.now() + 1000));
     installedAt = await install(new Date(Date.now() + 2000));
     expect((await connectionOf(siteId)).status).toBe("disconnected");
+    await givePlan();
     givePass();
     await expect(submit({ siteId })).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?shopify=connected`);
     expect((await connectionOf(siteId)).status).toBe("active");
@@ -251,11 +290,10 @@ describe("linkShopifyStoreAction", () => {
   it('"new" adds the store\'s domain as a site and links it', async () => {
     await db.delete(sites).where(eq(sites.id, siteId));
     givePass();
-    let to = "";
-    await submit({ siteId: "new" }).catch((e: Error) => (to = e.message));
+    const result = await submit({ siteId: "new" });
     const [site] = await db.select().from(sites).where(eq(sites.accountId, "acct"));
     expect(site.domain).toBe("hui-dev-test.com");
-    expect(to).toBe(`REDIRECT:/sites/${site.id}/settings?shopify=connected`);
+    expect(result).toEqual(choosePlan(site.id));
     expect(await connectionOf(site.id)).toMatchObject({ platform: "shopify", status: "active", shopDomain: SHOP });
     expect(passCleared()).toBe(true);
   });
@@ -264,10 +302,26 @@ describe("linkShopifyStoreAction", () => {
     await db.delete(sites).where(eq(sites.id, siteId));
     expect(await db.select().from(subscriptions)).toHaveLength(0);
     givePass();
-    await expect(submit({ siteId: "new" })).rejects.toThrow(/REDIRECT:\/sites\/.*\/settings\?shopify=connected/);
+    expect(await submit({ siteId: "new" })).toMatchObject({ choosePlan: { planUrl: PLAN_URL } });
     expect(await db.select().from(sites)).toHaveLength(1);
     expect(await db.select().from(runs)).toHaveLength(0);
     expect(state.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a store with a plan goes straight to the site", async () => {
+    await givePlan();
+    givePass();
+    await expect(submit({ siteId })).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?shopify=connected`);
+    expect(passCleared()).toBe(true);
+  });
+
+  it("linking a store that already has a plan starts the site's first audit at once", async () => {
+    await givePlan();
+    givePass();
+    await expect(submit({ siteId })).rejects.toThrow(/REDIRECT:/);
+    const all = await db.select().from(runs).where(eq(runs.siteId, siteId));
+    expect(all).toHaveLength(1);
+    expect(state.enqueue).toHaveBeenCalledWith(all[0].id);
   });
 
   it("a store taken by another account is refused", async () => {

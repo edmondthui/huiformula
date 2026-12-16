@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { deleteCredential, saveCredential } from "@/lib/ai/credentials";
 import type { ProviderId } from "@/lib/ai/providers";
 import { getSessionUser } from "@/lib/auth/auth";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { aiKeyAllowed } from "@/lib/billing/entitlement";
 import { db } from "@/lib/db/client";
 
 const PAGE = "/account/ai";
@@ -17,11 +17,14 @@ export interface SaveAiKeyState {
   error?: string;
 }
 
-/** Session and paid-access re-check for every action. Users without paid access go back to the (locked) page. */
+/**
+ * Session and access re-check for every action: a paid account, or one with a site whose store
+ * pays through Shopify (`aiKeyAllowed`). Anyone else goes back to the (locked) page.
+ */
 async function requirePaid(): Promise<string> {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(PAGE)}`);
-  if (!hasPaidAccess(await getAccountEntitlement(db, user))) redirect(PAGE);
+  if (!(await aiKeyAllowed(db, user))) redirect(PAGE);
   return user.id;
 }
 

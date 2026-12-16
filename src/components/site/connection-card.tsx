@@ -5,6 +5,7 @@ import { connectionStoppedMessage } from "@/lib/connectors/platform-copy";
 import type { SeoPlugin } from "@/lib/connectors/wordpress";
 import { CHANGE_TYPE_LABEL, CHANGE_TYPES, SITE_WIDE, type ChangeType } from "@/lib/queue/types";
 import { ConnectWpForm } from "./connect-wp-form";
+import { ShopifyPlanLink, SHOPIFY_NO_PLAN, shopifyPlanLine } from "./shopify-plan";
 
 export const MANUAL_COPY = "HUI shows each fix for you to copy into your site.";
 /** Shown when the connected user can't change site settings (no site-wide type is available). */
@@ -123,6 +124,21 @@ function StatusLine({ ok }: { ok: boolean }) {
   );
 }
 
+/** The store's HUI plan, billed by Shopify, and the link to Shopify's plan page. */
+function ShopifyPlanBlock({ plan }: { plan: ShopifySummary["plan"] }) {
+  const active = plan.status === "active";
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      {active ? (
+        <p className="text-sm text-fog-200">{shopifyPlanLine(plan.handle)}</p>
+      ) : (
+        <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">{SHOPIFY_NO_PLAN}</p>
+      )}
+      <ShopifyPlanLink href={plan.manageUrl} active={active} />
+    </div>
+  );
+}
+
 /** A live Shopify link (working or broken). Takes only the secret-free summary. */
 function ShopifyConnected({ siteId, live }: { siteId: string; live: ShopifySummary }) {
   const types = ordered(live.capabilities);
@@ -138,6 +154,7 @@ function ShopifyConnected({ siteId, live }: { siteId: string; live: ShopifySumma
         <dt className="text-fog-400">Last checked</dt>
         <dd>{formatDate(live.lastCheckedAt)}</dd>
       </dl>
+      <ShopifyPlanBlock plan={live.plan} />
       {live.status === "error" ? (
         <p role="alert" className="text-sm text-rose-300">{live.lastError ?? connectionStoppedMessage("shopify")}</p>
       ) : (

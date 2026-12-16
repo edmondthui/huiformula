@@ -58,11 +58,7 @@ export function shopifyPartner(): ShopifyPartnerConfig | null {
   return { orgId, appId, appHandle, token };
 }
 
-/** Shopify's hosted plan page for this store: `https://admin.shopify.com/store/:store_handle/charges/:app_handle/pricing_plans`. */
-export function planSelectionUrl(shopDomain: string, appHandle: string): string {
-  const store = shopDomain.toLowerCase().replace(/\.myshopify\.com$/, "");
-  return `https://admin.shopify.com/store/${encodeURIComponent(store)}/charges/${encodeURIComponent(appHandle)}/pricing_plans`;
-}
+export { planSelectionUrl, shopifyPlanPageUrl } from "./shopify-plan-url";
 
 export interface ShopifyPlan {
   planHandle: string;

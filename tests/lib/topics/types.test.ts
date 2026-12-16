@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { INTENTS, INTENT_HINTS, INTENT_LABELS, TOPIC_KINDS, TOPIC_KIND_LABELS, TOPIC_LIMITS, isIntent, isTopicKind, queryKey } from "@/lib/topics/types";
+import { articleCapCopy } from "@/lib/topics/copy";
 
 describe("queryKey", () => {
   it("normalises punctuation, case and spacing", () => {
@@ -40,5 +41,12 @@ describe("topic kinds", () => {
   });
   it("has labels", () => {
     expect(TOPIC_KIND_LABELS).toEqual({ new: "New article", improve: "Improve page" });
+  });
+});
+
+describe("articleCapCopy", () => {
+  it("a site billed by Shopify gets no HUI upgrade line", () => {
+    expect(articleCapCopy(false)).toBe("You've reached this month's article limit for this site. It resets at the start of next month, or upgrade your plan in Billing.");
+    expect(articleCapCopy(true)).toBe("You've reached this month's article limit for this site. It resets at the start of next month.");
   });
 });

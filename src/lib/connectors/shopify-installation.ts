@@ -20,7 +20,7 @@
  */
 import { and, eq, lte, ne } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
-import { afterShopifyLinkChange } from "@/lib/billing/shopify-billing";
+import { afterShopifyLinkChange, type StartAudit } from "@/lib/billing/shopify-billing";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
@@ -210,10 +210,13 @@ async function heldElsewhere(db: Db, shop: string, siteId: string, accountId: st
 /**
  * Links an installed store to one of the account's sites. The caller has already checked the
  * session and the store pass; a site the account doesn't own is `{ ok: false }` (callers 404).
+ * `startAudit`: hands off the first audit at once when the store's plan is already active (else
+ * it waits for the hourly release).
  */
 export async function linkShopifyStore(
   db: Db,
   input: { accountId: string; siteId: string; shop: string },
+  opts: { startAudit?: StartAudit } = {},
 ): Promise<ShopifyResult> {
   const shop = normalizeShop(input.shop);
   if (!shop) return { ok: false, error: BAD_SHOP_MESSAGE };
@@ -263,7 +266,7 @@ export async function linkShopifyStore(
   }
   await keepAllowedAutoTypes(db, site.id);
   // Committed: the site left the Stripe count, and a store already on a plan starts its first audit.
-  await afterShopifyLinkChange(db, site.id);
+  await afterShopifyLinkChange(db, site.id, { startAudit: opts.startAudit });
   return { ok: true };
 }
 

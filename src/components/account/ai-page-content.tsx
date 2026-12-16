@@ -5,7 +5,7 @@ import { AiKeyPanel } from "@/components/account/ai-key-form";
 import { LockedTab } from "@/components/site/locked-tab";
 import { getCredentialSummary, monthlyTokensUsed, recentKeyRuns } from "@/lib/ai/credentials";
 import { getSessionUser } from "@/lib/auth/auth";
-import { getPaidState } from "@/lib/billing/entitlement";
+import { aiKeyAllowed, getPaidState } from "@/lib/billing/entitlement";
 import { db } from "@/lib/db/client";
 
 // Session and DB are request-time data: this runs only under the page's <Suspense>.
@@ -13,8 +13,11 @@ export async function AiPageContent({ searchParams }: { searchParams: Promise<{ 
   const { ai } = await searchParams;
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent("/account/ai")}`);
-  const { paid, inactive } = await getPaidState(db, user);
-  if (!paid) return <LockedTab title="Your AI key" inactive={inactive} />;
+  // A store that pays through Shopify needs its owner's key too: its site's AI work runs on it.
+  if (!(await aiKeyAllowed(db, user))) {
+    const { inactive } = await getPaidState(db, user);
+    return <LockedTab title="Your AI key" inactive={inactive} />;
+  }
   const [summary, tokensThisMonth, runs] = await Promise.all([
     getCredentialSummary(db, user.id),
     monthlyTokensUsed(db, user.id, new Date()),

@@ -4,12 +4,15 @@ import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, connections, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
+import type { FetchLike } from "@/lib/crawl/safe-fetch";
+import { aiCredentials, connections, shopifyInstallations, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
 import type { OwnedSite } from "@/lib/dashboard/owned-site";
 import { createTestDb } from "../helpers/db";
+import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
 
 const state = vi.hoisted(() => ({
   db: null as unknown,
+  fetch: null as unknown,
   user: null as { id: string; email: string; emailVerified: boolean } | null,
   site: null as OwnedSite | null,
 }));
@@ -30,12 +33,18 @@ vi.mock("@/lib/daily/view", () => ({
     scoreTrend: [], missedRun: null, gsc: { state: "connect", property: null, googleEmail: null },
   }),
 }));
+vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@/lib/crawl/safe-fetch")>();
+  return { ...orig, safeFetch: ((url, init) => (state.fetch as FetchLike)(url, init)) as FetchLike };
+});
+vi.mock("@/lib/free-audit/enqueue", () => ({ enqueueAuditRunFromWeb: async () => {}, getDailyTokenCap: () => 0 }));
 vi.mock("@/lib/gsc/properties", () => ({ listVerifiedProperties: async () => [] }));
 vi.mock("@/app/(app)/sites/[siteId]/actions", () => ({ selectGscProperty: async () => {} }));
-vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn(), saveWritingSettings: vi.fn(), saveVoiceStory: vi.fn(), rebuildVoice: vi.fn() }));
+vi.mock("@/app/(app)/sites/[siteId]/settings/actions", () => ({ connectWp: vi.fn(), startWpConnect: vi.fn(), disconnectWp: vi.fn(), saveAutoTypes: vi.fn(), saveWritingSettings: vi.fn(), saveVoiceStory: vi.fn(), rebuildVoice: vi.fn(), checkShopifyAction: vi.fn(), disconnectShopifyAction: vi.fn() }));
 
 import { LOCKED_COPY } from "@/components/site/locked-tab";
 import { SettingsContent } from "@/components/site/settings-content";
+import { GatedTab } from "@/components/site/gated-tab";
 
 const PASSWORD = "abcd EFGH 1234 ijkl MNOP 5678";
 const API_KEY = "sk-ant-secret-key-0000-9876";
@@ -141,5 +150,60 @@ describe("Settings tab", () => {
     expect(screen.queryByText("WordPress is connected.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
     expect(screen.queryByText("No AI key yet")).toBeNull();
+  });
+});
+
+describe("Settings for a Shopify-connected site", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
+  const NO_PLAN = "No HUI plan on this store yet. HUI can't change this store until you choose one.";
+  let fake: FakeShopify;
+
+  beforeEach(async () => {
+    vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1234567");
+    vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
+    vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
+    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "prtapi_fake_partner_token");
+    fake = fakeShopify();
+    state.fetch = fake.fetch;
+    // A merchant with no Stripe plan and not on the beta list.
+    state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+    await db.insert(shopifyInstallations).values({
+      shopDomain: SHOP, shopGid: "gid://shopify/Shop/1", appId: "fake", status: "active", installedAt: new Date(), shopName: "HUI Dev Test",
+      billingStatus: "none", billingCheckedAt: new Date(),
+    });
+    await db.insert(connections).values({ siteId: state.site!.id, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: ["seo_title"] });
+  });
+
+  it("a store without a plan: the card with the choose-a-plan line, and no HUI plan link or price", async () => {
+    const { container } = await page();
+    expect(screen.getByText(NO_PLAN)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Choose a plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+    expect(screen.queryByText(LOCKED_COPY)).toBeNull();
+    for (const a of screen.getAllByRole("link")) expect(a.getAttribute("href")).not.toMatch(/stripe|^\/pricing|^\/dashboard\/billing/);
+    expect(container.textContent).not.toMatch(/\$\d/);
+    // Paid sections stay locked away: no AI key summary, no switches.
+    expect(screen.queryByText("No AI key yet")).toBeNull();
+    expect(fake.partnerCalls()).toHaveLength(0);
+  });
+
+  it("opening Settings re-checks a stale plan", async () => {
+    await db.update(shopifyInstallations).set({ billingCheckedAt: new Date(Date.now() - 7 * 3600_000) });
+    fake.setSubscription({ handle: "hui-starter" });
+    await page();
+    expect(fake.partnerCalls()).toHaveLength(1);
+    expect(screen.getByText("Plan: hui-starter, billed by Shopify")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Change plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
+    // Paid through the store's plan: the rest of Settings opens.
+    expect(screen.getByText("No AI key yet")).toBeTruthy();
+  });
+
+  it("a gated tab on an unpaid store links to Shopify's plan page, not HUI's pricing", async () => {
+    render(await GatedTab({ params: Promise.resolve({ siteId: state.site!.id }), slug: "loop", title: "Daily loop" }));
+    expect(screen.getByText(NO_PLAN)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Choose a plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
+    expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Reactivate" })).toBeNull();
   });
 });

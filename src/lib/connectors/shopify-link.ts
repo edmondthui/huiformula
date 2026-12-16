@@ -2,7 +2,9 @@
  * The Shopify link page's rules, shared by the page and its action: which store this browser may
  * link (from its store pass, never from a form or the URL) and the fixed copy the page shows.
  */
+import { and, eq, ne } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
+import { connections, sites } from "@/lib/db/schema";
 import { linkOptions, type LinkOptions } from "./shopify-installation";
 import { openStorePass } from "./shopify-oauth";
 
@@ -31,4 +33,14 @@ export async function storeFromPass(db: Db, accountId: string, cookie: string | 
   const options = await linkOptions(db, accountId, pass.shop);
   if (!options || options.store.installedAt.getTime() !== pass.installedAt) return null;
   return options;
+}
+
+/** The account's sites linked to a Shopify store (working or broken, not disconnected). */
+export async function shopifyLinkedSiteIds(db: Db, accountId: string): Promise<string[]> {
+  const rows = await db
+    .select({ id: sites.id })
+    .from(sites)
+    .innerJoin(connections, eq(connections.siteId, sites.id))
+    .where(and(eq(sites.accountId, accountId), eq(connections.platform, "shopify"), ne(connections.status, "disconnected")));
+  return rows.map((r) => r.id);
 }

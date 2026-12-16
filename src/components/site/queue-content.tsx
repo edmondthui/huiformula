@@ -8,6 +8,8 @@ import { QueueItem } from "@/components/site/queue-item";
 import { bulkApproveType } from "@/app/(app)/sites/[siteId]/queue/actions";
 import { getCredentialSummary } from "@/lib/ai/credentials";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
+import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
+import { liveShopifyDomain } from "@/lib/connectors/connections";
 import { buildProposeState, buildQueueView, parseQueueFilters, STATUS_LABEL, type QueueView } from "@/lib/dashboard/queue";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { db } from "@/lib/db/client";
@@ -139,7 +141,9 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
   const filters = parseQueueFilters(query);
   // GatedTab already checked; this resolves the owner (whose account holds the AI key) and the site again.
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/queue`);
-  const [view, credential] = await Promise.all([buildQueueView(db, siteId, filters), getCredentialSummary(db, user.id)]);
+  const [view, credential, shop] = await Promise.all([buildQueueView(db, siteId, filters), getCredentialSummary(db, user.id), liveShopifyDomain(db, siteId)]);
+  // Shopify's plan page for the site's store, for items that failed for want of a plan.
+  const planUrl = shop ? shopifyPlanPageUrl(shop) : null;
   // The no-key notice and the estimate both come from this one credential summary.
   const propose = await buildProposeState(db, siteId, credential, site.url, new Date());
   const message = flash(typeof query.q === "string" ? query.q : undefined, typeof query.n === "string" ? query.n : undefined, typeof query.changed === "string" ? query.changed : undefined);
@@ -191,7 +195,7 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
       {view.items.length > 0 ? (
         <ul className="space-y-4">
           {view.items.map((item) => (
-            <QueueItem key={item.id} siteId={siteId} item={item} filters={itemFilters} />
+            <QueueItem key={item.id} siteId={siteId} item={item} filters={itemFilters} planUrl={planUrl} />
           ))}
         </ul>
       ) : filtered ? (
