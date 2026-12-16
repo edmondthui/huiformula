@@ -222,6 +222,31 @@ describe("proposeChanges: deterministic items", () => {
       expect(await items()).toEqual([]);
     });
 
+    it("a reply HUI didn't expect, or a product that is gone, makes no item: only not-found does", async () => {
+      const unexpected = store([front]);
+      unexpected.shop.setIntercept((call) => (call.operation === "HuiProductMedia" ? unexpected.shop.json(200, { data: { product: { id: "gid://shopify/Product/812", media: null } } }) : undefined));
+      const pageReader = fake({ platform: "manual", read: () => ({ ok: true, value: null }) });
+      await propose(await auditRun([]), { connector: unexpected.connector, pageReader, ai: altDraft() });
+      expect(await unexpected.connector.read("image_alt", BEAR)).toEqual({ ok: false, reason: "Shopify sent a reply HUI didn't expect.", transient: false });
+
+      const gone = store([front]);
+      gone.shop.store.objects.clear();
+      await propose(await auditRun([]), { connector: gone.connector, pageReader, ai: altDraft() });
+      expect(await gone.connector.read("image_alt", BEAR)).toEqual({ ok: false, reason: "This page no longer exists in Shopify.", transient: false });
+
+      expect(await items()).toEqual([]);
+      expect(pageReader.reads).toEqual([]);
+    });
+
+    it("a section, link or phrase the store's body doesn't hold becomes a manual item too", async () => {
+      const { connector } = store([front]);
+      const pageReader = fake({ platform: "manual", read: () => ({ ok: true, value: `<a href="${ORIGIN}/gone">Spring sale</a>` }) });
+      const target: ChangeTarget = { url: `${ORIGIN}/products/bear`, objectType: "product", objectId: 812, linkHref: `${ORIGIN}/gone`, anchorText: "Spring sale" };
+      const ai: AiProposer = { propose: async () => ({ outcome: "ran", drafts: [{ type: "broken_link_fix", target, proposedValue: "Spring sale", reason: "Broken link." }] }) };
+      await propose(await auditRun([]), { connector, pageReader, ai });
+      expect((await items())[0]).toMatchObject({ type: "broken_link_fix", mode: "manual" });
+    });
+
     it("a rejected token still stops the run and marks the connection", async () => {
       await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
       const { shop, connector } = store([front]);

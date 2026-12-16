@@ -16,6 +16,7 @@
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { markConnectionError, refreshConnection } from "@/lib/connectors/connections";
 import { linkedForm, NOT_READABLE_FROM_HTML } from "@/lib/connectors/html-fields";
+import { isShopifyNotFound } from "@/lib/connectors/shopify";
 import { ConnectorError, type Connector } from "@/lib/connectors/types";
 import { normalizeValue } from "@/lib/connectors/values";
 import { sitemapLines } from "@/lib/connectors/wordpress";
@@ -150,14 +151,16 @@ export async function proposeChanges(
 
   /**
    * Reads the live value, decides the mode and stores the proposal (no item when the read fails).
-   * Shopify only: a value the store can't give HUI for good (an image that matches no media file
-   * or several, a section that isn't in the body) is not a lost finding but the owner's to change,
-   * so it is read from the live page and stored as a manual item. A passing fault makes no item.
+   * Shopify only: a value the store's own content doesn't hold exactly once (an image that matches
+   * no media file or several, a section, link or phrase that isn't in the body) is not a lost
+   * finding but the owner's to change, so it is read from the live page and stored as a manual
+   * item. Any other failed read (a passing fault, an unexpected reply, an object that is gone)
+   * makes no item; the next run reads it again.
    */
   async function store(type: ChangeType, target: ChangeTarget, proposed: (current: string | null) => { value: string; target?: Partial<ChangeTarget> } | null, meta: { reason: string; findingCode: string | null }): Promise<void> {
     let wp = onPlatform(type, target);
     let read = await (wp ? connector : reader).read(type, target);
-    if (!read.ok && !read.transient && wp && connector.platform === "shopify" && reader !== connector) {
+    if (!read.ok && !read.transient && wp && connector.platform === "shopify" && isShopifyNotFound(read.reason) && reader !== connector) {
       wp = false;
       read = await reader.read(type, target);
     }

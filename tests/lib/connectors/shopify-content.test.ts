@@ -171,7 +171,11 @@ describe("body sections", () => {
     expect(body(COLLECTION)).toBe("<p>All toys.</p>\n<h2>Plush</h2>\n<p>Soft, washable ones.</p>");
     expect(body(PAGE)).toBe(`<p>We make plush snacks.</p>\n<img class="hero" src="${CDN}/files/team.jpg?v=1">\n<h2>Team</h2>\n<p>Three people.</p>`);
     expect(operations()).toEqual(["HuiCollectionBody", "HuiCollectionBodyUpdate", "HuiPageBody", "HuiPageBodyUpdate"]);
-    expect(shop.graphqlCalls()[1].variables).toEqual({ input: { id: COLLECTION, descriptionHtml: body(COLLECTION) } });
+    expect(shop.graphqlCalls()[1].variables).toEqual({ collection: { id: COLLECTION, descriptionHtml: body(COLLECTION) } });
+    // 2026-10: `collectionUpdate(collection: CollectionUpdateInput!)`, not the older `input: CollectionInput!`.
+    expect(shop.graphqlCalls()[1].document).toContain("$collection: CollectionUpdateInput!");
+    expect(shop.graphqlCalls()[1].document).toContain("collectionUpdate(collection: $collection)");
+    expect(shop.graphqlCalls()[1].document).not.toMatch(/CollectionInput\b|input:/);
     expect(shop.graphqlCalls()[3].variables).toEqual({ id: PAGE, page: { body: body(PAGE) } });
   });
 
@@ -370,8 +374,9 @@ describe("image alt text", () => {
     expect(media(MEDIA_FRONT).alt).toBe("A plush bear shaped like a crisp packet");
     expect(media(MEDIA_SIDE).alt).toBe("Side view");
     expect(body(PRODUCT)).toBe(PRODUCT_BODY);
-    expect(operations()).toEqual(["HuiProductMedia", "HuiProductMedia", "HuiFileUpdate"]);
-    expect(shop.graphqlCalls()[2].variables).toEqual({ files: [{ id: MEDIA_FRONT, alt: "A plush bear shaped like a crisp packet" }] });
+    // The description is looked at first (an inline image wins); it has no such image, so the media list decides.
+    expect(operations()).toEqual(["HuiProductBody", "HuiProductMedia", "HuiProductBody", "HuiProductMedia", "HuiFileUpdate"]);
+    expect(shop.graphqlCalls()[4].variables).toEqual({ files: [{ id: MEDIA_FRONT, alt: "A plush bear shaped like a crisp packet" }] });
     expect(await c.read("image_alt", BEAR(FRONT))).toEqual({ ok: true, value: "A plush bear shaped like a crisp packet" });
     // Undo back to nothing set writes an empty alt.
     await c.write!("image_alt", BEAR(FRONT), null);
@@ -411,8 +416,32 @@ describe("image alt text", () => {
     for (let i = 0; i < 60; i++) p.media.push({ id: `gid://shopify/MediaImage/${10_000 + i}`, alt: null, url: `${CDN}/files/extra-${i}.jpg` });
     expect(await c.read("image_alt", BEAR(FRONT))).toEqual({ ok: false, reason: "HUI couldn't find that image in Shopify.", transient: false });
     await rejects(c.write!("image_alt", BEAR(FRONT), "A bear"));
-    await rejects(c.write!("image_alt", BEAR({ imageSrc: INLINE_SRC }), "A bear"));
     expect(mutations()).toHaveLength(0);
+    // The one image inside the description needs no media list.
+    await c.write!("image_alt", BEAR({ imageSrc: INLINE_SRC }), "A bear");
+    expect(body(PRODUCT)).toContain('alt="A bear"');
+  });
+
+  it("an image that is in the description exactly once is changed there, even when a media file has the same name", async () => {
+    // The theme's address of the front image is also written into the description, once.
+    const withInline = `${PRODUCT_BODY}<p><img src="${FRONT_SRC}" alt="Old inline"></p>`;
+    shop.store.objects.get(PRODUCT)!.body = withInline;
+    expect(await c.read("image_alt", BEAR(FRONT))).toEqual({ ok: true, value: "Old inline" });
+    await c.write!("image_alt", BEAR(FRONT), "A plush bear");
+    expect(body(PRODUCT)).toBe(withInline.replace('alt="Old inline"', 'alt="A plush bear"'));
+    expect(media(MEDIA_FRONT).alt).toBe("");
+    // The media list is never asked, and no file is touched.
+    expect(operations()).toEqual(["HuiProductBody", "HuiProductBody", "HuiProductBodyUpdate"]);
+  });
+
+  it("an image that is in the description twice falls back to the one matching media file", async () => {
+    const twice = `${PRODUCT_BODY}<p><img src="${FRONT_SRC}"><img src="${FRONT_SRC}"></p>`;
+    shop.store.objects.get(PRODUCT)!.body = twice;
+    expect(await c.read("image_alt", BEAR(FRONT))).toEqual({ ok: true, value: null });
+    await c.write!("image_alt", BEAR(FRONT), "A plush bear");
+    expect(media(MEDIA_FRONT).alt).toBe("A plush bear");
+    expect(body(PRODUCT)).toBe(twice);
+    expect(mutations().map((call) => call.operation)).toEqual(["HuiFileUpdate"]);
   });
 
   it("an image that is not product media is changed inline in the product description", async () => {
@@ -420,7 +449,7 @@ describe("image alt text", () => {
     expect(await c.read("image_alt", BEAR(inline))).toEqual({ ok: true, value: null });
     await c.write!("image_alt", BEAR(inline), 'Bear "in" a box');
     expect(body(PRODUCT)).toBe(PRODUCT_BODY.replace(`<img src="${INLINE_SRC}"`, `<img alt="Bear &quot;in&quot; a box" src="${INLINE_SRC}"`));
-    expect(operations()).toEqual(["HuiProductMedia", "HuiProductBody", "HuiProductMedia", "HuiProductBody", "HuiProductBodyUpdate"]);
+    expect(operations()).toEqual(["HuiProductBody", "HuiProductBody", "HuiProductBodyUpdate"]);
     expect(await c.read("image_alt", BEAR(inline))).toEqual({ ok: true, value: 'Bear "in" a box' });
     // Undo: back to no alt attribute at all, byte for byte.
     await c.write!("image_alt", BEAR(inline), null);
@@ -478,8 +507,8 @@ describe("image alt text", () => {
     expect(err.message).toBe("Shopify saved something different from what HUI sent, so HUI put the old value back.");
     expect(err.liveValue).toBe("Old alt");
     expect(media(MEDIA_FRONT).alt).toBe("Old alt");
-    expect(operations()).toEqual(["HuiProductMedia", "HuiFileUpdate", "HuiFileUpdate"]);
-    expect(shop.graphqlCalls()[2].variables).toEqual({ files: [{ id: MEDIA_FRONT, alt: "Old alt" }] });
+    expect(operations()).toEqual(["HuiProductBody", "HuiProductMedia", "HuiFileUpdate", "HuiFileUpdate"]);
+    expect(shop.graphqlCalls()[3].variables).toEqual({ files: [{ id: MEDIA_FRONT, alt: "Old alt" }] });
 
     // The restore fails: says so, and what is live.
     updates = 0;

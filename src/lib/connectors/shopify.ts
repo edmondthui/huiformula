@@ -23,8 +23,9 @@
  *   edit the owner made a moment ago, is sent back byte for byte. A change whose place isn't
  *   there exactly once writes nothing. The Admin API has no conditional update, so an owner's
  *   save that lands between that read and HUI's update (one request apart) is overwritten;
- * - a product image is a media file only when exactly one of the product's media has that file
- *   name; none, several, or a media list too long to see whole is never guessed at;
+ * - a product image that is in the description exactly once is changed there; otherwise it is
+ *   a media file only when exactly one of the product's media has that file name; none,
+ *   several, or a media list too long to see whole is never guessed at;
  * - HUI never deletes store content. `metafieldsDelete` only removes HUI's own SEO field value,
  *   which is how an undo restores "nothing set"; `fileUpdate` carries an id and alt text only.
  *
@@ -167,12 +168,11 @@ export const PRODUCT_BODY_UPDATE = `mutation HuiProductBodyUpdate($product: Prod
   }
 }`;
 
-// In 2026-10 the argument is `input: CollectionInput!`. 2027-01 renames it to
-// `collection: CollectionUpdateInput` (the schema shopify.dev serves as latest on 2026-12-15
-// already has only that form): change this document together with SHOPIFY_API_VERSION.
-// Not yet run against a 2026-10 store; Task 9 confirms it on the development store.
-export const COLLECTION_BODY_UPDATE = `mutation HuiCollectionBodyUpdate($input: CollectionInput!) {
-  collectionUpdate(input: $input) {
+// In 2026-10 the argument is `collection: CollectionUpdateInput!` (shopify.dev's 2026-10
+// reference, checked 2026-12-15). Earlier versions took `input: CollectionInput!`; that form
+// is not in this version.
+export const COLLECTION_BODY_UPDATE = `mutation HuiCollectionBodyUpdate($collection: CollectionUpdateInput!) {
+  collectionUpdate(collection: $collection) {
     collection { id descriptionHtml }
     userErrors { field message }
   }
@@ -227,7 +227,7 @@ const BODY: Record<ShopifyObjectType, { field: BodyField; query: string; mutatio
     query: COLLECTION_BODY,
     mutation: COLLECTION_BODY_UPDATE,
     payload: "collectionUpdate",
-    variables: (id, descriptionHtml) => ({ input: { id, descriptionHtml } }),
+    variables: (id, descriptionHtml) => ({ collection: { id, descriptionHtml } }),
   },
   page: { field: "body", query: PAGE_BODY, mutation: PAGE_BODY_UPDATE, payload: "pageUpdate", variables: (id, body) => ({ id, page: { body } }) },
   article: { field: "body", query: ARTICLE_BODY, mutation: ARTICLE_BODY_UPDATE, payload: "articleUpdate", variables: (id, body) => ({ id, article: { body } }) },
@@ -261,6 +261,14 @@ const SECTION_HOLDS_MEDIA = "This section holds an image, a table or an embed, s
 const NOT_REWRITABLE = /<(img|picture|figure|table|iframe|video|audio|embed|object|svg|form|script|style)\b/i;
 const LINK_NOT_FOUND = "HUI couldn't find that link exactly once in Shopify.";
 const PHRASE_NOT_FOUND = "HUI couldn't find that phrase in Shopify.";
+
+/**
+ * Read failures that mean "the store's own content doesn't hold this exactly once": the change is
+ * the owner's to make by hand (a manual item). Every other failed read (an unexpected reply, an
+ * object that is gone) says nothing about the page, so no item is made from it.
+ */
+const NOT_FOUND_REASONS: readonly string[] = [IMAGE_NOT_FOUND, SECTION_NOT_FOUND, LINK_NOT_FOUND, PHRASE_NOT_FOUND];
+export const isShopifyNotFound = (reason: string): boolean => NOT_FOUND_REASONS.includes(reason);
 
 const SHOPIFY_CDN_HOST = "cdn.shopify.com";
 
@@ -662,22 +670,20 @@ export function shopifyConnector(conn: ShopifyConn, client: ShopifyClient): Conn
   }
 
   /**
-   * Where the target's image is. A product: its one media image with that file name, else an
-   * `<img>` in the description. Collection, page, article: an `<img>` in the body. Anything not
-   * found exactly once is nowhere.
+   * Where the target's image is: the one `<img>` with that address in the body (a product's
+   * description included), else, for a product, its one media image with that file name.
+   * Anything not found exactly once is nowhere.
    */
   async function locateImage(owner: Owner, t: ChangeTarget): Promise<ImageSpot> {
     if (!t.imageSrc) return { where: "nowhere" };
-    if (owner.objectType === "product") {
-      const matches = await mediaMatches(owner, t.imageSrc);
-      if (matches === "gone") return { where: "gone" };
-      if (matches === null || matches.length > 1) return { where: "nowhere" };
-      if (matches.length === 1) return { where: "media", ...matches[0] };
-    }
     const html = await readBody(owner);
     if (html === null) return { where: "gone" };
     const img = getImageAlt(html, t.imageSrc, baseOf(t));
-    return img ? { where: "body", html, alt: img.alt } : { where: "nowhere" };
+    if (img) return { where: "body", html, alt: img.alt };
+    if (owner.objectType !== "product") return { where: "nowhere" };
+    const matches = await mediaMatches(owner, t.imageSrc);
+    if (matches === "gone") return { where: "gone" };
+    return matches !== null && matches.length === 1 ? { where: "media", ...matches[0] } : { where: "nowhere" };
   }
 
   async function readAlt(owner: Owner, t: ChangeTarget): Promise<ReadResult> {

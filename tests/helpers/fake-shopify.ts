@@ -416,16 +416,22 @@ function registerContentOperations(handlers: Map<string, FakeOperationHandler>):
       return { [type]: o ? { id: o.gid, [field]: o.body } : null };
     });
 
-    // Where each mutation carries the id and the body: `product: {…}`, `input: {…}`, or `id` beside `page` / `article`.
+    // Where each mutation carries the id and the body: `product: {…}`, `collection: {…}`, or `id` beside `page` / `article`.
     const input = (v: Record<string, unknown>): { id: unknown; fields: Record<string, unknown> } => {
-      if (type === "product") return { id: record(v.product).id, fields: record(v.product) };
-      if (type === "collection") return { id: record(v.input).id, fields: record(v.input) };
+      if (type === "product" || type === "collection") return { id: record(v[type]).id, fields: record(v[type]) };
       return { id: v.id, fields: record(v[type]) };
     };
+    // The arguments the mutation has in 2026-10, as it must declare and pass them; any other shape is refused as Shopify would.
+    const declared = type === "product" || type === "collection" ? [`$${type}: ${GID_TYPE[type]}UpdateInput!`, `${type}Update(${type}: $${type})`] : [`$${type}: ${GID_TYPE[type]}UpdateInput!`, `${type}Update(id: $id, ${type}: $${type})`];
+    const allowed = type === "product" || type === "collection" ? [type] : ["id", type];
     const payload = `${type}Update`;
     handlers.set(`Hui${GID_TYPE[type]}BodyUpdate`, (ctx) => {
       const refused = (userErrors: FakeUserError[]) => ({ [payload]: { [type]: null, userErrors } });
       if (ctx.userErrors.length > 0) return refused(ctx.userErrors);
+      const document = ctx.call.document ?? "";
+      if (!declared.every((part) => document.includes(part)) || Object.keys(ctx.variables).some((k) => !allowed.includes(k))) {
+        throw new Error(`fake Shopify: ${payload} was called with arguments the 2026-10 schema doesn't have`);
+      }
       const { id, fields } = input(ctx.variables);
       const o = find(ctx.store, type, id);
       if (!o) return refused([{ field: ["id"], message: `${GID_TYPE[type]} does not exist` }]);
