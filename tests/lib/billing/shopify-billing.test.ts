@@ -135,13 +135,37 @@ describe("refreshShopifyBilling", () => {
     const later = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS);
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: later, maxAgeMs: 0 })).toBe("active");
     expect(fake.partnerCalls()).toHaveLength(2);
-    // A longer maxAge widens the attempt gap too: a 6-hour re-check doesn't retry a failure for 6 hours.
+  });
+
+  it("a failed check is retried after 30 s, not 6 h", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    fake.setSubscription({ handle: "hui-starter" });
     fake.store.partner.statuses.push(503);
-    const after = new Date(later.getTime() + SHOPIFY_BILLING_STALE_MS + 1000);
-    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: after, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("unknown");
-    const retry = new Date(after.getTime() + 60_000);
+    // A caller with a 6-hour maxAge: the failure stores no answer, so it may ask again after the min gap.
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("unknown");
+    const tooSoon = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: tooSoon, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("none");
+    expect(fake.partnerCalls()).toHaveLength(1);
+    const retry = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS);
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: retry, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("active");
-    expect(fake.partnerCalls()).toHaveLength(3);
+    expect(fake.partnerCalls()).toHaveLength(2);
+    // The caller's maxAge still governs a stored answer: fresh enough, no request.
+    const hourLater = new Date(retry.getTime() + 60 * 60_000);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: hourLater, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("active");
+    expect(fake.partnerCalls()).toHaveLength(2);
+  });
+
+  it("a store in error whose plan ended is stored as none", async () => {
+    // A rejected token put the installation in error; the Partner API needs no store token.
+    const earlier = new Date(NOW.getTime() - 7 * 60 * 60_000);
+    await db.update(shopifyInstallations).set({ status: "error", billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier });
+    fake.setSubscription(null);
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
+    expect(await stored()).toMatchObject({ status: "error", billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
+    // The daily sweep includes it too.
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier, billingAttemptedAt: null });
+    expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 1, failed: 0 });
+    expect(await stored()).toMatchObject({ status: "error", billingStatus: "none" });
   });
 
   it("is unknown with nothing written when the store isn't installed or the Partner API isn't configured", async () => {
@@ -247,12 +271,18 @@ describe("refreshStaleShopifyBilling", () => {
     expect((await stored("fresh-store.myshopify.com")).billingCheckedAt).toEqual(new Date(NOW.getTime() - 60 * 60_000));
   });
 
-  it("the sweep skips a store whose check was attempted within the window, even if it failed", async () => {
+  it("the sweep asks a failing store once per run, and skips one attempted within the min gap", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     fake.store.partner.statuses.push(500);
     expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 0, failed: 1 });
-    expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + 60 * 60_000), fake.fetch)).toEqual({ checked: 0, failed: 0 });
     expect(fake.partnerCalls()).toHaveLength(1);
+    // Attempted within the min gap (another caller, or a run started a moment later): skipped.
+    expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000), fake.fetch)).toEqual({ checked: 0, failed: 0 });
+    expect(fake.partnerCalls()).toHaveLength(1);
+    // The next run (the sweep is daily) asks again: a failure stores no answer, so it is still stale.
+    fake.setSubscription({ handle: "hui-starter" });
+    expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + 60 * 60_000), fake.fetch)).toEqual({ checked: 1, failed: 0 });
+    expect(fake.partnerCalls()).toHaveLength(2);
   });
 
   it("counts a failed check and goes on", async () => {

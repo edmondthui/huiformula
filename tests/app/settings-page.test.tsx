@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
@@ -209,6 +209,19 @@ describe("Settings for a Shopify-connected site", () => {
     expect(screen.getByRole("link", { name: "Change plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
     // Paid through the store's plan: the rest of Settings opens.
     expect(screen.getByText("No AI key yet")).toBeTruthy();
+  });
+
+  it("Settings re-checks an unpaid store within a minute", async () => {
+    // The store just chose a plan; the last answer ("none") is two minutes old, well inside 6 hours.
+    await db.update(shopifyInstallations).set({ billingStatus: "none", billingCheckedAt: new Date(Date.now() - 2 * 60_000) });
+    fake.setSubscription({ handle: "hui-starter" });
+    await page();
+    expect(fake.partnerCalls()).toHaveLength(1);
+    expect(screen.getByText("Plan: hui-starter, billed by Shopify")).toBeTruthy();
+    // A paid store's two-minute-old answer is not asked again.
+    cleanup();
+    await page();
+    expect(fake.partnerCalls()).toHaveLength(1);
   });
 
   it("Settings still renders when the plan re-check fails", async () => {

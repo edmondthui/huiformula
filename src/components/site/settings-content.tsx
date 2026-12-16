@@ -14,7 +14,7 @@ import Link from "next/link";
 import { Notice } from "@/components/app/ui";
 import { getActiveKey, getCredentialSummary } from "@/lib/ai/credentials";
 import { getConnectionSummary, liveShopifyDomain, type ConnectionSummary } from "@/lib/connectors/connections";
-import { refreshShopifyBilling, SHOPIFY_BILLING_STALE_MS } from "@/lib/billing/shopify-billing";
+import { refreshShopifyBilling, SHOPIFY_BILLING_STALE_MS, SHOPIFY_BILLING_UNPAID_RECHECK_MS } from "@/lib/billing/shopify-billing";
 import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enqueue";
 import { EXPIRED_MESSAGE, WP_ERROR_COOKIE } from "@/lib/connectors/wp-authorize";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
@@ -22,7 +22,7 @@ import { buildSiteView } from "@/lib/daily/view";
 import { getPaidState } from "@/lib/billing/entitlement";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
-import { runs, siteSettings, sites } from "@/lib/db/schema";
+import { runs, shopifyInstallations, siteSettings, sites } from "@/lib/db/schema";
 import { getProfile } from "@/lib/articles/profile";
 import { siteArticleLanguage } from "@/lib/articles/write";
 import { listVerifiedProperties } from "@/lib/gsc/properties";
@@ -129,13 +129,15 @@ function Row({ label, description, children }: { label: string; description?: st
 
 /**
  * Opening Settings re-checks the store's plan with Shopify when the stored answer is older than
- * `SHOPIFY_BILLING_STALE_MS`; a newly paid site's first audit starts at once. Best-effort: a
- * failure keeps the stored answer and logs the error's name and the shop only.
+ * `SHOPIFY_BILLING_STALE_MS`, or older than `SHOPIFY_BILLING_UNPAID_RECHECK_MS` while that answer is
+ * "none" (a plan chosen a moment ago shows within a minute); a newly paid site's first audit starts
+ * at once. Best-effort: a failure keeps the stored answer and logs the error's name and the shop only.
  */
 async function recheckShopifyPlan(shop: string): Promise<void> {
   try {
+    const [install] = await db.select({ billingStatus: shopifyInstallations.billingStatus }).from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shop));
     await refreshShopifyBilling(db, shop, {
-      maxAgeMs: SHOPIFY_BILLING_STALE_MS,
+      maxAgeMs: install?.billingStatus === "active" ? SHOPIFY_BILLING_STALE_MS : SHOPIFY_BILLING_UNPAID_RECHECK_MS,
       startAudit: { dailyTokenCap: getDailyTokenCap(), enqueue: enqueueAuditRunFromWeb },
     });
   } catch (err) {
