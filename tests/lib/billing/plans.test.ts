@@ -7,6 +7,11 @@ import {
   lookupKey,
   planFromLookupKey,
   planFromPrice,
+  PLAN_RANK,
+  isKnownShopifyHandle,
+  planFromShopifyHandle,
+  shopifyListingPlans,
+  shopifySiteLimit,
   siteLimit,
 } from "@/lib/billing/plans";
 
@@ -51,5 +56,46 @@ describe("planFromPrice", () => {
     expect(planFromPrice({ lookup_key: null, recurring: { interval: "month" }, product: { metadata: { hui_product: "other" } } })).toBeNull();
     expect(planFromPrice({ lookup_key: null, recurring: { interval: "week" }, product: { metadata: { hui_product: "pro" } } })).toBeNull();
     expect(planFromPrice({ lookup_key: null, product: { deleted: true } })).toBeNull();
+  });
+});
+
+describe("Shopify plan handles", () => {
+  it("maps the three public handles and the internal plan", () => {
+    expect(planFromShopifyHandle("starter")).toBe("starter");
+    expect(planFromShopifyHandle("pro")).toBe("pro");
+    expect(planFromShopifyHandle("agency")).toBe("agency");
+    expect(planFromShopifyHandle("internal")).toBe("agency");
+    expect(PLAN_RANK).toEqual({ starter: 1, pro: 2, agency: 3 });
+  });
+  it("accepts an interval suffix and any case", () => {
+    expect(planFromShopifyHandle("Pro-Annual")).toBe("pro");
+    expect(planFromShopifyHandle(" pro-monthly ")).toBe("pro");
+    expect(planFromShopifyHandle("agency-yearly")).toBe("agency");
+    expect(isKnownShopifyHandle("Pro-Annual")).toBe(true);
+  });
+  it("an unknown handle is Starter", () => {
+    for (const h of ["enterprise", "", null, undefined, "pro-max"]) {
+      expect(planFromShopifyHandle(h)).toBe("starter");
+      expect(isKnownShopifyHandle(h)).toBe(false);
+    }
+  });
+  it("Agency through Shopify is limited to the included sites", () => {
+    expect(shopifySiteLimit("agency")).toBe(10);
+    expect(siteLimit("agency")).toBeNull();
+  });
+  it("the listing rows match PLANS", () => {
+    const rows = shopifyListingPlans();
+    for (const row of rows) {
+      const id = planFromShopifyHandle(row.handle);
+      expect(row.monthlyUsd * 100).toBe(PLANS[id].monthlyCents);
+      expect(row.yearlyUsd * 100).toBe(PLANS[id].annualCents);
+      expect(row.yearlyUsd).toBe(row.monthlyUsd * 10);
+      expect(row.sites).toBe(PLANS[id].includedSites);
+    }
+    expect(rows).toEqual([
+      { name: "Starter", handle: "starter", monthlyUsd: 49, yearlyUsd: 490, sites: 1, articlesPerSite: 8 },
+      { name: "Pro", handle: "pro", monthlyUsd: 129, yearlyUsd: 1290, sites: 5, articlesPerSite: 20 },
+      { name: "Agency", handle: "agency", monthlyUsd: 279, yearlyUsd: 2790, sites: 10, articlesPerSite: 30 },
+    ]);
   });
 });

@@ -75,3 +75,40 @@ export function siteLimit(plan: PlanId): number | null {
 export function extraSitesFor(plan: PlanId, activeSites: number): number {
   return plan === "agency" ? Math.max(0, activeSites - PLANS.agency.includedSites) : 0;
 }
+
+/** Shopify plan handle (as set in the Partner Dashboard) to HUI tier. `internal` is our own free plan. */
+export const SHOPIFY_PLAN_HANDLES: Record<string, PlanId> = { starter: "starter", pro: "pro", agency: "agency", internal: "agency" };
+
+/** Rank for comparing tiers (upgrade vs downgrade). */
+export const PLAN_RANK: Record<PlanId, number> = { starter: 1, pro: 2, agency: 3 };
+
+function normalizeShopifyHandle(handle: string | null | undefined): string {
+  return (handle ?? "").trim().toLowerCase().replace(/-(monthly|annual|yearly)$/, "");
+}
+
+/** Tier for a Shopify plan handle; anything unknown is Starter so a paying store is never locked out. */
+export function planFromShopifyHandle(handle: string | null | undefined): PlanId {
+  const key = normalizeShopifyHandle(handle);
+  return Object.hasOwn(SHOPIFY_PLAN_HANDLES, key) ? SHOPIFY_PLAN_HANDLES[key] : "starter";
+}
+
+export function isKnownShopifyHandle(handle: string | null | undefined): boolean {
+  return Object.hasOwn(SHOPIFY_PLAN_HANDLES, normalizeShopifyHandle(handle));
+}
+
+/** Site cap through Shopify: the included sites only (no extra sites on Agency). */
+export function shopifySiteLimit(plan: PlanId): number {
+  return PLANS[plan].includedSites;
+}
+
+/** The three public plans for the Shopify listing, every number read from PLANS. */
+export function shopifyListingPlans(): { name: string; handle: string; monthlyUsd: number; yearlyUsd: number; sites: number; articlesPerSite: number }[] {
+  return (["starter", "pro", "agency"] as const).map((id) => ({
+    name: PLANS[id].name,
+    handle: id,
+    monthlyUsd: PLANS[id].monthlyCents / 100,
+    yearlyUsd: PLANS[id].annualCents / 100,
+    sites: PLANS[id].includedSites,
+    articlesPerSite: PLANS[id].articlesPerSite,
+  }));
+}
