@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { subscriptions } from "@/lib/db/schema";
+import { aiCredentials, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null }));
@@ -55,6 +55,29 @@ describe("/billing/success", () => {
     render(await BillingSuccessContent());
     expect(screen.getByText("You're on Pro.")).toBeTruthy();
     expect(screen.getByRole("link", { name: /dashboard/i }).getAttribute("href")).toBe("/dashboard");
+  });
+
+  it("paid with no AI key of their own: says the work runs on HUI's free model and links to add a key", async () => {
+    vi.stubEnv("HUI_FREE_PROVIDER", "google");
+    vi.stubEnv("HUI_FREE_MODEL", "gemini-free");
+    vi.stubEnv("HUI_FREE_API_KEY", "AIza-house-key");
+    await db.insert(user).values({ id: "acct", name: "Me", email: "me@example.com", emailVerified: true });
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
+    const { container } = render(await BillingSuccessContent());
+    expect(screen.getByText(/running on HUI's free AI key, which uses a free Google model\. For best results, add your own AI key/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Add your AI key" }).getAttribute("href")).toBe("/account/ai");
+    expect(container.innerHTML).not.toContain("AIza-house-key");
+  });
+
+  it("paid with their own key: no free-model notice", async () => {
+    vi.stubEnv("HUI_FREE_PROVIDER", "google");
+    vi.stubEnv("HUI_FREE_MODEL", "gemini-free");
+    vi.stubEnv("HUI_FREE_API_KEY", "AIza-house-key");
+    await db.insert(user).values({ id: "acct", name: "Me", email: "me@example.com", emailVerified: true });
+    await db.insert(aiCredentials).values({ accountId: "acct", provider: "anthropic", model: "m", keyEnc: "x", keyLast4: "1234", validatedAt: new Date() });
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
+    render(await BillingSuccessContent());
+    expect(screen.queryByText(/HUI's free AI key/)).toBeNull();
   });
 
   it("another account's active row does not count", async () => {

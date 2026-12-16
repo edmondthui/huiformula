@@ -16,7 +16,7 @@ const QUESTIONS: { q: string; a: React.ReactNode }[] = [
   },
   {
     q: "Do I need my own AI key?",
-    a: "Not for the free audit. For ongoing fixes and articles, yes: you connect a key from the AI provider you prefer, pay that provider directly, and HUI never adds a markup.",
+    a: "No. Paid plans start on HUI's free AI model, a free Google Gemini model, so fixes and articles work from day one. For best results, connect a key from the AI provider you prefer and pick the model you want: you pay that provider directly, and HUI never adds a markup.",
   },
   {
     q: "Won't AI-written articles hurt my rankings?",
@@ -30,7 +30,7 @@ const QUESTIONS: { q: string; a: React.ReactNode }[] = [
     q: "What does it cost?",
     a: (
       <>
-        The audit is free, with no card. {PRICE_ANSWER} You pay your AI provider directly for what HUI uses on your key; HUI shows
+        The audit is free, with no card. {PRICE_ANSWER} Without your own AI key, HUI&apos;s free model costs you nothing. With your own key, you pay your AI provider directly for what HUI uses on it; HUI shows
         estimated usage per run. See the{" "}
         <Link href="/pricing" className="text-fog-200 underline decoration-accent-500/40 underline-offset-4 transition-colors hover:text-accent-400">
           pricing page

@@ -28,7 +28,16 @@ export async function AiPageContent({ searchParams }: { searchParams: Promise<{ 
         title="Your AI key"
         description="HUI runs its AI work on your own key, so you pay your provider directly. The key is encrypted, and only its last four characters are ever shown."
       />
-      {activeKey?.source === "house" ? <HouseKeyNotice link={false} /> : null}
+      {activeKey?.source === "house" ? (
+        <div className="space-y-2">
+          <HouseKeyNotice link={false} />
+          {activeKey.cap !== null ? (
+            <p className="text-sm tabular-nums text-fog-400">
+              {Math.min(tokensThisMonth, activeKey.cap).toLocaleString("en-US")} of {activeKey.cap.toLocaleString("en-US")} free tokens used this month.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <AiKeyPanel summary={summary} tokensThisMonth={tokensThisMonth} runs={runs} flash={typeof ai === "string" ? ai : undefined} />
     </div>
   );

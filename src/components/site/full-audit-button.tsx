@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { estimateLine } from "@/components/site/propose-button";
 import { runFullAudit } from "@/app/(app)/sites/[siteId]/loop/audit-actions";
-import { NO_KEY_AUDIT_MESSAGE, OVER_CAP_AUDIT_MESSAGE } from "@/lib/audit/paid-copy";
+import { HOUSE_OVER_CAP_AUDIT_MESSAGE, NO_KEY_AUDIT_MESSAGE, OVER_CAP_AUDIT_MESSAGE } from "@/lib/audit/paid-copy";
 import type { FullAuditState } from "@/lib/dashboard/full-audit";
 
 
@@ -28,6 +28,16 @@ export function FullAuditButton({ siteId, state }: { siteId: string; state: Full
         An audit of this site is running.{" "}
         <Link href={`/sites/${siteId}/audits/${state.inProgress.runId}`} className="font-medium text-accent-400 underline-offset-4 hover:underline">
           See progress
+        </Link>
+      </p>
+    );
+  }
+  if (state.overCap && state.houseKey) {
+    return (
+      <p className="text-sm text-fog-400">
+        {HOUSE_OVER_CAP_AUDIT_MESSAGE}{" "}
+        <Link href="/account/ai" className="font-medium text-accent-400 underline-offset-4 hover:underline">
+          Add a key
         </Link>
       </p>
     );

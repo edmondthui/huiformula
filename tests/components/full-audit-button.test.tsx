@@ -35,6 +35,13 @@ describe("FullAuditButton", () => {
     expect(screen.queryByText(/\$/)).toBeNull();
   });
 
+  it("over the limit on HUI's free key: says so and links to add a key", () => {
+    show({ houseKey: true, overCap: true });
+    expect(screen.getByText(/over this month's limit on HUI's free AI model\. Add your own AI key to keep going\./)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Add a key" })).toHaveAttribute("href", "/account/ai");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("no key: the exact copy and a link to add one, no button", () => {
     show({ hasKey: false });
     expect(screen.getByText(/Add your AI key to run a full audit\./)).toBeTruthy();

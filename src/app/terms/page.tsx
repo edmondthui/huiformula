@@ -45,6 +45,10 @@ export default function TermsPage() {
         When you connect your own AI key, HUI calls your AI provider on your behalf. You are responsible for all charges on your
         provider account and for following that provider&apos;s terms and usage policies.
       </p>
+      <p>
+        On a paid plan without your own key, HUI runs your AI work on its own free AI model at no extra charge. It is provided as is,
+        with a monthly usage limit per account, and HUI may change the model or the limit. Connect your own key for the best results.
+      </p>
 
       <h2>Acceptable use</h2>
       <ul>
