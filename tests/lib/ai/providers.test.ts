@@ -140,6 +140,9 @@ describe("getFreeTierConfig", () => {
   it("names the missing env var", () => {
     expect(() => getFreeTierConfig({ ...full, HUI_FREE_MODEL: undefined })).toThrow(/HUI_FREE_MODEL/);
     expect(() => getFreeTierConfig({ ...full, HUI_FREE_API_KEY: undefined })).toThrow(/HUI_FREE_API_KEY/);
+    // A leftover base URL is ignored for a provider that doesn't take one.
+    expect(getFreeTierConfig({ HUI_FREE_PROVIDER: "google", HUI_FREE_MODEL: "g", HUI_FREE_API_KEY: "k", HUI_FREE_BASE_URL: "https://openrouter.ai/api/v1" })).toEqual({ provider: "google", model: "g", apiKey: "k" });
+    expect(getFreeTierConfig({ HUI_FREE_PROVIDER: "openai_compatible", HUI_FREE_MODEL: "m", HUI_FREE_API_KEY: "k", HUI_FREE_BASE_URL: "https://x.example/v1" })).toMatchObject({ baseUrl: "https://x.example/v1" });
     expect(() => getFreeTierConfig({ ...full, HUI_FREE_PROVIDER: "nope" })).toThrow(/HUI_FREE_PROVIDER/);
     expect(() => getFreeTierConfig({ ...full, HUI_FREE_PROVIDER: "openai_compatible" })).toThrow(/HUI_FREE_BASE_URL/);
   });
