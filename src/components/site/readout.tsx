@@ -35,7 +35,7 @@ function Collapsible({ title, count, tone = "neutral", children }: { title: stri
   return (
     <details className="group">
       <summary className="flex cursor-pointer list-none items-center gap-3 px-5 py-3.5 text-sm font-medium text-fog-100 transition-colors duration-150 hover:bg-ink-800/60 [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden className="size-4 shrink-0 text-fog-500 transition-transform duration-150 group-open:rotate-90" />
+        <ChevronRight aria-hidden className="size-4 shrink-0 text-fog-500 transition-transform duration-250 group-open:rotate-90" />
         <span className="flex-1">{title}</span>
         <Badge tone={count > 0 ? tone : "neutral"} className="tabular-nums">
           <span className="sr-only">(</span>

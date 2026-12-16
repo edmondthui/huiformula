@@ -6,7 +6,8 @@ import Link from "next/link";
 import { AppPageHeader, EmptyState, Notice, PANEL, TEXT_LINK } from "@/components/app/ui";
 import { buttonVariants } from "@/components/ui/button";
 import { HouseKeyNotice } from "@/components/app/house-key-notice";
-import { AddSiteForm, isAddSiteReason, type AddSiteNotice } from "@/components/dashboard/add-site-form";
+import { AddSiteButton } from "@/components/dashboard/add-site-button";
+import { AddSiteForm } from "@/components/dashboard/add-site-form";
 import { SiteCard } from "@/components/dashboard/site-card";
 import { getActiveKey } from "@/lib/ai/credentials";
 import { getSessionUser } from "@/lib/auth/auth";
@@ -60,24 +61,22 @@ export function DashboardView({
   paid,
   inactive = false,
   houseKey = false,
-  add,
 }: {
   cards: SiteCardData[];
   paid: boolean;
   inactive?: boolean;
   /** Paying, with no AI key of their own: the work runs on HUI's free key. */
   houseKey?: boolean;
-  add?: AddSiteNotice;
 }) {
   if (cards.length === 0) {
     return (
       <div className="space-y-6">
-        <AppPageHeader title="Audit your first site" description="HUI scores your site and shows what to fix first." />
+        <AppPageHeader title="Add your first site" description="HUI audits it straight away, scores it and shows what to fix first." />
         {inactive ? <InactiveNotice /> : null}
         {paid && houseKey ? <HouseKeyNotice /> : null}
         {paid ? (
           <div className="space-y-4">
-            <AddSiteForm notice={add} />
+            <AddSiteForm />
             <AiKeyLink />
           </div>
         ) : (
@@ -103,10 +102,10 @@ export function DashboardView({
         description="Scores, daily checks and fixes waiting for you, for every site."
         actions={
           paid ? (
-            <Link href="#add-site" className={buttonVariants({ variant: "default", size: "nav" })}>
+            <AddSiteButton className={buttonVariants({ variant: "default", size: "nav" })}>
               <Plus aria-hidden />
               Add a site
-            </Link>
+            </AddSiteButton>
           ) : null
         }
       />
@@ -119,8 +118,7 @@ export function DashboardView({
         ))}
       </ul>
       {paid ? (
-        <div className="space-y-4 pt-2">
-          <AddSiteForm notice={add} />
+        <div className="pt-2">
           <AiKeyLink />
         </div>
       ) : null}
@@ -128,18 +126,11 @@ export function DashboardView({
   );
 }
 
-/** The ?add= notice, keeping only well-formed params. */
-function parseNotice(add?: { reason?: string; site?: string; limit?: string; url?: string }): AddSiteNotice | undefined {
-  if (!isAddSiteReason(add?.reason)) return undefined;
-  const limit = add.limit && /^[1-9]\d{0,3}$/.test(add.limit) ? Number(add.limit) : undefined;
-  return { reason: add.reason, siteId: add.site, limit, url: add.url || undefined };
-}
-
 // Session and DB are request-time data: this runs only under the page's <Suspense>.
-export async function DashboardContent({ add }: { add?: { reason?: string; site?: string; limit?: string; url?: string } } = {}) {
+export async function DashboardContent() {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent("/dashboard")}`);
   const { paid, inactive } = await getPaidState(db, user);
   const [cards, key] = await Promise.all([listSiteCards(db, user.id, new Date(), paid), paid ? getActiveKey(db, user.id) : null]);
-  return <DashboardView cards={cards} paid={paid} inactive={inactive} houseKey={key?.source === "house"} add={parseNotice(add)} />;
+  return <DashboardView cards={cards} paid={paid} inactive={inactive} houseKey={key?.source === "house"} />;
 }

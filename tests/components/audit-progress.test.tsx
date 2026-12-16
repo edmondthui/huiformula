@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AuditProgress } from "@/components/audit-progress";
 
 const refresh = vi.fn();
@@ -153,7 +153,7 @@ describe("AuditProgress polling fallback", () => {
     expect(hook).toHaveBeenLastCalledWith("run_1", expect.objectContaining({ accessToken: "tok", enabled: true }));
   });
 
-  it("after an error, a polled fresh token resubscribes and polling stops once data arrives", async () => {
+  it("after an error, a polled fresh token resubscribes and fast polling stops once data arrives", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async () => ok({ status: "running", realtime: { triggerRunId: "run_1", token: "tok2" } }));
     vi.stubGlobal("fetch", fetchMock);
@@ -172,8 +172,49 @@ describe("AuditProgress polling fallback", () => {
     hook.mockImplementation(() => flowing);
     await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
     const calls = fetchMock.mock.calls.length;
+    // Healthy again: only the slow safety check (every 20s), and it never swaps the token.
     await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
-    expect(fetchMock).toHaveBeenCalledTimes(calls);
+    expect(fetchMock).toHaveBeenCalledTimes(calls + 3);
+    expect(hook).toHaveBeenLastCalledWith("run_1", expect.objectContaining({ accessToken: "tok2" }));
+  });
+
+  it("a hidden tab pauses the checks; coming back checks once straight away", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<(url: string) => Promise<ReturnType<typeof ok>>>(async () => ok({ status: "running", realtime: null }));
+    vi.stubGlobal("fetch", fetchMock);
+    hook.mockReturnValue({ run: { status: "EXECUTING", metadata: { stage: "crawling" } }, error: undefined });
+    let state: DocumentVisibilityState = "hidden";
+    const spy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+    onTestFinished(() => spy.mockRestore());
+    renderPolling(realtime);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(120_000)));
+    expect(fetchMock).not.toHaveBeenCalled();
+    state = "visible";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]![0]).toBe("/api/runs/r1?realtime=0");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("a healthy-looking stream that stalls: the safety check finds the run succeeded and refreshes", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<(url: string) => Promise<ReturnType<typeof ok>>>(async () => ok({ status: "succeeded", realtime: null }));
+    vi.stubGlobal("fetch", fetchMock);
+    hook.mockReturnValue({ run: { status: "EXECUTING", metadata: { stage: "scoring" } }, error: undefined });
+    renderPolling(realtime);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(19_000)));
+    expect(fetchMock).not.toHaveBeenCalled();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]![0]).toBe("/api/runs/r1?realtime=0");
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/your report is ready/i)).toBeInTheDocument();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("falls back to polling when the realtime hook errors", async () => {

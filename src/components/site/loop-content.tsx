@@ -1,14 +1,11 @@
-import { CalendarClock, ScanSearch } from "lucide-react";
+import { CalendarClock } from "lucide-react";
 import Link from "next/link";
 import { Badge, Notice, PANEL, TEXT_LINK, type Tone } from "@/components/app/ui";
 import { LoopSettingsForm } from "@/components/site/loop-settings-form";
 import { formatDate } from "@/components/site/readout";
-import { FullAuditButton } from "@/components/site/full-audit-button";
 import { GatedTab } from "@/components/site/gated-tab";
 import { RunInProgress } from "@/components/site/run-in-progress";
 import { RunNowButton } from "@/components/site/run-now-button";
-import { NO_KEY_AUDIT_MESSAGE, OVER_CAP_AUDIT_MESSAGE } from "@/lib/audit/paid-copy";
-import { buildFullAuditState } from "@/lib/dashboard/full-audit";
 import { buildLoopView } from "@/lib/dashboard/loop";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
@@ -19,14 +16,6 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
   invalid: { text: "That schedule was not valid, so nothing was saved.", error: true },
   exists: { text: "Today's check has already run. Its report is on the Overview." },
   paused: { text: PAUSED_SITE_LABEL, error: true },
-};
-
-/** After "Run a full audit" (`?audit=`). Started goes to the audit's progress page instead. */
-const AUDIT_FLASH: Record<string, { text: string; error?: boolean }> = {
-  no_key: { text: NO_KEY_AUDIT_MESSAGE, error: true },
-  over_cap: { text: `${OVER_CAP_AUDIT_MESSAGE} Nothing was started.`, error: true },
-  in_progress: { text: "An audit of this site is already running." },
-  not_started: { text: "The full audit could not start. Nothing was charged. Try again.", error: true },
 };
 
 const NOT_MEASURED = "Not measured";
@@ -53,7 +42,7 @@ export async function LoopContent({
     <GatedTab params={params} slug="loop" title="Daily loop">
       <LoopBody
         siteId={siteId}
-        flash={typeof query.audit === "string" ? AUDIT_FLASH[query.audit] : typeof query.loop === "string" ? FLASH[query.loop] : undefined}
+        flash={typeof query.loop === "string" ? FLASH[query.loop] : undefined}
       />
     </GatedTab>
   );
@@ -61,7 +50,8 @@ export async function LoopContent({
 
 async function LoopBody({ siteId, flash }: { siteId: string; flash?: { text: string; error?: boolean } }) {
   const now = new Date();
-  const [view, audit] = await Promise.all([buildLoopView(db, siteId, now), buildFullAuditState(db, siteId, now)]);
+  // The full audit runs once, when the site is added; from then on the daily loop keeps it current.
+  const view = await buildLoopView(db, siteId, now);
   const active = view.todayRun && (view.todayRun.status === "queued" || view.todayRun.status === "running") ? view.todayRun.status : null;
   const finishedToday = view.todayRun?.status === "succeeded" ? view.todayRun : null;
   const zones = new Set<string>(["UTC", ...Intl.supportedValuesOf("timeZone"), view.timezone]);
@@ -96,14 +86,6 @@ async function LoopBody({ siteId, flash }: { siteId: string; flash?: { text: str
             </div>
             <p className="text-fog-300">{view.nextRunAt ? when(view.nextRunAt, view.timezone) : "Daily checks are off."}</p>
             {active ? null : <RunNowButton action={runDailyNow.bind(null, siteId)} />}
-          </div>
-          <div className={`${PANEL} space-y-3 px-5 py-4 text-sm`}>
-            <div className="flex items-center gap-2 text-fog-400">
-              <ScanSearch aria-hidden className="size-4" />
-              <p className="font-medium text-fog-100">Full audit</p>
-            </div>
-            <p className="text-fog-400">On demand, on your AI key.</p>
-            <FullAuditButton siteId={siteId} state={audit} />
           </div>
         </div>
       </div>

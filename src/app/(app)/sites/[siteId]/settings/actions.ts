@@ -1,6 +1,7 @@
 "use server";
 
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
 import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { sanitizeError } from "@/lib/ai/providers";
@@ -416,5 +417,8 @@ export async function removeSite(siteId: string, _prev: RemoveSiteState, formDat
       console.error(`site removal site limit failed: ${err instanceof Error ? err.name : "unknown"}`);
     }
   }
+  // The sidebar's site list lives in the shared app layout, which a redirect alone doesn't
+  // re-render: refresh it so the removed domain disappears straight away.
+  revalidatePath("/", "layout");
   redirect("/dashboard");
 }

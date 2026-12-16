@@ -23,7 +23,7 @@ async function seed(triggerRunId: string | null, status: "queued" | "running" | 
   return run!.id;
 }
 
-const call = (runId: string) => GET(new Request(`http://x/api/runs/${runId}`), { params: Promise.resolve({ runId }) } as never);
+const call = (runId: string, query = "") => GET(new Request(`http://x/api/runs/${runId}${query}`), { params: Promise.resolve({ runId }) } as never);
 
 beforeEach(async () => {
   state.db = await createTestDb();
@@ -38,6 +38,14 @@ describe("GET /api/runs/[runId] realtime", () => {
     const body = await (await call(id)).json();
     expect(body.realtime).toEqual({ triggerRunId: "run_1", token: "tok" });
     expect(createPublicToken).toHaveBeenCalledWith({ scopes: { read: { runs: ["run_1"] } }, expirationTime: "1h" });
+  });
+
+  it("?realtime=0 (status check only) gets the status and mints no token", async () => {
+    const id = await seed("run_1");
+    const body = await (await call(id, "?realtime=0")).json();
+    expect(body.status).toBe("running");
+    expect(body.realtime).toBeNull();
+    expect(createPublicToken).not.toHaveBeenCalled();
   });
 
   it("owner without a Trigger run id gets realtime null", async () => {
