@@ -8,7 +8,9 @@ import type { FetchLike } from "@/lib/crawl/safe-fetch";
  * Built in: the connector's handle lookups, SEO metafield reads, `metafieldsSet` and
  * `metafieldsDelete` (see `registerConnectorOperations`); body reads and updates, product media
  * and `fileUpdate` (see `registerContentOperations`); blogs, article create / lookup / hide (see
- * `registerArticleOperations`). There is no `articleDelete` handler: HUI never sends one.
+ * `registerArticleOperations`). There is no `articleDelete` handler: HUI never sends one. The
+ * Billing API: `shop.plan`, the app's subscriptions, `appSubscriptionCreate` and
+ * `appSubscriptionCancel` (see `registerBillingOperations`; state in `store.billing`).
  *
  * The Partner API (`https://partners.shopify.com/<partner id>/api/2026-10/graphql.json`) is
  * answered too, for the billing check: `store.partner` holds its token, the app and each
@@ -114,6 +116,43 @@ export interface FakeMedia {
   url: string | null;
 }
 
+/**
+ * One `AppSubscription` as the Admin API keeps it (Billing API). Live shapes (2026-10, dev store):
+ * a new charge is `PENDING` with `currentPeriodEnd` null; approved, it is `ACTIVE` with the end 30
+ * days on; the amount comes back with one decimal (`"129.0"`).
+ */
+export interface FakeAppSubscription {
+  id: string;
+  name: string;
+  status: "PENDING" | "ACTIVE" | "DECLINED" | "EXPIRED" | "FROZEN" | "CANCELLED" | "ACCEPTED";
+  test: boolean;
+  /** ISO, or null (a charge not yet approved). */
+  currentPeriodEnd: string | null;
+  /** As Shopify returns it (`"129.0"`). */
+  amount: string;
+  currencyCode: string;
+  /** `EVERY_30_DAYS` or `ANNUAL`. */
+  interval: string;
+  /** How the charge was created (`STANDARD`, `APPLY_ON_NEXT_BILLING_CYCLE`); null when set by hand. */
+  replacementBehavior: string | null;
+  returnUrl: string | null;
+}
+
+/** The Billing API side of the store: `shop.plan`, the app's subscriptions and what create answers. */
+export interface FakeBilling {
+  /** `shop.plan.partnerDevelopment`. */
+  partnerDevelopment: boolean;
+  /**
+   * Every subscription of the app in this store, whatever its status: `activeSubscriptions`
+   * answers with all of them, so HUI must pick `ACTIVE` itself.
+   */
+  subscriptions: FakeAppSubscription[];
+  /** The numeric id the next `appSubscriptionCreate` gives. */
+  nextSubscriptionId: number;
+  /** Overrides the `confirmationUrl` create returns (null answers none); undefined = Shopify's own form. */
+  confirmationUrl?: (sub: FakeAppSubscription) => string | null;
+}
+
 const GID_TYPE: Record<FakeObjectType, string> = { product: "Product", collection: "Collection", page: "Page", article: "Article" };
 
 export interface FakeStore {
@@ -156,6 +195,8 @@ export interface FakeStore {
   shopInfo: { id: string; name: string; myshopifyDomain: string; primaryHost: string };
   /** The Partner API side (billing). */
   partner: FakePartner;
+  /** The Billing API side (Admin GraphQL): `HuiShopPlan`, `HuiAppSubscriptions`, `HuiAppSubscriptionCreate`, `HuiAppSubscriptionCancel`. */
+  billing: FakeBilling;
   /** Free space for the objects later tasks keep. */
   data: Record<string, unknown>;
 }
@@ -229,6 +270,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
       statuses: [],
       errors: [],
     },
+    billing: { partnerDevelopment: true, subscriptions: [], nextSubscriptionId: 29_000_000_001 },
     data: {},
   };
   const calls: FakeShopifyCall[] = [];
@@ -411,6 +453,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
   registerContentOperations(handlers);
   registerShopOperations(handlers);
   registerArticleOperations(handlers);
+  registerBillingOperations(handlers);
 
   return {
     fetch,
@@ -478,6 +521,45 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     tokenCalls: () => calls.filter((c) => c.kind === "oauth"),
     graphqlCalls: () => calls.filter((c) => c.kind === "graphql"),
     partnerCalls: () => calls.filter((c) => c.kind === "partner"),
+    /** Adds an app subscription as it stands in Shopify (defaults: an active HUI Starter monthly live charge). */
+    addAppSubscription: (sub: Partial<FakeAppSubscription> = {}): FakeAppSubscription => {
+      const s: FakeAppSubscription = {
+        id: `gid://shopify/AppSubscription/${store.billing.nextSubscriptionId++}`,
+        name: "HUI Starter",
+        status: "ACTIVE",
+        test: false,
+        currentPeriodEnd: "2027-01-15T00:00:00Z",
+        amount: "49.0",
+        currencyCode: "USD",
+        interval: "EVERY_30_DAYS",
+        replacementBehavior: null,
+        returnUrl: null,
+        ...sub,
+      };
+      store.billing.subscriptions.push(s);
+      return s;
+    },
+    /** A subscription by id; undefined when the store has none with it. */
+    appSubscription: (id: string) => store.billing.subscriptions.find((s) => s.id === id),
+    /**
+     * The merchant approves a charge, as seen live: it becomes `ACTIVE` and any other active charge
+     * `CANCELLED`. A `STANDARD` charge's cycle ends 30 days after `now`; an
+     * `APPLY_ON_NEXT_BILLING_CYCLE` one takes the replaced charge's end.
+     */
+    approveAppSubscription: (id: string, now = new Date()) => {
+      const sub = store.billing.subscriptions.find((s) => s.id === id);
+      if (!sub) throw new Error(`fake Shopify has no subscription ${id}`);
+      const old = store.billing.subscriptions.find((s) => s.status === "ACTIVE" && s.id !== id);
+      if (old) old.status = "CANCELLED";
+      sub.status = "ACTIVE";
+      sub.currentPeriodEnd =
+        sub.replacementBehavior === "APPLY_ON_NEXT_BILLING_CYCLE" && old?.currentPeriodEnd
+          ? old.currentPeriodEnd
+          : new Date(now.getTime() + 30 * 24 * 60 * 60_000).toISOString();
+      return sub;
+    },
+    billingCalls: (operation?: string) =>
+      calls.filter((c) => c.kind === "graphql" && (operation ? c.operation === operation : /^Hui(ShopPlan|AppSubscription)/.test(c.operation ?? ""))),
     /** The store has a HUI plan in Shopify (Partner API `activeSubscription`); null takes it away. */
     setSubscription: (sub: Partial<FakeSubscription> | null, shopGid = store.shopInfo.id) => {
       if (sub === null) store.partner.subscriptions.delete(shopGid);
@@ -744,3 +826,65 @@ function registerArticleOperations(handlers: Map<string, FakeOperationHandler>):
 }
 
 export type FakeShopify = ReturnType<typeof fakeShopify>;
+
+/** Shopify's own amount form: one decimal at least (`"129.0"`, `"1290.0"`, `"49.5"`). */
+function shopifyAmount(amount: unknown): string {
+  const n = Number(amount);
+  return Number.isFinite(n) ? (Number.isInteger(n) ? n.toFixed(1) : String(n)) : String(amount);
+}
+
+/** The Billing API: `shop.plan`, the app's subscriptions, create and cancel. */
+function registerBillingOperations(handlers: Map<string, FakeOperationHandler>): void {
+  const lineItems = (s: FakeAppSubscription) => [
+    {
+      plan: {
+        pricingDetails: { __typename: "AppRecurringPricing", interval: s.interval, price: { amount: s.amount, currencyCode: s.currencyCode } },
+      },
+    },
+  ];
+  handlers.set("HuiShopPlan", ({ store }) => ({ shop: { plan: { partnerDevelopment: store.billing.partnerDevelopment } } }));
+  handlers.set("HuiAppSubscriptions", ({ store }) => ({
+    currentAppInstallation: {
+      activeSubscriptions: store.billing.subscriptions.map((s) => ({
+        id: s.id,
+        name: s.name,
+        status: s.status,
+        test: s.test,
+        currentPeriodEnd: s.currentPeriodEnd,
+        lineItems: lineItems(s),
+      })),
+    },
+    shop: { plan: { partnerDevelopment: store.billing.partnerDevelopment } },
+  }));
+  handlers.set("HuiAppSubscriptionCreate", ({ store, variables, userErrors }) => {
+    if (userErrors.length > 0) return { appSubscriptionCreate: { appSubscription: null, confirmationUrl: null, userErrors } };
+    const items = (variables.lineItems ?? []) as { plan?: { appRecurringPricingDetails?: { price?: { amount?: unknown; currencyCode?: unknown }; interval?: unknown } } }[];
+    const details = items[0]?.plan?.appRecurringPricingDetails;
+    const n = store.billing.nextSubscriptionId++;
+    const sub: FakeAppSubscription = {
+      id: `gid://shopify/AppSubscription/${n}`,
+      name: String(variables.name),
+      status: "PENDING",
+      test: variables.test === true,
+      currentPeriodEnd: null,
+      amount: shopifyAmount(details?.price?.amount),
+      currencyCode: String(details?.price?.currencyCode),
+      interval: String(details?.interval ?? "EVERY_30_DAYS"),
+      replacementBehavior: typeof variables.replacementBehavior === "string" ? variables.replacementBehavior : "STANDARD",
+      returnUrl: typeof variables.returnUrl === "string" ? variables.returnUrl : null,
+    };
+    store.billing.subscriptions.push(sub);
+    const handle = store.shop.replace(/\.myshopify\.com$/, "");
+    const confirmationUrl = store.billing.confirmationUrl
+      ? store.billing.confirmationUrl(sub)
+      : `https://admin.shopify.com/store/${handle}/charges/hui/${n}/RecurringApplicationCharge/confirm_recurring_application_charge?signature=fake-signature-${n}`;
+    return { appSubscriptionCreate: { appSubscription: { id: sub.id, status: sub.status }, confirmationUrl, userErrors: [] } };
+  });
+  handlers.set("HuiAppSubscriptionCancel", ({ store, variables, userErrors }) => {
+    if (userErrors.length > 0) return { appSubscriptionCancel: { appSubscription: null, userErrors } };
+    const sub = store.billing.subscriptions.find((s) => s.id === variables.id);
+    if (!sub) return { appSubscriptionCancel: { appSubscription: null, userErrors: [{ field: ["id"], message: "Subscription not found" }] } };
+    sub.status = "CANCELLED";
+    return { appSubscriptionCancel: { appSubscription: { id: sub.id, status: sub.status }, userErrors: [] } };
+  });
+}
