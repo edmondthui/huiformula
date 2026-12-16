@@ -1,8 +1,9 @@
-import { and, desc, eq, inArray, ne, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import { isBetaUser } from "@/lib/beta";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import { BETA_MAX_SITES, PLANS, siteLimit, type PlanId } from "@/lib/billing/plans";
+import { isUuid, LIVE_SHOPIFY_LINK_C, liveShopifyLink } from "@/lib/connectors/shopify-links";
 
 /** Subscription statuses that grant paid access (`past_due` = Stripe is still retrying the card). */
 export const ACCESS_STATUSES = ["active", "trialing", "past_due"] as const;
@@ -81,26 +82,17 @@ export async function getAccountEntitlementById(db: Db, accountId: string): Prom
 export function shopifyPlanActiveSql(): SQL {
   // Qualified by hand: Drizzle renders `sites.id` as a bare "id" in a single-table select, which
   // inside this subquery would bind to the connection's own id.
-  return sql`exists (select 1 from "connections" c inner join "shopify_installations" i on i.shop_domain = c.shop_domain where c.site_id = "sites"."id" and c.platform = 'shopify' and c.status <> 'disconnected' and i.billing_status = 'active')`;
+  return sql`exists (select 1 from "connections" c inner join "shopify_installations" i on i.shop_domain = c.shop_domain where c.site_id = "sites"."id" and ${LIVE_SHOPIFY_LINK_C} and i.billing_status = 'active')`;
 }
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Whether the site's store has an active HUI plan in Shopify. */
 export async function shopifyPlanActive(db: Db, siteId: string): Promise<boolean> {
-  if (!UUID.test(siteId)) return false;
+  if (!isUuid(siteId)) return false;
   const [row] = await db
     .select({ id: connections.id })
     .from(connections)
     .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
-    .where(
-      and(
-        eq(connections.siteId, siteId),
-        eq(connections.platform, "shopify"),
-        ne(connections.status, "disconnected"),
-        eq(shopifyInstallations.billingStatus, "active"),
-      ),
-    );
+    .where(and(eq(connections.siteId, siteId), liveShopifyLink(), eq(shopifyInstallations.billingStatus, "active")));
   return row !== undefined;
 }
 
@@ -116,14 +108,7 @@ export async function hasAnyShopifyPaidSite(db: Db, accountId: string): Promise<
     .from(sites)
     .innerJoin(connections, eq(connections.siteId, sites.id))
     .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
-    .where(
-      and(
-        eq(sites.accountId, accountId),
-        eq(connections.platform, "shopify"),
-        ne(connections.status, "disconnected"),
-        eq(shopifyInstallations.billingStatus, "active"),
-      ),
-    )
+    .where(and(eq(sites.accountId, accountId), liveShopifyLink(), eq(shopifyInstallations.billingStatus, "active")))
     .limit(1);
   return row !== undefined;
 }
@@ -162,7 +147,7 @@ export async function getSiteEntitlementById(db: Db, accountId: string, siteId: 
  */
 export async function shopifyWriteAllowed(db: Db, siteId: string): Promise<boolean> {
   if (await shopifyPlanActive(db, siteId)) return true;
-  if (!UUID.test(siteId)) return false;
+  if (!isUuid(siteId)) return false;
   const [owner] = await db
     .select({ email: user.email, emailVerified: user.emailVerified })
     .from(sites)

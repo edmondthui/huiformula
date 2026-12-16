@@ -12,6 +12,7 @@ import { connections, shopifyInstallations, siteSettings, sites } from "@/lib/db
 import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
 import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 import { connectionStoppedMessage, type WritePlatform } from "./platform-copy";
+import { isUuid } from "./shopify-links";
 import { ConnectorError } from "./types";
 import { rotateDeliveredPassword } from "./wp-app-password";
 import { capabilitiesFor, versionAtLeast, type ConnectionStatus, type SeoPlugin } from "./wordpress";
@@ -399,7 +400,7 @@ export async function hasLiveShopifyLink(db: Db, siteId: string): Promise<boolea
 
 /** The store a site is linked to (working or broken, not disconnected); null when none. */
 export async function liveShopifyDomain(db: Db, siteId: string): Promise<string | null> {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(siteId)) return null;
+  if (!isUuid(siteId)) return null;
   const [row] = await db
     .select({ platform: connections.platform, status: connections.status, shopDomain: connections.shopDomain })
     .from(connections)

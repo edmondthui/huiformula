@@ -10,7 +10,7 @@
  * `partners.shopify.com`, and never appears in a thrown message or a log (logs carry the error's
  * name and the shop domain only).
  */
-import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { readBody } from "@/lib/crawl/read-body";
 import { SHOPIFY_API_VERSION, SHOPIFY_TIMEOUT_MS } from "@/lib/connectors/shopify-client";
@@ -19,6 +19,7 @@ import type { Db } from "@/lib/db/client";
 import { auditReports, connections, dailyReadouts, runs, shopifyInstallations, sites } from "@/lib/db/schema";
 import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { shopifyPlanActive } from "./entitlement";
+import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
 import { utcDay } from "@/lib/free-audit/spend";
@@ -234,7 +235,7 @@ async function afterBillingChange(db: Db, shopDomain: string, status: "active" |
     .select({ siteId: connections.siteId, accountId: sites.accountId })
     .from(connections)
     .innerJoin(sites, eq(sites.id, connections.siteId))
-    .where(and(eq(connections.shopDomain, shopDomain), eq(connections.platform, "shopify"), ne(connections.status, "disconnected")));
+    .where(and(eq(connections.shopDomain, shopDomain), liveShopifyLink()));
   if (!linked) return;
   await enforceSiteLimitLogged(db, linked.accountId);
   if (status === "active") await startFirstAuditOnce(db, linked.siteId, linked.accountId, now, startAudit);

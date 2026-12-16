@@ -2,6 +2,7 @@ import { and, asc, eq, gt, inArray, isNull, not, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
 import { sites, subscriptions } from "@/lib/db/schema";
+import { LIVE_SHOPIFY_LINK_C } from "@/lib/connectors/shopify-links";
 import { IN_LOCK_STRIPE_OPTIONS } from "@/lib/billing/checkout";
 import { ACCESS_STATUSES, currentAccessSubscription, getAccountEntitlementById } from "@/lib/billing/entitlement";
 import { extraSitesFor, lookupKey, planFromPrice, SUBSCRIPTION_RETRIEVE_PARAMS, type Interval } from "@/lib/billing/plans";
@@ -21,7 +22,7 @@ export function siteLockKey(accountId: string): string {
  * single-table select Drizzle renders columns unqualified, and a bare "id" inside the subquery
  * would be the connection's.
  */
-export const shopifyLinkedSite = sql<boolean>`exists (select 1 from "connections" c where c.site_id = "sites"."id" and c.platform = 'shopify' and c.status <> 'disconnected')`;
+export const shopifyLinkedSite = sql<boolean>`exists (select 1 from "connections" c where c.site_id = "sites"."id" and ${LIVE_SHOPIFY_LINK_C})`;
 
 const errName = (err: unknown): string => (err instanceof Error ? err.name : "unknown");
 

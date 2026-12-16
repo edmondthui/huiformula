@@ -1,4 +1,3 @@
-import { and, asc, eq, ne } from "drizzle-orm";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -11,7 +10,7 @@ import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
 import { db } from "@/lib/db/client";
-import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
+import { shopifyLinkedSites } from "@/lib/connectors/shopify-links";
 import { ChangePlanForm } from "@/components/billing/change-plan-form";
 import { ShopifyPlanLink, SHOPIFY_BILLED } from "@/components/site/shopify-plan";
 
@@ -48,14 +47,8 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 /** The account's sites linked to a Shopify store: billed by Shopify, outside the Stripe plan's site count. */
 async function shopifyBilledSites(accountId: string) {
-  const rows = await db
-    .select({ id: sites.id, domain: sites.domain, shopDomain: connections.shopDomain, billingStatus: shopifyInstallations.billingStatus })
-    .from(sites)
-    .innerJoin(connections, eq(connections.siteId, sites.id))
-    .leftJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
-    .where(and(eq(sites.accountId, accountId), eq(connections.platform, "shopify"), ne(connections.status, "disconnected")))
-    .orderBy(asc(sites.createdAt), asc(sites.id));
-  return rows.map((r) => ({ id: r.id, domain: r.domain, active: r.billingStatus === "active", planUrl: r.shopDomain ? shopifyPlanPageUrl(r.shopDomain) : null }));
+  const rows = await shopifyLinkedSites(db, accountId);
+  return rows.map((r) => ({ id: r.id, domain: r.domain, active: r.planActive, planUrl: r.shopDomain ? shopifyPlanPageUrl(r.shopDomain) : null }));
 }
 
 function ShopifyBilled({ rows }: { rows: Awaited<ReturnType<typeof shopifyBilledSites>> }) {

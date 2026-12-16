@@ -20,6 +20,7 @@ import { markConnectionError } from "./connections";
 import { connectionStoppedMessage, notConnectedItemMessage, SHOPIFY_RECONNECT_MESSAGE } from "./platform-copy";
 import { shopifyClient, ShopifyError, type ShopifyClient } from "./shopify-client";
 import { isShopDomain, refreshShopifyTokens, shopifyApp } from "./shopify-oauth";
+import { liveShopifyLink } from "./shopify-links";
 import { ConnectorError } from "./types";
 
 export const REFRESH_MARGIN_MS = 5 * 60_000;
@@ -209,7 +210,7 @@ async function markError(
   const linked = await db
     .select({ siteId: connections.siteId })
     .from(connections)
-    .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, shopDomain), ne(connections.status, "disconnected")));
+    .where(and(eq(connections.shopDomain, shopDomain), liveShopifyLink()));
   // `markConnectionError` scrubs the message of the store's tokens itself.
   for (const { siteId } of linked) await markConnectionError(db, siteId, lastError);
 }

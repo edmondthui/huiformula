@@ -18,7 +18,7 @@
  * Errors kept or returned pass `sanitizeError` with both tokens; logs carry an error's name
  * and the shop only.
  */
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { afterShopifyLinkChange, type StartAudit } from "@/lib/billing/shopify-billing";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
@@ -28,6 +28,7 @@ import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
 import { keepAllowedAutoTypes } from "./connections";
 import { shopifyCapabilities } from "./shopify";
 import { shopifyClient } from "./shopify-client";
+import { liveShopifyLink } from "./shopify-links";
 import { missingScopes, normalizeShop, parseScopes, type ShopifyTokens } from "./shopify-oauth";
 import { shopifyStoreClient } from "./shopify-tokens";
 import { ConnectorError } from "./types";
@@ -194,7 +195,7 @@ export async function linkOptions(db: Db, accountId: string, shop: string): Prom
     .select({ siteId: connections.siteId, accountId: sites.accountId })
     .from(connections)
     .innerJoin(sites, eq(sites.id, connections.siteId))
-    .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, domain), ne(connections.status, "disconnected")));
+    .where(and(eq(connections.shopDomain, domain), liveShopifyLink()));
 
   const hosts = storeHosts(install);
   const own = await db.select({ id: sites.id, domain: sites.domain }).from(sites).where(eq(sites.accountId, accountId));
@@ -215,7 +216,7 @@ async function heldElsewhere(db: Db, shop: string, siteId: string, accountId: st
     .select({ siteId: connections.siteId, accountId: sites.accountId })
     .from(connections)
     .innerJoin(sites, eq(sites.id, connections.siteId))
-    .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, shop), ne(connections.status, "disconnected")));
+    .where(and(eq(connections.shopDomain, shop), liveShopifyLink()));
   if (!live || live.siteId === siteId) return null;
   return live.accountId === accountId ? STORE_LINKED_ELSEWHERE_MESSAGE : STORE_TAKEN_MESSAGE;
 }
@@ -352,7 +353,7 @@ export async function markUninstalled(db: Db, shop: string, at: Date): Promise<b
     const linked = await t
       .update(connections)
       .set({ status: "disconnected", capabilities: [], lastError: UNINSTALLED_MESSAGE })
-      .where(and(eq(connections.platform, "shopify"), eq(connections.shopDomain, domain), ne(connections.status, "disconnected")))
+      .where(and(eq(connections.shopDomain, domain), liveShopifyLink()))
       .returning({ siteId: connections.siteId });
     for (const { siteId } of linked) await keepAllowedAutoTypes(t, siteId);
     return { wiped: wipe, siteIds: linked.map((l) => l.siteId) };
