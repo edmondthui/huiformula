@@ -53,10 +53,10 @@ afterEach(() => {
 });
 
 describe("refreshShopifyBilling", () => {
-  it("an active subscription is stored with its plan handle", async () => {
-    fake.setSubscription({ handle: "hui-starter" });
+  it("an active subscription is stored with its tier", async () => {
+    fake.setSubscription({ handle: "starter" });
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: NOW });
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: NOW });
     const [call] = fake.partnerCalls();
     expect(call.url).toBe("https://partners.shopify.com/1234567/api/2026-10/graphql.json");
     expect(call.token).toBe("prtapi_fake_partner_token");
@@ -64,7 +64,7 @@ describe("refreshShopifyBilling", () => {
   });
 
   it("no subscription is stored as none", async () => {
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" });
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
     expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
   });
@@ -72,13 +72,13 @@ describe("refreshShopifyBilling", () => {
   it("a Partner API failure keeps the last known answer", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const earlier = new Date(NOW.getTime() - 60 * 60_000);
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
     fake.store.partner.statuses.push(503);
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("unknown");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier });
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
 
     await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null });
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     fake.store.partner.errors.push([{ message: "Internal error" }]);
     // Past the gap the failed attempt claimed.
     const next = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS);
@@ -93,7 +93,7 @@ describe("refreshShopifyBilling", () => {
   });
 
   it("a second check within the gap makes no request", async () => {
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
     fake.setSubscription(null);
     const soon = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000);
@@ -106,7 +106,7 @@ describe("refreshShopifyBilling", () => {
   });
 
   it("two concurrent refreshes make one Partner request", async () => {
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     const results = await Promise.all([
       refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 }),
       refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 }),
@@ -118,7 +118,7 @@ describe("refreshShopifyBilling", () => {
 
   it("a failed check followed by an immediate repeat makes one Partner request", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     fake.store.partner.statuses.push(503);
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 })).toBe("unknown");
     // The stored answer stands; no second request while the Partner API is failing.
@@ -130,7 +130,7 @@ describe("refreshShopifyBilling", () => {
 
   it("a check after the gap is allowed again", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     fake.store.partner.statuses.push(503);
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: 0 })).toBe("unknown");
     const later = new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS);
@@ -140,7 +140,7 @@ describe("refreshShopifyBilling", () => {
 
   it("a failed check is retried after 30 s, not 6 h", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     fake.store.partner.statuses.push(503);
     // A caller with a 6-hour maxAge: the failure stores no answer, so it may ask again after the min gap.
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, maxAgeMs: SHOPIFY_BILLING_STALE_MS })).toBe("unknown");
@@ -159,12 +159,12 @@ describe("refreshShopifyBilling", () => {
   it("a store in error whose plan ended is stored as none", async () => {
     // A rejected token put the installation in error; the Partner API needs no store token.
     const earlier = new Date(NOW.getTime() - 7 * 60 * 60_000);
-    await db.update(shopifyInstallations).set({ status: "error", billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier });
+    await db.update(shopifyInstallations).set({ status: "error", billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
     fake.setSubscription(null);
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
     expect(await stored()).toMatchObject({ status: "error", billingStatus: "none", billingPlan: null, billingCheckedAt: NOW });
     // The daily sweep includes it too.
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier, billingAttemptedAt: null });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier, billingAttemptedAt: null });
     expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 1, failed: 0 });
     expect(await stored()).toMatchObject({ status: "error", billingStatus: "none" });
   });
@@ -182,7 +182,7 @@ describe("refreshShopifyBilling", () => {
   });
 
   it("a store's first active plan starts its site's first audit", async () => {
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
     const made = await db.select().from(runs).where(eq(runs.siteId, siteId));
     expect(made).toHaveLength(1);
@@ -190,18 +190,18 @@ describe("refreshShopifyBilling", () => {
   });
 
   it("a later refresh does not start another", async () => {
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW });
     // Lapses, then comes back: the site already had its first audit.
     fake.setSubscription(null);
     await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 60 * 60_000) });
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: new Date(NOW.getTime() + 2 * 60 * 60_000) });
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(1);
   });
 
   it("a store uninstalled while the Partner API answered gets nothing written and no follow-up", async () => {
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     // The uninstall commits between the request and the answer's write.
     const racing: typeof fake.fetch = async (url, init) => {
       await db.update(shopifyInstallations).set({ status: "uninstalled" }).where(eq(shopifyInstallations.shopDomain, SHOP));
@@ -268,7 +268,7 @@ describe("refreshShopifyBilling", () => {
   });
 
   it("hands the first audit off when a starter is given", async () => {
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     const enqueue = vi.fn(async () => undefined);
     await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW, startAudit: { dailyTokenCap: 10_000_000, enqueue } });
     const [run] = await db.select().from(runs).where(eq(runs.siteId, siteId));
@@ -280,14 +280,13 @@ describe("refreshShopifyBilling", () => {
 describe("the plan's interval, scheduled cancellation and cycle end", () => {
   const pausedIds = async () => (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((r) => r.pausedAt !== null).map((r) => r.id);
 
-  it("stores the interval, the scheduled cancellation and the cycle end", async () => {
+  it("stores the interval and the cycle end", async () => {
     fake.setSubscription({ handle: "pro", billingPeriod: "ANNUAL", cancelAtEndOfCycle: true, cycleEnd: "2027-12-01T00:00:00Z" });
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
     expect(await stored()).toMatchObject({
       billingStatus: "active",
       billingPlan: "pro",
       billingInterval: "year",
-      billingCancelAtPeriodEnd: true,
       billingPeriodEnd: new Date("2027-12-01T00:00:00Z"),
     });
   });
@@ -304,18 +303,17 @@ describe("the plan's interval, scheduled cancellation and cycle end", () => {
     expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "pro", billingInterval: null });
   });
 
-  it("none clears the interval, the cancellation flag and the cycle end", async () => {
+  it("none clears the interval and the cycle end", async () => {
     await db.update(shopifyInstallations).set({
       billingStatus: "active",
       billingPlan: "pro",
       billingInterval: "year",
-      billingCancelAtPeriodEnd: true,
       billingPeriodEnd: new Date("2027-12-01T00:00:00Z"),
       billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000),
     });
     fake.setSubscription(null);
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("none");
-    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingInterval: null, billingCancelAtPeriodEnd: false, billingPeriodEnd: null });
+    expect(await stored()).toMatchObject({ billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null });
   });
 
   it("one remainder per account and store", async () => {
@@ -339,13 +337,11 @@ describe("the plan's interval, scheduled cancellation and cycle end", () => {
     expect(await pausedIds()).toEqual([newer.id]);
   });
 
-  // Enabled in Task 5: until then a Shopify-linked site is outside every count and the store's tier
-  // is not the account's plan, so a Shopify-only account has no site limit to re-apply.
-  // Enabled in Task 5. Until then a Shopify-linked site is outside every count and the store's tier
-  // is not the account's plan, so a Shopify-only account has no limit to re-apply. The case: no
-  // Stripe plan, three sites (the store's the oldest), stored `pro`, reply `starter` → stored
-  // `starter` and the two newest sites paused, the store's site never.
-  it.todo("a handle change with the same status re-applies the site limit");
+  // Enabled in Task 8: until every site counts, the store's own site is outside the count, so a
+  // Shopify Starter account pauses only one of its two other sites. The case: no Stripe plan,
+  // three sites (the store's the oldest), stored `pro`, reply `starter` → stored `starter` and the
+  // two newest sites paused, the store's site never.
+  it.todo("a tier change with the same status re-applies the site limit");
 
   it("an interval change alone does not touch sites", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
@@ -354,7 +350,7 @@ describe("the plan's interval, scheduled cancellation and cycle end", () => {
     await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
     fake.setSubscription({ handle: "pro", billingPeriod: "ANNUAL", cancelAtEndOfCycle: true });
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    expect(await stored()).toMatchObject({ billingPlan: "pro", billingInterval: "year", billingCancelAtPeriodEnd: true, billingCheckedAt: NOW });
+    expect(await stored()).toMatchObject({ billingPlan: "pro", billingInterval: "year", billingCheckedAt: NOW });
     expect(await pausedIds()).toEqual([]);
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(0);
   });
@@ -364,8 +360,8 @@ describe("the plan's interval, scheduled cancellation and cycle end", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     fake.setSubscription({ handle: "mystery-tier" });
     expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
-    // Stored as it came; counted as Starter.
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "mystery-tier" });
+    // Stored as Starter.
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
     const lines = [...warn.mock.calls, ...error.mock.calls].map((args) => args.map(String).join(" "));
     const notice = lines.filter((l) => l.includes("shopify plan handle not recognised"));
     expect(notice).toEqual([`shopify plan handle not recognised ${SHOP}`]);
@@ -390,9 +386,9 @@ describe("fetchActiveSubscription", () => {
   const cfg = () => shopifyPartner()!;
 
   it("reads the plan, trial end and cancel flag", async () => {
-    fake.setSubscription({ handle: "hui-starter", trialEndsAt: "2026-12-30T00:00:00Z", cancelAtEndOfCycle: true });
+    fake.setSubscription({ handle: "starter", trialEndsAt: "2026-12-30T00:00:00Z", cancelAtEndOfCycle: true });
     expect(await fetchActiveSubscription("gid://shopify/Shop/1", cfg(), fake.fetch)).toEqual({
-      planHandle: "hui-starter",
+      planHandle: "starter",
       trialEndsAt: new Date("2026-12-30T00:00:00Z"),
       cancelAtEndOfCycle: true,
       interval: "month",
@@ -440,7 +436,7 @@ describe("refreshStaleShopifyBilling", () => {
     await installation("fresh-store.myshopify.com", { shopGid: "gid://shopify/Shop/2", billingCheckedAt: new Date(NOW.getTime() - 60 * 60_000) });
     await installation("never-store.myshopify.com", { shopGid: "gid://shopify/Shop/3" });
     await installation("gone-store.myshopify.com", { shopGid: "gid://shopify/Shop/4", status: "uninstalled" });
-    fake.setSubscription({ handle: "hui-starter" }, "gid://shopify/Shop/3");
+    fake.setSubscription({ handle: "starter" }, "gid://shopify/Shop/3");
     expect(await refreshStaleShopifyBilling(db, NOW, fake.fetch)).toEqual({ checked: 2, failed: 0 });
     expect(fake.partnerCalls().map((c) => c.variables?.shopId).sort()).toEqual(["gid://shopify/Shop/1", "gid://shopify/Shop/3"]);
     expect((await stored("never-store.myshopify.com")).billingStatus).toBe("active");
@@ -456,7 +452,7 @@ describe("refreshStaleShopifyBilling", () => {
     expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + SHOPIFY_BILLING_MIN_GAP_MS - 1000), fake.fetch)).toEqual({ checked: 0, failed: 0 });
     expect(fake.partnerCalls()).toHaveLength(1);
     // The next run (the sweep is daily) asks again: a failure stores no answer, so it is still stale.
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     expect(await refreshStaleShopifyBilling(db, new Date(NOW.getTime() + 60 * 60_000), fake.fetch)).toEqual({ checked: 1, failed: 0 });
     expect(fake.partnerCalls()).toHaveLength(2);
   });

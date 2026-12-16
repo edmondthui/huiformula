@@ -108,7 +108,7 @@ beforeEach(async () => {
   siteId = await addSite("acc1", "hui-dev-test.example", new Date(INSTALLED.getTime() - 2 * HOUR));
   otherSiteId = await addSite("acc1", "other.example", new Date(INSTALLED.getTime() - HOUR));
   await install(INSTALLED);
-  await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
+  await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" });
   await db.insert(siteSettings).values({ siteId, autoTypes: ["seo_title"] });
   expect(await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP })).toEqual({ ok: true });
   shop.calls.length = 0;
@@ -305,10 +305,10 @@ describe("app_subscriptions/update right after another check", () => {
     // The welcome link checked a moment ago, before Shopify had the new plan in place.
     shop.setSubscription(null);
     await db.update(shopifyInstallations).set({ billingStatus: "none", billingCheckedAt: new Date(NOW.getTime() - 5_000), billingAttemptedAt: new Date(NOW.getTime() - 5_000) });
-    shop.setSubscription({ handle: "hui-growth" });
+    shop.setSubscription({ handle: "pro" });
     expect(await handle(delivery({ topic: "app_subscriptions/update" }))).toBe("handled");
     expect(shop.partnerCalls()).toHaveLength(1);
-    expect(await installation()).toMatchObject({ billingStatus: "active", billingPlan: "hui-growth", billingCheckedAt: NOW });
+    expect(await installation()).toMatchObject({ billingStatus: "active", billingPlan: "pro", billingCheckedAt: NOW });
   });
 });
 

@@ -490,7 +490,8 @@ export const shopifyInstallations = pgTable("shopify_installations", {
   installedAt: timestamp("installed_at", { withTimezone: true }).notNull(),
   uninstalledAt: timestamp("uninstalled_at", { withTimezone: true }),
   lastError: text("last_error"),
-  billingPlan: text("billing_plan"),
+  /** The tier of the store's active charge (`starter`, `pro`, `agency`); null when it has none. */
+  billingPlan: text("billing_plan").$type<PlanId>(),
   billingStatus: text("billing_status").$type<"active" | "none">().notNull().default("none"),
   /** When the last successful Partner API answer was stored. */
   billingCheckedAt: timestamp("billing_checked_at", { withTimezone: true }),
@@ -499,12 +500,21 @@ export const shopifyInstallations = pgTable("shopify_installations", {
    * conditional update before the request, so concurrent or failing callers can't repeat it inside the gap.
    */
   billingAttemptedAt: timestamp("billing_attempted_at", { withTimezone: true }),
-  /** The plan's billing interval from the Partner API (`billingPeriod`); null when none or not one HUI knows. */
+  /** The active charge's interval (`EVERY_30_DAYS` month, `ANNUAL` year); null when none or not one HUI knows. */
   billingInterval: text("billing_interval").$type<Interval>(),
-  /** The Partner API's `cancelAtEndOfCycle`: the plan ends when the current cycle does. */
-  billingCancelAtPeriodEnd: boolean("billing_cancel_at_period_end").notNull().default(false),
-  /** When the current billing cycle ends (`currentBillingCycle.endTime`); null when Shopify gave none. */
+  /** When the current billing cycle ends (`currentPeriodEnd`); null when Shopify gave none. */
   billingPeriodEnd: timestamp("billing_period_end", { withTimezone: true }),
+  /** The active charge's `AppSubscription` id; null when none. */
+  billingSubscriptionId: text("billing_subscription_id"),
+  /** Whether the active charge is a test charge (development stores only). */
+  billingTest: boolean("billing_test").notNull().default(false),
+  /**
+   * An approved downgrade that starts at the next cycle (`APPLY_ON_NEXT_BILLING_CYCLE`): its
+   * subscription id, tier and interval. Display only ("Changes to <Tier> on <date>"); grants nothing.
+   */
+  billingPendingSubscriptionId: text("billing_pending_subscription_id"),
+  billingPendingPlan: text("billing_pending_plan").$type<PlanId>(),
+  billingPendingInterval: text("billing_pending_interval").$type<Interval>(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

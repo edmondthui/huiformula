@@ -60,14 +60,17 @@ export function hasPaidAccess(e: Entitlement): boolean {
 
 /**
  * What an account may use. One plan per account, from Stripe or Shopify (the best tier among its
- * paying linked stores, see getShopifyAccountPlan); plans never add up. Both: the higher tier,
- * Shopify on a tie. Neither: the verified beta list, else nothing.
+ * paying linked stores, see getShopifyAccountPlan); plans never add up. Both: the higher tier;
+ * on a tie billed by Shopify with the Stripe plan's site limit while the Stripe subscription
+ * lives. Neither: the verified beta list, else nothing.
  */
 export async function getAccountEntitlement(db: Db, u: { id: string; email: string; emailVerified: boolean }): Promise<Entitlement> {
   const [sub, shopify] = await Promise.all([currentAccessSubscription(db, u.id), getShopifyAccountPlan(db, u.id)]);
   if (shopify && (!sub || PLAN_RANK[shopify.billing.plan] >= PLAN_RANK[sub.plan])) {
     const { plan, shopDomain, shopName } = shopify.billing;
-    return { source: "shopify", plan, status: "active", siteLimit: shopifySiteLimit(plan), articlesPerSite: PLANS[plan].articlesPerSite, canManageBilling: false, billedBy: { shopDomain, shopName } };
+    // Equal tiers: billed by Shopify, but the Stripe plan's site limit holds until Stripe ends (spec D2).
+    const limit = sub && sub.plan === plan ? siteLimit(sub.plan) : shopifySiteLimit(plan);
+    return { source: "shopify", plan, status: "active", siteLimit: limit, articlesPerSite: PLANS[plan].articlesPerSite, canManageBilling: false, billedBy: { shopDomain, shopName } };
   }
   if (sub) {
     return { source: "subscription", plan: sub.plan, status: sub.status, siteLimit: siteLimit(sub.plan), articlesPerSite: PLANS[sub.plan].articlesPerSite, canManageBilling: true, billedBy: null };

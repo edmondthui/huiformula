@@ -61,7 +61,7 @@ let siteId: string;
 const NO_PASS = "Open HUI from Apps in your Shopify admin to connect your store.";
 const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
 const choosePlan = (id: string) => ({ choosePlan: { siteId: id, planUrl: PLAN_URL } });
-const givePlan = () => db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: new Date() });
+const givePlan = () => db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: new Date() });
 
 async function install(now = new Date()): Promise<Date> {
   const tokens: ShopifyTokens = {

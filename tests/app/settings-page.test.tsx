@@ -204,10 +204,10 @@ describe("Settings for a Shopify-connected site", () => {
 
   it("opening Settings re-checks a stale plan", async () => {
     await db.update(shopifyInstallations).set({ billingCheckedAt: new Date(Date.now() - 7 * 3600_000) });
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     await page();
     expect(fake.partnerCalls()).toHaveLength(1);
-    expect(screen.getByText("Plan: hui-starter, billed by Shopify")).toBeTruthy();
+    expect(screen.getByText("Plan: starter, billed by Shopify")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Change plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
     // Paid through the store's plan: the rest of Settings opens.
     expect(screen.getByText("No AI key yet")).toBeTruthy();
@@ -216,10 +216,10 @@ describe("Settings for a Shopify-connected site", () => {
   it("Settings re-checks an unpaid store within a minute", async () => {
     // The store just chose a plan; the last answer ("none") is two minutes old, well inside 6 hours.
     await db.update(shopifyInstallations).set({ billingStatus: "none", billingCheckedAt: new Date(Date.now() - 2 * 60_000) });
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     await page();
     expect(fake.partnerCalls()).toHaveLength(1);
-    expect(screen.getByText("Plan: hui-starter, billed by Shopify")).toBeTruthy();
+    expect(screen.getByText("Plan: starter, billed by Shopify")).toBeTruthy();
     // A paid store's two-minute-old answer is not asked again.
     cleanup();
     await page();
@@ -227,14 +227,14 @@ describe("Settings for a Shopify-connected site", () => {
   });
 
   it("Remove site on a paid store says the app and its Shopify charge stay", async () => {
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: new Date() });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: new Date() });
     await page();
     expect(screen.getByRole("heading", { name: "Remove site" })).toBeTruthy();
     expect(screen.getByText(/This doesn.t remove the HUI app from your Shopify store or cancel its Shopify charge\. Do that in Shopify admin → Apps\./)).toBeTruthy();
   });
 
   it("Writing settings on a paid store say a hidden blog post, not a WordPress draft", async () => {
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: new Date() });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: new Date() });
     await page();
     expect(screen.getByRole("option", { name: "Save as a hidden blog post" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "Save as a WordPress draft" })).toBeNull();
@@ -242,12 +242,12 @@ describe("Settings for a Shopify-connected site", () => {
 
   it("Settings still renders when the plan re-check fails", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: new Date(Date.now() - 7 * 3600_000) });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: new Date(Date.now() - 7 * 3600_000) });
     fake.store.partner.statuses.push(503);
     await page();
     expect(fake.partnerCalls()).toHaveLength(1);
     // The stored answer stands: still paid, still the plan line.
-    expect(screen.getByText("Plan: hui-starter, billed by Shopify")).toBeTruthy();
+    expect(screen.getByText("Plan: starter, billed by Shopify")).toBeTruthy();
     expect(screen.getByText("No AI key yet")).toBeTruthy();
     for (const [line] of error.mock.calls) expect(String(line)).not.toContain("prtapi_");
     error.mockRestore();

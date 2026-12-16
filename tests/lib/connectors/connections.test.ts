@@ -592,8 +592,8 @@ describe("a Shopify connection", () => {
     vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
     const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
     expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "none", handle: null, manageUrl: PLAN_URL } });
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
-    expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "active", handle: "hui-starter", manageUrl: PLAN_URL } });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" });
+    expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "active", handle: "starter", manageUrl: PLAN_URL } });
     vi.stubEnv("SHOPIFY_APP_HANDLE", "");
     expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "active", manageUrl: null } });
   });

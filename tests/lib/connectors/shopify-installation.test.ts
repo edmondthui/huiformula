@@ -139,9 +139,9 @@ describe("saveInstallation", () => {
     // check; with no check or attempt time left, that check goes out at once, whatever its maxAge.
     await save();
     const earlier = new Date(now.getTime() - HOUR);
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "growth", billingCheckedAt: earlier, billingAttemptedAt: earlier });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingCheckedAt: earlier, billingAttemptedAt: earlier });
     await save();
-    expect(await installation()).toMatchObject({ status: "active", billingStatus: "active", billingPlan: "growth", billingCheckedAt: null, billingAttemptedAt: null });
+    expect(await installation()).toMatchObject({ status: "active", billingStatus: "active", billingPlan: "pro", billingCheckedAt: null, billingAttemptedAt: null });
 
     vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", shop.store.partner.orgId);
     vi.stubEnv("SHOPIFY_PARTNER_APP_ID", "7654321");
@@ -355,7 +355,7 @@ describe("linkShopifyStore", () => {
 describe("uninstall and reinstall", () => {
   beforeEach(async () => {
     await save();
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "growth" });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro" });
     await db.insert(siteSettings).values({ siteId, autoTypes: ["seo_title"] });
     await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
   });
@@ -554,7 +554,7 @@ describe("the Stripe site limit and the first audit follow the link", () => {
   });
 
   it("a store that chose its plan before linking gets its site's first audit at link time", async () => {
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" });
     await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
     const made = await db.select().from(runs).where(eq(runs.siteId, siteId));
     expect(made).toHaveLength(1);

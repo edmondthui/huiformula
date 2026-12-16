@@ -76,24 +76,57 @@ export function extraSitesFor(plan: PlanId, activeSites: number): number {
   return plan === "agency" ? Math.max(0, activeSites - PLANS.agency.includedSites) : 0;
 }
 
-/** Shopify plan handle (as set in the Partner Dashboard) to HUI tier. `internal` is our own free plan. */
-export const SHOPIFY_PLAN_HANDLES: Record<string, PlanId> = { starter: "starter", pro: "pro", agency: "agency", internal: "agency" };
-
 /** Rank for comparing tiers (upgrade vs downgrade). */
 export const PLAN_RANK: Record<PlanId, number> = { starter: 1, pro: 2, agency: 3 };
 
-function normalizeShopifyHandle(handle: string | null | undefined): string {
-  return (handle ?? "").trim().toLowerCase().replace(/-(monthly|annual|yearly)$/, "");
+const PLAN_IDS: PlanId[] = ["starter", "pro", "agency"];
+
+/** The Billing API's `AppPricingInterval` values HUI charges at. */
+export type ShopifyChargeInterval = "EVERY_30_DAYS" | "ANNUAL";
+
+const CHARGE_INTERVAL: Record<Interval, ShopifyChargeInterval> = { month: "EVERY_30_DAYS", year: "ANNUAL" };
+
+/**
+ * Whether moving a Shopify charge from `from` to `to` is a downgrade (it waits for the end of the
+ * cycle): a lower tier at any interval, or the same tier from annual to monthly. An unknown current
+ * interval is never a downgrade by interval.
+ */
+export function isShopifyDowngrade(from: { plan: PlanId; interval: Interval | null }, to: { plan: PlanId; interval: Interval }): boolean {
+  if (PLAN_RANK[to.plan] !== PLAN_RANK[from.plan]) return PLAN_RANK[to.plan] < PLAN_RANK[from.plan];
+  return from.interval === "year" && to.interval === "month";
 }
 
-/** Tier for a Shopify plan handle; anything unknown is Starter so a paying store is never locked out. */
-export function planFromShopifyHandle(handle: string | null | undefined): PlanId {
-  const key = normalizeShopifyHandle(handle);
-  return Object.hasOwn(SHOPIFY_PLAN_HANDLES, key) ? SHOPIFY_PLAN_HANDLES[key] : "starter";
+function chargeName(plan: PlanId, interval: Interval): string {
+  return `HUI ${PLANS[plan].name}${interval === "year" ? " (annual)" : ""}`;
 }
 
-export function isKnownShopifyHandle(handle: string | null | undefined): boolean {
-  return Object.hasOwn(SHOPIFY_PLAN_HANDLES, normalizeShopifyHandle(handle));
+/** The Billing API input for a tier and interval (`appSubscriptionCreate`), every value read from PLANS. */
+export function shopifyChargeFor(plan: PlanId, interval: Interval): { name: string; amount: string; currencyCode: "USD"; interval: ShopifyChargeInterval } {
+  const cents = interval === "month" ? PLANS[plan].monthlyCents : PLANS[plan].annualCents;
+  return { name: chargeName(plan, interval), amount: (cents / 100).toFixed(2), currencyCode: "USD", interval: CHARGE_INTERVAL[interval] };
+}
+
+/** A Billing API amount (`"129"`, `"129.0"`, `"129.00"`) as whole cents; null for anything else. */
+function amountCents(amount: string | null): number | null {
+  const m = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec((amount ?? "").trim());
+  return m ? Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0")) : null;
+}
+
+/**
+ * Tier and interval of a charge read from Shopify: by name first (`HUI Pro`, `HUI Pro (annual)`,
+ * case and surrounding spaces ignored), so a charge approved at an older price still maps; else by
+ * its amount and interval matched against a PLANS price; else Starter, not known, so a paying store
+ * is never locked out. The interval is from `EVERY_30_DAYS` / `ANNUAL`, else null.
+ */
+export function planFromShopifyCharge(c: { name: string | null; amount: string | null; interval: string | null }): { plan: PlanId; interval: Interval | null; known: boolean } {
+  const interval: Interval | null = c.interval === "EVERY_30_DAYS" ? "month" : c.interval === "ANNUAL" ? "year" : null;
+  const name = (c.name ?? "").trim().toLowerCase();
+  const byName = PLAN_IDS.find((id) => name === chargeName(id, "month").toLowerCase() || name === chargeName(id, "year").toLowerCase());
+  if (byName) return { plan: byName, interval, known: true };
+  const cents = amountCents(c.amount);
+  const byPrice = interval && cents !== null ? PLAN_IDS.find((id) => (interval === "month" ? PLANS[id].monthlyCents : PLANS[id].annualCents) === cents) : undefined;
+  if (byPrice) return { plan: byPrice, interval, known: true };
+  return { plan: "starter", interval, known: false };
 }
 
 /** Site cap through Shopify: the included sites only (no extra sites on Agency). */

@@ -106,17 +106,17 @@ describe("GET /api/shopify/billing/return", () => {
   it("the welcome link re-checks the plan and redirects without a session", async () => {
     // Checked a minute ago as none: the welcome link asks again at once.
     await db.update(shopifyInstallations).set({ billingStatus: "none", billingCheckedAt: new Date(Date.now() - 60_000) });
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     const res = await welcome(`shop=${SHOP.toUpperCase()}&plan_handle=hui-starter&charge_id=1`);
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("https://huiformula.com/shopify/link?plan=checked");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "hui-starter" });
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
     expect(state.session).not.toHaveBeenCalled();
     await expectNothingAboutTheStore(res);
   });
 
   it("the welcome link starts a newly paid site's first audit at once", async () => {
-    fake.setSubscription({ handle: "hui-starter" });
+    fake.setSubscription({ handle: "starter" });
     await welcome(`shop=${SHOP}`);
     const all = await db.select().from(runs).where(eq(runs.siteId, siteId));
     expect(all).toHaveLength(1);
@@ -143,11 +143,11 @@ describe("GET /api/shopify/billing/return", () => {
   it("a Partner API failure keeps the stored answer and still goes to the link page", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const earlier = new Date(Date.now() - 3600_000);
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
     fake.store.partner.statuses.push(503);
     const res = await welcome(`shop=${SHOP}`);
     expect(res.headers.get("location")).toBe("https://huiformula.com/shopify/link?plan=checked");
-    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: earlier });
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
     await expectNothingAboutTheStore(res);
     for (const [line] of error.mock.calls) expect(String(line)).not.toContain("prtapi_");
   });

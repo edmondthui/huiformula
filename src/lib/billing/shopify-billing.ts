@@ -2,8 +2,8 @@
  * Billing for stores that pay for HUI through Shopify (Shopify App Pricing).
  *
  * Whether a store pays is what the Partner API's `activeSubscription(appId:, shopId:)` last said,
- * stored on the installation (`billingStatus`, `billingPlan`, `billingInterval`,
- * `billingCancelAtPeriodEnd`, `billingPeriodEnd`, `billingCheckedAt`). Nothing else
+ * stored on the installation (`billingStatus`, `billingPlan` as a tier, `billingInterval`,
+ * `billingPeriodEnd`, `billingCheckedAt`). Nothing else
  * grants it: not a URL parameter, not a webhook payload. A Partner API failure never changes the
  * stored answer; an error is never read as "no subscription".
  *
@@ -24,7 +24,8 @@ import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
 import { utcDay } from "@/lib/free-audit/spend";
-import { isKnownShopifyHandle, planFromShopifyHandle, type Interval } from "./plans";
+import { PLAN_RANK, type Interval, type PlanId } from "./plans";
+import { storedShopifyTier } from "./shopify-account-plan";
 
 export { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
 
@@ -163,6 +164,15 @@ export async function fetchActiveSubscription(
   };
 }
 
+/**
+ * Interim, until the Admin API is the source (plan 11b Task 7): the Partner API's item handle read
+ * as a tier (`starter`, `pro`, `agency`, any case); anything else is Starter and not known.
+ */
+function tierOfPartnerHandle(handle: string): { plan: PlanId; known: boolean } {
+  const key = handle.trim().toLowerCase();
+  return Object.hasOwn(PLAN_RANK, key) ? { plan: key as PlanId, known: true } : { plan: "starter", known: false };
+}
+
 export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Promise<void> };
 
 /**
@@ -178,13 +188,13 @@ export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Pr
  *   and a failing Partner API is asked at most once per gap per store;
  * - the request fails → `"unknown"`, the stored answer untouched, the error's name logged with the shop;
  * - else the answer is written (an older answer never overwrites a newer one): status, handle,
- *   interval, scheduled cancellation and cycle end (cleared when the answer is none). When the
- *   status or the tier (`planFromShopifyHandle`) changed, `enforceSiteLimit` runs for the account
+ *   interval and cycle end (cleared when the answer is none). When the
+ *   status or the tier (`tierOfPartnerHandle`) changed, `enforceSiteLimit` runs for the account
  *   of the store's linked site; when the store's plan is active and that site never had a run, its
  *   first audit is created (the same audit "Add a site" starts) and handed off with `startAudit`,
- *   or left queued for the hourly release. A change of interval or cancellation flag alone is
- *   written and nothing follows. An active handle HUI doesn't know counts as Starter and is logged
- *   (shop only, never the handle).
+ *   or left queued for the hourly release. A change of interval alone is written and nothing
+ *   follows. An active handle HUI doesn't know is stored as Starter and logged (shop only, never
+ *   the handle).
  */
 export async function refreshShopifyBilling(
   db: Db,
@@ -244,23 +254,22 @@ export async function refreshShopifyBilling(
     // Uninstalled (or gone) meanwhile, or a newer answer was stored: keep it, and nothing follows.
     if (!row || !BILLING_CHECKED_STATES.includes(row.status)) return null;
     if (row.billingCheckedAt && row.billingCheckedAt.getTime() >= now.getTime()) return null;
-    const billingPlan = plan?.planHandle || null;
+    const billingPlan = plan ? tierOfPartnerHandle(plan.planHandle).plan : null;
     await tx
       .update(shopifyInstallations)
       .set({
         billingStatus: status,
         billingPlan,
         billingInterval: plan?.interval ?? null,
-        billingCancelAtPeriodEnd: plan?.cancelAtEndOfCycle ?? false,
         billingPeriodEnd: plan?.periodEnd ?? null,
         billingCheckedAt: now,
         updatedAt: now,
       })
       .where(and(eq(shopifyInstallations.shopDomain, shopDomain), inArray(shopifyInstallations.status, BILLING_CHECKED_STATES)));
-    return row.billingStatus !== status || planFromShopifyHandle(row.billingPlan) !== planFromShopifyHandle(billingPlan);
+    return row.billingStatus !== status || storedShopifyTier(row.billingPlan) !== storedShopifyTier(billingPlan);
   });
   if (changed === null) return status;
-  if (plan && !isKnownShopifyHandle(plan.planHandle)) console.warn(`shopify plan handle not recognised ${shopDomain}`);
+  if (plan && !tierOfPartnerHandle(plan.planHandle).known) console.warn(`shopify plan handle not recognised ${shopDomain}`);
   if (changed) await afterBillingChange(db, shopDomain, now, opts.startAudit);
   return status;
 }

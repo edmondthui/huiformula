@@ -258,6 +258,6 @@ describe("shopifyDaily and Shopify webhook events", () => {
     expect((await db.select().from(connections))[0].lastCheckedAt).toBeInstanceOf(Date);
     // The store's plan, from the Partner API.
     expect(shop.partnerCalls()).toHaveLength(1);
-    expect((await db.select().from(shopifyInstallations))[0]).toMatchObject({ billingStatus: "active", billingPlan: "hui-starter", billingCheckedAt: NOW });
+    expect((await db.select().from(shopifyInstallations))[0]).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: NOW });
   });
 });

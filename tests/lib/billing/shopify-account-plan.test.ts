@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites, user } from "@/lib/db/schema";
 import { accountShopifyPaidSql, getShopifyAccountPlan, shopifyPayingStores } from "@/lib/billing/shopify-account-plan";
-import type { Interval } from "@/lib/billing/plans";
+import type { Interval, PlanId } from "@/lib/billing/plans";
 import { createTestDb } from "../../helpers/db";
 
 let db: Db;
@@ -23,12 +23,13 @@ async function site(accountId: string, domain: string): Promise<string> {
 async function store(
   shopDomain: string,
   opts: {
-    plan?: string | null;
+    /** The stored tier; a string HUI doesn't know is allowed only to test that it reads as Starter. */
+    plan?: PlanId | (string & {}) | null;
     billingStatus?: "active" | "none";
     status?: "active" | "error" | "uninstalled";
     installedAt?: Date;
     interval?: Interval | null;
-    cancelAtPeriodEnd?: boolean;
+    test?: boolean;
     shopName?: string | null;
   } = {},
 ) {
@@ -38,10 +39,10 @@ async function store(
     appId: "fake",
     status: opts.status ?? "active",
     installedAt: opts.installedAt ?? new Date("2026-01-01T00:00:00Z"),
-    billingPlan: opts.plan === undefined ? "starter" : opts.plan,
+    billingPlan: (opts.plan === undefined ? "starter" : opts.plan) as PlanId | null,
     billingStatus: opts.billingStatus ?? "active",
     billingInterval: opts.interval === undefined ? "month" : opts.interval,
-    billingCancelAtPeriodEnd: opts.cancelAtPeriodEnd ?? false,
+    billingTest: opts.test ?? false,
   });
 }
 
@@ -67,7 +68,7 @@ describe("shopifyPayingStores / getShopifyAccountPlan", () => {
   it("one paying store is the billing store", async () => {
     const s = await site("acct", "a.example");
     const installedAt = new Date("2026-03-04T05:06:07Z");
-    await store("hui-dev-test.myshopify.com", { plan: "pro", interval: "year", shopName: "Dev Test", installedAt, cancelAtPeriodEnd: true });
+    await store("hui-dev-test.myshopify.com", { plan: "pro", interval: "year", shopName: "Dev Test", installedAt });
     await link(s, "hui-dev-test.myshopify.com");
     expect(await getShopifyAccountPlan(db, "acct")).toEqual({
       billing: {
@@ -77,7 +78,8 @@ describe("shopifyPayingStores / getShopifyAccountPlan", () => {
         siteDomain: "a.example",
         plan: "pro",
         interval: "year",
-        cancelAtPeriodEnd: true,
+        cancelAtPeriodEnd: false,
+        test: false,
         installedAt,
       },
       others: [],
@@ -131,18 +133,32 @@ describe("shopifyPayingStores / getShopifyAccountPlan", () => {
     expect(got?.others[0].plan).toBe("starter");
   });
 
-  it("an unknown handle counts as Starter", async () => {
+  it("an unknown stored tier counts as Starter", async () => {
     const s = await site("acct", "a.example");
     await store("hui-dev-test.myshopify.com", { plan: "mystery-plan" });
     await link(s, "hui-dev-test.myshopify.com");
     expect((await getShopifyAccountPlan(db, "acct"))?.billing.plan).toBe("starter");
   });
 
-  it("the internal plan counts as Agency", async () => {
+  it("a stored tier that is an Object prototype key counts as Starter", async () => {
     const s = await site("acct", "a.example");
-    await store("hui-dev-test.myshopify.com", { plan: "internal" });
+    await store("hui-dev-test.myshopify.com", { plan: "constructor" });
     await link(s, "hui-dev-test.myshopify.com");
-    expect((await getShopifyAccountPlan(db, "acct"))?.billing.plan).toBe("agency");
+    expect((await getShopifyAccountPlan(db, "acct"))?.billing.plan).toBe("starter");
+  });
+
+  it("an active charge without a stored tier counts as Starter", async () => {
+    const s = await site("acct", "a.example");
+    await store("hui-dev-test.myshopify.com", { plan: null });
+    await link(s, "hui-dev-test.myshopify.com");
+    expect((await getShopifyAccountPlan(db, "acct"))?.billing.plan).toBe("starter");
+  });
+
+  it("a test charge is marked as one", async () => {
+    const s = await site("acct", "a.example");
+    await store("hui-dev-test.myshopify.com", { plan: "agency", test: true });
+    await link(s, "hui-dev-test.myshopify.com");
+    expect((await getShopifyAccountPlan(db, "acct"))?.billing).toMatchObject({ plan: "agency", test: true, cancelAtPeriodEnd: false });
   });
 
   it("a store in error still pays", async () => {
@@ -187,17 +203,33 @@ describe("accountShopifyPaidSql", () => {
     expect(Object.fromEntries(rows.map((r) => [r.id, r.paid]))).toEqual({ [paid]: true, [sibling]: true, [theirs]: false });
   });
 
-  it("is false when the only links are disconnected, without a plan, or to an uninstalled store", async () => {
+  const paidBySite = async () => (await db.select({ id: sites.id, paid: sql<boolean>`${accountShopifyPaidSql()}` }).from(sites)).map((r) => r.paid);
+
+  it("is false when the only link is disconnected", async () => {
     const a = await site("acct", "a.example");
-    const b = await site("acct", "b.example");
-    const c = await site("acct", "c.example");
-    await store("hui-dev-test-a.myshopify.com", { plan: "pro" });
-    await store("hui-dev-test-b.myshopify.com", { billingStatus: "none" });
-    await store("hui-dev-test-c.myshopify.com", { status: "uninstalled", billingStatus: "active" });
-    await link(a, "hui-dev-test-a.myshopify.com", "disconnected");
-    await link(b, "hui-dev-test-b.myshopify.com");
-    await link(c, "hui-dev-test-c.myshopify.com");
-    const rows = await db.select({ id: sites.id, paid: sql<boolean>`${accountShopifyPaidSql()}` }).from(sites);
-    expect(rows.every((r) => r.paid === false)).toBe(true);
+    await store("hui-dev-test.myshopify.com", { plan: "pro" });
+    await link(a, "hui-dev-test.myshopify.com", "disconnected");
+    expect(await paidBySite()).toEqual([false]);
+  });
+
+  it("is false when the linked store has no active charge", async () => {
+    const a = await site("acct", "a.example");
+    await store("hui-dev-test.myshopify.com", { billingStatus: "none", plan: null });
+    await link(a, "hui-dev-test.myshopify.com");
+    expect(await paidBySite()).toEqual([false]);
+  });
+
+  it("is false when the linked store is uninstalled", async () => {
+    const a = await site("acct", "a.example");
+    await store("hui-dev-test.myshopify.com", { status: "uninstalled", billingStatus: "active" });
+    await link(a, "hui-dev-test.myshopify.com");
+    expect(await paidBySite()).toEqual([false]);
+  });
+
+  it("is true for a linked store in error", async () => {
+    const a = await site("acct", "a.example");
+    await store("hui-dev-test.myshopify.com", { status: "error", plan: "pro" });
+    await link(a, "hui-dev-test.myshopify.com", "error");
+    expect(await paidBySite()).toEqual([true]);
   });
 });

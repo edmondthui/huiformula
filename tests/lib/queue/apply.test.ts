@@ -515,7 +515,7 @@ describe("the Shopify plan gate", () => {
   it("it applies after the plan becomes active and the owner refreshes the item", async () => {
     const id = await approved({ mode: "shopify", target: mugTarget });
     expect(await applyItem(db, id, store, now)).toBe("failed");
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "hui-starter" });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" });
     expect(await refreshItem(db, id, store)).toBe("pending");
     expect(await approveItem(db, id, "acct")).toBe(true);
     expect(await applyItem(db, id, store, now)).toBe("applied");

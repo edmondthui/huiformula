@@ -1,5 +1,5 @@
 {
-  "id": "0e367dde-d645-4d69-9a3c-68f6e8cadc69",
+  "id": "883dbf96-ec40-4dcf-99dc-9fefd86084b9",
   "prevId": "8ad46f7b-61d8-4163-b12a-950355bb1b09",
   "version": "7",
   "dialect": "postgresql",
@@ -2847,16 +2847,40 @@
           "primaryKey": false,
           "notNull": false
         },
-        "billing_cancel_at_period_end": {
-          "name": "billing_cancel_at_period_end",
+        "billing_period_end": {
+          "name": "billing_period_end",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "billing_subscription_id": {
+          "name": "billing_subscription_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "billing_test": {
+          "name": "billing_test",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
           "default": false
         },
-        "billing_period_end": {
-          "name": "billing_period_end",
-          "type": "timestamp with time zone",
+        "billing_pending_subscription_id": {
+          "name": "billing_pending_subscription_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "billing_pending_plan": {
+          "name": "billing_pending_plan",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "billing_pending_interval": {
+          "name": "billing_pending_interval",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

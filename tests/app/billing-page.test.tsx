@@ -69,7 +69,7 @@ describe("/dashboard/billing", () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     await addSites(2);
     const [store] = await db.insert(sites).values({ accountId: "acct", url: "https://store.com/", domain: "store.com" }).returning();
-    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "fake", status: "active", installedAt: new Date(), billingStatus: "active", billingPlan: "hui-starter" });
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "fake", status: "active", installedAt: new Date(), billingStatus: "active", billingPlan: "starter" });
     await db.insert(connections).values({ siteId: store.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
     render(await BillingOverview());
     expect(screen.getByText("2 of 5 sites")).toBeTruthy();

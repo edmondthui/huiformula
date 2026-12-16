@@ -115,7 +115,7 @@ describe("one plan per account, from Shopify or Stripe", () => {
   let wpSite: string;
   let plainSite: string;
 
-  async function store(shopDomain: string, siteId: string, handle: string, over: Partial<typeof shopifyInstallations.$inferInsert> = {}) {
+  async function store(shopDomain: string, siteId: string, plan: PlanId | null, over: Partial<typeof shopifyInstallations.$inferInsert> = {}) {
     await db.insert(shopifyInstallations).values({
       shopDomain,
       shopName: `Shop ${shopDomain}`,
@@ -123,7 +123,7 @@ describe("one plan per account, from Shopify or Stripe", () => {
       status: "active",
       installedAt: new Date("2026-12-01T00:00:00Z"),
       billingStatus: "active",
-      billingPlan: handle,
+      billingPlan: plan,
       ...over,
     });
     await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain, secretEnc: "", capabilities: [] });
@@ -194,6 +194,33 @@ describe("one plan per account, from Shopify or Stripe", () => {
     expect(await getAccountEntitlement(db, plain)).toMatchObject({ source: "shopify", plan: "pro", billedBy: { shopDomain: SHOP } });
   });
 
+  it("equal tiers: billed by Shopify with the Stripe site limit while Stripe lives", async () => {
+    await sub("s1", "plain", "active", "agency");
+    await store(SHOP, storeSite, "agency");
+    expect(await getAccountEntitlement(db, plain)).toMatchObject({
+      source: "shopify",
+      plan: "agency",
+      siteLimit: null,
+      articlesPerSite: 30,
+      canManageBilling: false,
+      billedBy: { shopDomain: SHOP },
+    });
+    expect(await shopifyWriteAllowed(db, storeSite)).toBe(true);
+  });
+
+  it("after the Stripe subscription ends the limit is 10", async () => {
+    await sub("s1", "plain", "active", "agency");
+    await store(SHOP, storeSite, "agency");
+    await db.update(subscriptions).set({ status: "canceled" });
+    expect(await getAccountEntitlement(db, plain)).toMatchObject({ source: "shopify", plan: "agency", siteLimit: 10 });
+  });
+
+  it("Shopify Agency over Stripe Pro has a limit of 10", async () => {
+    await sub("s1", "plain", "active", "pro");
+    await store(SHOP, storeSite, "agency");
+    expect(await getAccountEntitlement(db, plain)).toMatchObject({ source: "shopify", plan: "agency", siteLimit: 10, billedBy: { shopDomain: SHOP } });
+  });
+
   it("a store's plan wins over the beta list", async () => {
     await db.insert(sites).values({ accountId: "beta", url: "https://b.example/", domain: "b.example" });
     const [betaSite] = await db.select({ id: sites.id }).from(sites).where(eq(sites.accountId, "beta"));
@@ -223,7 +250,7 @@ describe("one plan per account, from Shopify or Stripe", () => {
 
   it("shopifyWriteAllowed is true for a second store covered by the first store's plan", async () => {
     await store(SHOP, storeSite, "pro");
-    await store(SHOP2, plainSite, "", { billingStatus: "none", billingPlan: null });
+    await store(SHOP2, plainSite, null, { billingStatus: "none", billingPlan: null });
     expect(await shopifyWriteAllowed(db, plainSite)).toBe(true);
   });
 
