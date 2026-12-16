@@ -355,6 +355,14 @@ describe("the plan's interval, scheduled cancellation and cycle end", () => {
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(0);
   });
 
+  it("a handle with an interval suffix reads as its tier and logs nothing", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    fake.setSubscription({ handle: "Agency-Annual" });
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: fake.fetch, now: NOW })).toBe("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "agency" });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("an unrecognised handle is logged with the shop only", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);

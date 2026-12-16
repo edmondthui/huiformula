@@ -6,7 +6,7 @@
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
-import { PLAN_RANK, type Interval, type PlanId } from "@/lib/billing/plans";
+import { PLAN_RANK, tierOrStarter, type Interval, type PlanId } from "@/lib/billing/plans";
 import { LIVE_SHOPIFY_LINK_C, liveShopifyLink } from "@/lib/connectors/shopify-links";
 
 export interface ShopifyPayingStore {
@@ -28,7 +28,7 @@ const PAYING_INSTALL_STATUSES = ["active", "error"] as const;
 
 /** The stored tier; anything HUI doesn't know (or none) counts as Starter so a paying store is never locked out. */
 export function storedShopifyTier(value: string | null): PlanId {
-  return value !== null && Object.hasOwn(PLAN_RANK, value) ? (value as PlanId) : "starter";
+  return tierOrStarter(value);
 }
 
 /** Best first: highest tier, then the store installed first, then shop domain. */

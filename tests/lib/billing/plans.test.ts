@@ -11,6 +11,7 @@ import {
   isShopifyDowngrade,
   planFromShopifyCharge,
   shopifyChargeFor,
+  tierOrStarter,
   shopifyListingPlans,
   shopifySiteLimit,
   siteLimit,
@@ -92,36 +93,49 @@ describe("Shopify charges", () => {
   });
 
   it("an old price still maps by name", () => {
-    expect(planFromShopifyCharge({ name: "HUI Pro", amount: "99.00", interval: "EVERY_30_DAYS" })).toEqual({ plan: "pro", interval: "month", known: true });
-    expect(planFromShopifyCharge({ name: "  hui agency (ANNUAL) ", amount: null, interval: "ANNUAL" })).toEqual({ plan: "agency", interval: "year", known: true });
-    expect(planFromShopifyCharge({ name: "HUI Pro", amount: "99.00", interval: null })).toEqual({ plan: "pro", interval: null, known: true });
+    expect(planFromShopifyCharge({ name: "HUI Pro", amount: "99.00", currencyCode: "USD", interval: "EVERY_30_DAYS" })).toEqual({ plan: "pro", interval: "month", known: true });
+    expect(planFromShopifyCharge({ name: "  hui agency (ANNUAL) ", amount: null, currencyCode: "USD", interval: "ANNUAL" })).toEqual({ plan: "agency", interval: "year", known: true });
+    expect(planFromShopifyCharge({ name: "HUI Pro", amount: "99.00", currencyCode: "USD", interval: null })).toEqual({ plan: "pro", interval: null, known: true });
   });
 
   it("an unknown name maps by price", () => {
-    expect(planFromShopifyCharge({ name: "Legacy", amount: "279.00", interval: "EVERY_30_DAYS" })).toEqual({ plan: "agency", interval: "month", known: true });
-    expect(planFromShopifyCharge({ name: null, amount: "1290.00", interval: "ANNUAL" })).toEqual({ plan: "pro", interval: "year", known: true });
+    expect(planFromShopifyCharge({ name: "Legacy", amount: "279.00", currencyCode: "USD", interval: "EVERY_30_DAYS" })).toEqual({ plan: "agency", interval: "month", known: true });
+    expect(planFromShopifyCharge({ name: null, amount: "1290.00", currencyCode: "USD", interval: "ANNUAL" })).toEqual({ plan: "pro", interval: "year", known: true });
     // A monthly price at the annual interval is not a PLANS price.
-    expect(planFromShopifyCharge({ name: "Legacy", amount: "279.00", interval: "ANNUAL" })).toEqual({ plan: "starter", interval: "year", known: false });
+    expect(planFromShopifyCharge({ name: "Legacy", amount: "279.00", currencyCode: "USD", interval: "ANNUAL" })).toEqual({ plan: "starter", interval: "year", known: false });
   });
 
   it("an unknown charge is Starter and not known", () => {
-    expect(planFromShopifyCharge({ name: "Enterprise", amount: "999.00", interval: "EVERY_30_DAYS" })).toEqual({ plan: "starter", interval: "month", known: false });
-    expect(planFromShopifyCharge({ name: null, amount: null, interval: null })).toEqual({ plan: "starter", interval: null, known: false });
-    expect(planFromShopifyCharge({ name: "HUI Pro", amount: "129.00", interval: "EVERY_90_DAYS" })).toEqual({ plan: "pro", interval: null, known: true });
+    expect(planFromShopifyCharge({ name: "Enterprise", amount: "999.00", currencyCode: "USD", interval: "EVERY_30_DAYS" })).toEqual({ plan: "starter", interval: "month", known: false });
+    expect(planFromShopifyCharge({ name: null, amount: null, currencyCode: "USD", interval: null })).toEqual({ plan: "starter", interval: null, known: false });
+    expect(planFromShopifyCharge({ name: "HUI Pro", amount: "129.00", currencyCode: "USD", interval: "EVERY_90_DAYS" })).toEqual({ plan: "pro", interval: null, known: true });
     for (const name of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
-      expect(planFromShopifyCharge({ name, amount: null, interval: null })).toEqual({ plan: "starter", interval: null, known: false });
-      expect(planFromShopifyCharge({ name, amount: name, interval: name })).toEqual({ plan: "starter", interval: null, known: false });
+      expect(planFromShopifyCharge({ name, amount: null, currencyCode: "USD", interval: null })).toEqual({ plan: "starter", interval: null, known: false });
+      expect(planFromShopifyCharge({ name, amount: name, currencyCode: name, interval: name })).toEqual({ plan: "starter", interval: null, known: false });
     }
     for (const amount of ["", "abc", "-129.00", "129.001", "1e2", "Infinity", "NaN", " "]) {
-      expect(planFromShopifyCharge({ name: null, amount, interval: "EVERY_30_DAYS" })).toEqual({ plan: "starter", interval: "month", known: false });
+      expect(planFromShopifyCharge({ name: null, amount, currencyCode: "USD", interval: "EVERY_30_DAYS" })).toEqual({ plan: "starter", interval: "month", known: false });
     }
+  });
+
+  it("a price match needs USD", () => {
+    expect(planFromShopifyCharge({ name: null, amount: "129.00", currencyCode: "EUR", interval: "EVERY_30_DAYS" })).toEqual({ plan: "starter", interval: "month", known: false });
+    expect(planFromShopifyCharge({ name: null, amount: "129.00", currencyCode: null, interval: "EVERY_30_DAYS" })).toEqual({ plan: "starter", interval: "month", known: false });
+    // The name still maps whatever the currency.
+    expect(planFromShopifyCharge({ name: "HUI Pro", amount: "129.00", currencyCode: "EUR", interval: "EVERY_30_DAYS" })).toEqual({ plan: "pro", interval: "month", known: true });
+  });
+
+  it("tierOrStarter reads a known tier and nothing else", () => {
+    expect(tierOrStarter("pro")).toBe("pro");
+    expect(tierOrStarter("agency")).toBe("agency");
+    for (const v of [null, "", "Pro", "enterprise", "constructor", "__proto__", "toString"]) expect(tierOrStarter(v)).toBe("starter");
   });
 
   it('amount "129.0" and "129" equal "129.00"', () => {
     for (const amount of ["129.0", "129", "129.00", " 129.00 "]) {
-      expect(planFromShopifyCharge({ name: null, amount, interval: "EVERY_30_DAYS" })).toEqual({ plan: "pro", interval: "month", known: true });
+      expect(planFromShopifyCharge({ name: null, amount, currencyCode: "USD", interval: "EVERY_30_DAYS" })).toEqual({ plan: "pro", interval: "month", known: true });
     }
-    expect(planFromShopifyCharge({ name: null, amount: "2790.0", interval: "ANNUAL" })).toEqual({ plan: "agency", interval: "year", known: true });
+    expect(planFromShopifyCharge({ name: null, amount: "2790.0", currencyCode: "USD", interval: "ANNUAL" })).toEqual({ plan: "agency", interval: "year", known: true });
   });
 
   it("a lower tier at any interval and the same tier from annual to monthly are downgrades; a higher tier, monthly to annual and the same plan are not", () => {

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { eq, isNull } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { connections, freeAuditClaims, platformSpendDaily, runs, sites, subscriptions } from "@/lib/db/schema";
+import { connections, freeAuditClaims, platformSpendDaily, runs, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
 import { addSite, BETA_MAX_SITES, BETA_TOKEN_BUDGET } from "@/lib/dashboard/add-site";
 import type { PlanId } from "@/lib/billing/plans";
 import { enforceSiteLimit, syncAgencyExtraSites } from "@/lib/billing/site-limit";
@@ -167,6 +167,23 @@ describe("addSite (paid plans)", () => {
     expect(await siteCount()).toBe(11);
     expect(f.api.subscriptionItems.create).toHaveBeenCalledWith(expect.objectContaining({ subscription: "sub_1", quantity: 1, proration_behavior: "always_invoice", payment_behavior: "allow_incomplete" }), { timeout: 5_000, maxNetworkRetries: 0 });
     expect(f.extraSites()).toBe(1);
+  });
+
+  it("Stripe Agency and Shopify Agency both live: the 11th site asks to confirm, and Stripe is synced only after confirmation", async () => {
+    await subscribe("agency");
+    await seed(10);
+    // A linked store whose Agency charge is active: the account is billed by Shopify (tie rule), the Stripe limit holds.
+    const [storeSite] = await db.insert(sites).values({ accountId: payer.id, url: "https://store.com", domain: "store.com" }).returning();
+    await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "fake", status: "active", installedAt: new Date(), billingStatus: "active", billingPlan: "agency" });
+    await db.insert(connections).values({ siteId: storeSite.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
+    const sync = vi.fn(async () => {});
+    expect(await addAs({ syncExtraSites: sync })).toEqual({ kind: "denied", reason: "confirm_extra_site" });
+    expect(await siteCount()).toBe(11);
+    expect(sync).not.toHaveBeenCalled();
+    const d = await addAs({ confirmExtraSite: true, syncExtraSites: sync });
+    expect(d.kind).toBe("started");
+    expect(await siteCount()).toBe(12);
+    expect(sync).toHaveBeenCalledWith(payer.id);
   });
 
   it("Agency at 11 with an extra-site item updates its quantity to 2", async () => {

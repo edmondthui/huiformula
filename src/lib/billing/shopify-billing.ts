@@ -24,7 +24,7 @@ import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
 import { utcDay } from "@/lib/free-audit/spend";
-import { PLAN_RANK, type Interval, type PlanId } from "./plans";
+import { PLAN_RANK, tierOrStarter, type Interval, type PlanId } from "./plans";
 import { storedShopifyTier } from "./shopify-account-plan";
 
 export { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
@@ -166,11 +166,12 @@ export async function fetchActiveSubscription(
 
 /**
  * Interim, until the Admin API is the source (plan 11b Task 7): the Partner API's item handle read
- * as a tier (`starter`, `pro`, `agency`, any case); anything else is Starter and not known.
+ * as a tier (`starter`, `pro`, `agency`, any case, one trailing `-monthly`/`-annual`/`-yearly`
+ * ignored); anything else is Starter and not known.
  */
 function tierOfPartnerHandle(handle: string): { plan: PlanId; known: boolean } {
-  const key = handle.trim().toLowerCase();
-  return Object.hasOwn(PLAN_RANK, key) ? { plan: key as PlanId, known: true } : { plan: "starter", known: false };
+  const key = handle.trim().toLowerCase().replace(/-(monthly|annual|yearly)$/, "");
+  return { plan: tierOrStarter(key), known: Object.hasOwn(PLAN_RANK, key) };
 }
 
 export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Promise<void> };

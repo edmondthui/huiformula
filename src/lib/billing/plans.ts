@@ -81,6 +81,11 @@ export const PLAN_RANK: Record<PlanId, number> = { starter: 1, pro: 2, agency: 3
 
 const PLAN_IDS: PlanId[] = ["starter", "pro", "agency"];
 
+/** A stored or reported tier (`starter`, `pro`, `agency`, exactly); anything else, or none, is Starter so a paying store is never locked out. */
+export function tierOrStarter(value: string | null): PlanId {
+  return value !== null && Object.hasOwn(PLAN_RANK, value) ? (value as PlanId) : "starter";
+}
+
 /** The Billing API's `AppPricingInterval` values HUI charges at. */
 export type ShopifyChargeInterval = "EVERY_30_DAYS" | "ANNUAL";
 
@@ -115,15 +120,15 @@ function amountCents(amount: string | null): number | null {
 /**
  * Tier and interval of a charge read from Shopify: by name first (`HUI Pro`, `HUI Pro (annual)`,
  * case and surrounding spaces ignored), so a charge approved at an older price still maps; else by
- * its amount and interval matched against a PLANS price; else Starter, not known, so a paying store
+ * its amount (in USD only) and interval matched against a PLANS price; else Starter, not known, so a paying store
  * is never locked out. The interval is from `EVERY_30_DAYS` / `ANNUAL`, else null.
  */
-export function planFromShopifyCharge(c: { name: string | null; amount: string | null; interval: string | null }): { plan: PlanId; interval: Interval | null; known: boolean } {
+export function planFromShopifyCharge(c: { name: string | null; amount: string | null; currencyCode: string | null; interval: string | null }): { plan: PlanId; interval: Interval | null; known: boolean } {
   const interval: Interval | null = c.interval === "EVERY_30_DAYS" ? "month" : c.interval === "ANNUAL" ? "year" : null;
   const name = (c.name ?? "").trim().toLowerCase();
   const byName = PLAN_IDS.find((id) => name === chargeName(id, "month").toLowerCase() || name === chargeName(id, "year").toLowerCase());
   if (byName) return { plan: byName, interval, known: true };
-  const cents = amountCents(c.amount);
+  const cents = c.currencyCode === "USD" ? amountCents(c.amount) : null;
   const byPrice = interval && cents !== null ? PLAN_IDS.find((id) => (interval === "month" ? PLANS[id].monthlyCents : PLANS[id].annualCents) === cents) : undefined;
   if (byPrice) return { plan: byPrice, interval, known: true };
   return { plan: "starter", interval, known: false };

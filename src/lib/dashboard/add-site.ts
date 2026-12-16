@@ -1,7 +1,7 @@
 import { and, count, eq, not, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { runs, shopifyInstallations, sites } from "@/lib/db/schema";
-import { getAccountEntitlement } from "@/lib/billing/entitlement";
+import { currentAccessSubscription, getAccountEntitlement } from "@/lib/billing/entitlement";
 import { PLANS } from "@/lib/billing/plans";
 import { shopifyLinkedSite, siteLockKey } from "@/lib/billing/site-limit";
 import { BETA_SAMPLE_SIZE, estimateAuditTokens } from "@/lib/audit/estimate";
@@ -101,7 +101,10 @@ export async function addSite(args: {
       if (entitlement.siteLimit !== null && n >= entitlement.siteLimit) {
         return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit } };
       }
-      billedExtra = entitlement.source === "subscription" && entitlement.siteLimit === null && n >= PLANS.agency.includedSites;
+      // Extra sites are billed in Stripe: whenever a live Stripe Agency plan sets the (unlimited) limit,
+      // including the tie with a Shopify Agency charge (source "shopify", Stripe's limit).
+      const stripe = entitlement.siteLimit === null ? await currentAccessSubscription(tx as unknown as Db, user.id) : null;
+      billedExtra = stripe?.plan === "agency" && n >= PLANS.agency.includedSites;
       if (billedExtra && !confirmExtraSite) return { denied: { kind: "denied", reason: "confirm_extra_site" } };
     }
 
