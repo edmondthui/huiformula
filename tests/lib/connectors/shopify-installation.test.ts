@@ -248,6 +248,24 @@ describe("linkShopifyStore", () => {
     expect(await connectionOf(second)).toBeUndefined();
   });
 
+  it("a competing link that lands between the check and the write gets the right copy", async () => {
+    const theirs = await addSite("acc2", "hui-dev-test.example");
+    const realInsert = db.insert.bind(db);
+    vi.spyOn(db, "insert").mockImplementationOnce(((table: Parameters<typeof realInsert>[0]) => ({
+      values: (v: Parameters<ReturnType<typeof realInsert>["values"]>[0]) => ({
+        onConflictDoUpdate: (c: Parameters<ReturnType<ReturnType<typeof realInsert>["values"]>["onConflictDoUpdate"]>[0]) => ({
+          then: (res: (x: unknown) => unknown, rej: (e: unknown) => unknown) =>
+            realInsert(connections)
+              .values({ siteId: theirs, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] })
+              .then(() => realInsert(table).values(v).onConflictDoUpdate(c))
+              .then(res, rej),
+        }),
+      }),
+    })) as unknown as typeof db.insert);
+    expect(await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP })).toEqual({ ok: false, error: STORE_TAKEN_MESSAGE });
+    expect(await connectionOf(siteId)).toBeUndefined();
+  });
+
   it("refuses a site with an active WordPress connection", async () => {
     await db.insert(connections).values({
       siteId,
@@ -318,6 +336,41 @@ describe("uninstall and reinstall", () => {
     // A second delivery changes nothing.
     await markUninstalled(db, SHOP, new Date(at.getTime() + HOUR));
     expect((await installation()).uninstalledAt).toEqual(at);
+  });
+
+  it("a removal dated before the current install changes nothing", async () => {
+    const before = await installation();
+    await markUninstalled(db, SHOP, new Date(now.getTime() - HOUR));
+    expect(await installation()).toEqual(before);
+    expect(await connectionOf(siteId)).toMatchObject({ status: "active" });
+  });
+
+  it("a reinstall stored between the uninstall's read and its write is untouched", async () => {
+    const at = new Date(now.getTime() + DAY);
+    const realUpdate = db.update.bind(db);
+    // The reinstall lands just before the uninstall's write reaches the database.
+    const reinstall = async () => {
+      now = new Date(now.getTime() + 2 * DAY);
+      expect((await save()).ok).toBe(true);
+    };
+    vi.spyOn(db, "update").mockImplementationOnce(((table: Parameters<typeof realUpdate>[0]) => ({
+      set: (v: Parameters<ReturnType<typeof realUpdate>["set"]>[0]) => {
+        const write = (w: Parameters<ReturnType<ReturnType<typeof realUpdate>["set"]>["where"]>[0]) => ({
+          then: (res: (x: unknown) => unknown, rej: (e: unknown) => unknown) =>
+            reinstall().then(() => realUpdate(table).set(v).where(w)).then(res, rej),
+          returning: (r: Record<string, never>) => ({
+            then: (res: (x: unknown) => unknown, rej: (e: unknown) => unknown) =>
+              reinstall().then(() => realUpdate(table).set(v).where(w).returning(r)).then(res, rej),
+          }),
+        });
+        return { where: write };
+      },
+    })) as unknown as typeof db.update);
+    await markUninstalled(db, SHOP, at);
+    const row = await installation();
+    expect(row).toMatchObject({ status: "active", installedAt: now, uninstalledAt: null, billingStatus: "active" });
+    expect(decryptSecret(row.accessEnc, SECRET_CONTEXT.shopifyAccessToken(SHOP))).toBe(shop.store.accessToken);
+    expect(await connectionOf(siteId)).toMatchObject({ status: "active", lastError: null });
   });
 
   it("reinstalling does not reactivate the old link without a store pass", async () => {
@@ -401,10 +454,31 @@ describe("installationWorks and refreshShopifyConnection", () => {
     await db.update(connections).set({ lastCheckedAt: null });
     shop.store.shopInfo.primaryHost = "www.hui-dev-test.example";
     shop.store.shopInfo.name = "HUI Dev Test Renamed";
-    await refreshShopifyConnection(db, siteId, shop.fetch);
+    const checkedAt = new Date(now.getTime() + 1000);
+    await refreshShopifyConnection(db, siteId, shop.fetch, checkedAt);
     expect(shop.graphqlCalls().at(-1)?.operation).toBe("HuiShopRefresh");
     expect(await installation()).toMatchObject({ shopPrimaryHost: "www.hui-dev-test.example", shopName: "HUI Dev Test Renamed" });
-    expect((await connectionOf(siteId)).lastCheckedAt).toBeInstanceOf(Date);
+    expect((await connectionOf(siteId)).lastCheckedAt).toEqual(checkedAt);
+  });
+
+  it("a site linked to WordPress while the check runs is left as it is", async () => {
+    await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
+    const wordpress = {
+      platform: "wordpress" as const,
+      status: "active" as const,
+      shopDomain: null,
+      wpUrl: "https://hui-dev-test.example",
+      wpUser: "hui",
+      secretEnc: "enc",
+      capabilities: ["seo_title" as const],
+      lastCheckedAt: null,
+    };
+    const racing: typeof shop.fetch = async (url, init) => {
+      if (url.includes("/graphql.json")) await db.update(connections).set(wordpress).where(eq(connections.siteId, siteId));
+      return shop.fetch(url, init);
+    };
+    await refreshShopifyConnection(db, siteId, racing, now);
+    expect(await connectionOf(siteId)).toMatchObject(wordpress);
   });
 
   it("a transient error leaves the installation and the connection as they were", async () => {

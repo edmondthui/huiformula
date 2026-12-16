@@ -18,7 +18,7 @@
  * Errors kept or returned pass `sanitizeError` with both tokens; logs carry an error's name
  * and the shop only.
  */
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, lte, ne } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
@@ -283,9 +283,8 @@ export async function unlinkShopifyStore(db: Db, siteId: string, reason?: string
 export async function markUninstalled(db: Db, shop: string, at: Date): Promise<void> {
   const domain = normalizeShop(shop);
   if (!domain) return;
-  const install = await getInstallationRow(db, domain);
-  if (!install || install.status === "uninstalled" || install.installedAt.getTime() > at.getTime()) return;
-  await db
+  // One conditional write: a reinstall stored a moment ago (installed after `at`) is not touched.
+  const changed = await db
     .update(shopifyInstallations)
     .set({
       status: "uninstalled",
@@ -298,7 +297,15 @@ export async function markUninstalled(db: Db, shop: string, at: Date): Promise<v
       uninstalledAt: at,
       updatedAt: new Date(),
     })
-    .where(eq(shopifyInstallations.shopDomain, domain));
+    .where(
+      and(
+        eq(shopifyInstallations.shopDomain, domain),
+        ne(shopifyInstallations.status, "uninstalled"),
+        lte(shopifyInstallations.installedAt, at),
+      ),
+    )
+    .returning({ shopDomain: shopifyInstallations.shopDomain });
+  if (changed.length === 0) return;
   const linked = await db
     .select({ siteId: connections.siteId })
     .from(connections)
@@ -372,9 +379,18 @@ export async function refreshShopifyConnection(
     })
     .where(and(eq(shopifyInstallations.shopDomain, shop), eq(shopifyInstallations.status, "active")));
   const capabilities = shopifyCapabilities(parseScopes(install.scopes ?? ""));
-  await db
+  // Still this store's live link: the site may have been relinked or disconnected meanwhile.
+  const touched = await db
     .update(connections)
-    .set({ lastCheckedAt: new Date(), capabilities })
-    .where(and(eq(connections.siteId, siteId), eq(connections.status, "active")));
-  await keepAllowedAutoTypes(db, siteId);
+    .set({ lastCheckedAt: now, capabilities })
+    .where(
+      and(
+        eq(connections.siteId, siteId),
+        eq(connections.platform, "shopify"),
+        eq(connections.shopDomain, shop),
+        eq(connections.status, "active"),
+      ),
+    )
+    .returning({ siteId: connections.siteId });
+  if (touched.length > 0) await keepAllowedAutoTypes(db, siteId);
 }

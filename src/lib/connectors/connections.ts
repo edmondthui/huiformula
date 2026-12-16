@@ -329,7 +329,7 @@ export async function refreshConnection(
   const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
   if (!row) return null;
   if (row.platform === "shopify" && row.status === "active") {
-    // Loaded on use: the Shopify module itself builds on this one.
+    // Dynamic on purpose: a static import would make a cycle (shopify-installation imports this module).
     const { refreshShopifyConnection } = await import("./shopify-installation");
     await refreshShopifyConnection(db, siteId, fetch);
     return getConnectionSummary(db, siteId);
