@@ -27,7 +27,7 @@ export interface RobotsInfo {
 }
 
 export interface Connector {
-  platform: "wordpress" | "manual";
+  platform: "wordpress" | "shopify" | "manual";
   supports(type: ChangeType, target?: ChangeTarget): boolean;
   resolve(url: string): Promise<ChangeTarget>;
   read(type: ChangeType, target: ChangeTarget): Promise<ReadResult>;

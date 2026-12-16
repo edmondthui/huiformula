@@ -61,9 +61,17 @@ export const CHANGE_STATUSES = [
 ] as const;
 export type ChangeStatus = (typeof CHANGE_STATUSES)[number];
 
+/** How an item is applied: by the WordPress or Shopify connector, or by the owner by hand. */
+export type ItemMode = "wordpress" | "shopify" | "manual";
+export const APPLY_MODES = ["wordpress", "shopify"] as const;
+export type ApplyMode = (typeof APPLY_MODES)[number];
+export function isApplyMode(mode: ItemMode): mode is ApplyMode {
+  return (APPLY_MODES as readonly string[]).includes(mode);
+}
+
 export interface ChangeTarget {
   url: string;
-  objectType: "post" | "page" | "site" | null;
+  objectType: "post" | "page" | "site" | "product" | "collection" | "article" | null;
   objectId: number | null;
   imageSrc?: string;
   linkHref?: string;

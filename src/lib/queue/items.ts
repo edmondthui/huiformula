@@ -28,7 +28,7 @@ import { normalizeValue } from "@/lib/connectors/values";
 import { TEXT_LIMIT } from "@/lib/connectors/wordpress";
 import type { Db } from "@/lib/db/client";
 import { changeItems } from "@/lib/db/schema";
-import { NEVER_AUTO, targetKey, type ChangeStatus, type ChangeTarget, type ChangeType } from "./types";
+import { NEVER_AUTO, targetKey, type ChangeStatus, type ChangeTarget, type ChangeType, type ItemMode } from "./types";
 
 export interface ProposalDraft {
   siteId: string;
@@ -349,13 +349,13 @@ export async function approvePendingOfType(
   type: ChangeType,
   userId: string,
   seen?: { id: string; at: SeenAt }[],
-): Promise<{ id: string; mode: "wordpress" | "manual" }[]> {
+): Promise<{ id: string; mode: ItemMode }[]> {
   if (NEVER_AUTO.includes(type)) return [];
   const now = new Date();
   const set = { status: "approved" as const, approvedBy: userId, approvedAt: now, updatedAt: now, error: null };
   const pendingOfType = and(eq(changeItems.siteId, siteId), eq(changeItems.type, type), eq(changeItems.status, "pending"));
   if (!seen) return db.update(changeItems).set(set).where(pendingOfType).returning({ id: changeItems.id, mode: changeItems.mode });
-  const approved: { id: string; mode: "wordpress" | "manual" }[] = [];
+  const approved: { id: string; mode: ItemMode }[] = [];
   const done = new Set<string>();
   for (const { id, at } of seen) {
     if (done.has(id)) continue;

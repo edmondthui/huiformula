@@ -9,7 +9,7 @@ import { createTestDb } from "../../helpers/db";
 
 const {
   account, aiCredentials, articleCapUses, articleTopics, articles, interviewMessages, siteWritingProfiles, auditReports, billingCustomers, changeItems, connections, dailyReadouts, findings,
-  freeAuditClaims, gscConnections, gscDailyTotals, gscWindows, pageChanges, pageSnapshots, pageState, runSteps, runs, session,
+  freeAuditClaims, shopifyInstallations, shopifyWebhookEvents, gscConnections, gscDailyTotals, gscWindows, pageChanges, pageSnapshots, pageState, runSteps, runs, session,
   siteSettings, sites, subscriptions, user, verification, waitlist,
 } = schema;
 
@@ -105,6 +105,24 @@ describe("deleteAccount", () => {
     expect((await db.select().from(sites)).every((s) => s.accountId === "bob")).toBe(true);
     expect((await db.select().from(waitlist)).map((w) => w.email)).toEqual(["BOB@EXAMPLE.COM"]);
     expect((await db.select().from(freeAuditClaims)).map((c) => c.userId)).toEqual(["bob"]);
+  });
+
+  it("deletes the installation and webhook events for the account's shop", async () => {
+    const { site: a } = await seedUser("alice");
+    const { site: b } = await seedUser("bob");
+    const mk = (shop: string) => ({ shopDomain: shop, appId: "app", status: "active" as const, installedAt: new Date(), accessEnc: "x" });
+    await db.insert(shopifyInstallations).values([mk("alice-shop.myshopify.com"), mk("bob-shop.myshopify.com")]);
+    await db.insert(shopifyWebhookEvents).values([
+      { id: "w1", topic: "app/uninstalled", shopDomain: "alice-shop.myshopify.com" },
+      { id: "w2", topic: "app/uninstalled", shopDomain: "bob-shop.myshopify.com" },
+    ]);
+    await db.update(connections).set({ platform: "shopify", shopDomain: "alice-shop.myshopify.com", secretEnc: "" }).where(eq(connections.siteId, a.id));
+    await db.update(connections).set({ platform: "shopify", shopDomain: "bob-shop.myshopify.com", secretEnc: "" }).where(eq(connections.siteId, b.id));
+
+    await deleteAccount(db, "alice", { fetch: google(), stripe: null });
+
+    expect((await db.select().from(shopifyInstallations)).map((r) => r.shopDomain)).toEqual(["bob-shop.myshopify.com"]);
+    expect((await db.select().from(shopifyWebhookEvents)).map((r) => r.id)).toEqual(["w2"]);
   });
 
   it("revokes the user's Search Console token at Google, but not one another user's site shares", async () => {

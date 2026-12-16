@@ -306,7 +306,7 @@ async function siteContext(siteUrl: string, findings: SourceFinding[], connector
 
   const titleUrls = [...new Set(findings.filter((f) => f.code === "TITLE_LENGTH" && f.url).map((f) => f.url!))];
   if (titleUrls.length > 0 && connector.platform === "wordpress" && connector.supports("seo_template")) {
-    const objectTypes = new Map<string, "post" | "page" | "site" | null>();
+    const objectTypes = new Map<string, ChangeTarget["objectType"]>();
     for (const url of titleUrls.slice(0, MAX_TEMPLATE_LOOKUPS)) {
       try {
         objectTypes.set(url, (await connector.resolve(url)).objectType);

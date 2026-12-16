@@ -4,7 +4,7 @@
  * 2. Cancels any live Stripe subscription immediately. This one does block: deleting the account
  *    while Stripe keeps charging would be worse than asking the user to try again.
  * 3. Deletes, in one transaction, every row the user owns: their sites and everything hanging off
- *    them, BYOK keys, WordPress and Search Console connections, article data (with the monthly
+ *    them, BYOK keys, WordPress, Shopify (installation and webhook ids) and Search Console connections, article data (with the monthly
  *    article cap's records), free audit claims, the waitlist row for their email, verification
  *    tokens, sessions, accounts and the user.
  *
@@ -42,6 +42,8 @@ import {
   runSteps,
   runs,
   session,
+  shopifyInstallations,
+  shopifyWebhookEvents,
   siteSettings,
   siteWritingProfiles,
   sites,
@@ -175,6 +177,17 @@ export async function deleteAccount(db: Db, userId: string, deps: DeleteAccountD
       await tx.delete(gscConnections).where(inArray(gscConnections.siteId, siteIds));
       await tx.delete(gscDailyTotals).where(inArray(gscDailyTotals.siteId, siteIds));
       await tx.delete(gscWindows).where(inArray(gscWindows.siteId, siteIds));
+      // The account's stores: drop each installation (its tokens) and its webhook ids. HUI cannot
+      // uninstall the app from the store itself.
+      const shops = (
+        await tx.select({ shop: connections.shopDomain }).from(connections).where(and(inArray(connections.siteId, siteIds), eq(connections.platform, "shopify")))
+      )
+        .map((c) => c.shop)
+        .filter((s): s is string => !!s);
+      if (shops.length > 0) {
+        await tx.delete(shopifyWebhookEvents).where(inArray(shopifyWebhookEvents.shopDomain, shops));
+        await tx.delete(shopifyInstallations).where(inArray(shopifyInstallations.shopDomain, shops));
+      }
       await tx.delete(connections).where(inArray(connections.siteId, siteIds));
       await tx.delete(siteSettings).where(inArray(siteSettings.siteId, siteIds));
       await tx.delete(runs).where(inArray(runs.siteId, siteIds));

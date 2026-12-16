@@ -47,7 +47,7 @@ export type ConnectResult =
   | { ok: false; error: string };
 
 export interface ConnectionSummary {
-  platform: "wordpress";
+  platform: "wordpress" | "shopify";
   status: "active" | "error" | "disconnected";
   wpUrl: string;
   wpUser: string;

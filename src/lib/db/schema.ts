@@ -19,7 +19,7 @@ import type { Interval, PlanId } from "@/lib/billing/plans";
 import type { ProviderId } from "@/lib/ai/providers";
 import type { Intent, TopicKind, TopicStatus } from "@/lib/topics/types";
 import type { ArticleStatus } from "@/lib/articles/types";
-import type { ChangeStatus, ChangeTarget, ChangeType } from "@/lib/queue/types";
+import type { ChangeStatus, ChangeTarget, ChangeType, ItemMode } from "@/lib/queue/types";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -468,25 +468,70 @@ export const aiCredentials = pgTable("ai_credentials", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const connections = pgTable("connections", {
-  id: id(),
-  siteId: uuid("site_id")
-    .notNull()
-    .unique()
-    .references(() => sites.id),
-  platform: text("platform").$type<"wordpress">().notNull(),
-  status: text("status").$type<"active" | "error" | "disconnected">().notNull(),
-  wpUrl: text("wp_url").notNull(),
-  wpUser: text("wp_user").notNull(),
-  /** Application Password encrypted with encryptSecret; never returned to the client. */
-  secretEnc: text("secret_enc").notNull(),
-  pluginVersion: text("plugin_version"),
-  seoPlugin: text("seo_plugin").$type<"yoast" | "rankmath" | "aioseo" | "none">(),
-  capabilities: jsonb("capabilities").$type<ChangeType[]>().notNull(),
-  lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+/** One row per Shopify store that has installed the app; the tokens live here, not on `connections`. */
+export const shopifyInstallations = pgTable("shopify_installations", {
+  shopDomain: text("shop_domain").primaryKey(),
+  shopGid: text("shop_gid"),
+  shopName: text("shop_name"),
+  shopPrimaryHost: text("shop_primary_host"),
+  /** The client id that issued the tokens. */
+  appId: text("app_id").notNull(),
+  /** Comma-joined, exactly as Shopify returns it. */
+  scopes: text("scopes"),
+  status: text("status").$type<"active" | "error" | "uninstalled">().notNull(),
+  /** Access token encrypted with `SECRET_CONTEXT.shopifyAccessToken`; never returned to the client. */
+  accessEnc: text("access_enc").notNull().default(""),
+  /** Refresh token encrypted with `SECRET_CONTEXT.shopifyRefreshToken`. */
+  refreshEnc: text("refresh_enc"),
+  tokenExpiresAt: timestamp("token_expires_at", { withTimezone: true }),
+  refreshExpiresAt: timestamp("refresh_expires_at", { withTimezone: true }),
+  installedAt: timestamp("installed_at", { withTimezone: true }).notNull(),
+  uninstalledAt: timestamp("uninstalled_at", { withTimezone: true }),
   lastError: text("last_error"),
-  createdAt: createdAt(),
+  billingPlan: text("billing_plan"),
+  billingStatus: text("billing_status").$type<"active" | "none">().notNull().default("none"),
+  billingCheckedAt: timestamp("billing_checked_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Webhook ids already handled (`X-Shopify-Webhook-Id`), so a redelivery is acknowledged once. */
+export const shopifyWebhookEvents = pgTable("shopify_webhook_events", {
+  id: text("id").primaryKey(),
+  topic: text("topic").notNull(),
+  shopDomain: text("shop_domain").notNull(),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const connections = pgTable(
+  "connections",
+  {
+    id: id(),
+    siteId: uuid("site_id")
+      .notNull()
+      .unique()
+      .references(() => sites.id),
+    platform: text("platform").$type<"wordpress" | "shopify">().notNull(),
+    status: text("status").$type<"active" | "error" | "disconnected">().notNull(),
+    wpUrl: text("wp_url").notNull().default(""),
+    wpUser: text("wp_user").notNull().default(""),
+    /** Application Password encrypted with encryptSecret; never returned to the client. Empty for Shopify (its tokens live on the installation). */
+    secretEnc: text("secret_enc").notNull(),
+    pluginVersion: text("plugin_version"),
+    seoPlugin: text("seo_plugin").$type<"yoast" | "rankmath" | "aioseo" | "none">(),
+    capabilities: jsonb("capabilities").$type<ChangeType[]>().notNull(),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    shopDomain: text("shop_domain"),
+    connectedAt: timestamp("connected_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    // One live Shopify connection per store.
+    uniqueIndex("connections_shop_uq")
+      .on(t.shopDomain)
+      .where(sql`platform = 'shopify' and status <> 'disconnected'`),
+  ],
+);
 
 export const changeItems = pgTable(
   "change_items",
@@ -504,7 +549,7 @@ export const changeItems = pgTable(
     findingCode: text("finding_code"),
     sourceRunId: uuid("source_run_id").references(() => runs.id),
     status: text("status").$type<ChangeStatus>().notNull().default("pending"),
-    mode: text("mode").$type<"wordpress" | "manual">().notNull(),
+    mode: text("mode").$type<ItemMode>().notNull(),
     auto: boolean("auto").notNull().default(false),
     preChangeValue: text("pre_change_value"),
     appliedValue: text("applied_value"),
@@ -531,6 +576,8 @@ export const siteSettings = pgTable("site_settings", {
     .primaryKey()
     .references(() => sites.id),
   autoTypes: jsonb("auto_types").$type<ChangeType[]>().notNull().default([]),
+  /** Password of a password-protected Shopify storefront, encrypted with `SECRET_CONTEXT.storefrontPassword`. */
+  storefrontPasswordEnc: text("storefront_password_enc"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -602,14 +649,14 @@ export const articles = pgTable(
     brief: jsonb("brief").$type<unknown>(),
     checklist: jsonb("checklist").$type<unknown>(),
     runId: uuid("run_id").references((): AnyPgColumn => runs.id),
-    wpPostId: integer("wp_post_id"),
+    wpPostId: bigint("wp_post_id", { mode: "number" }),
     wpPostUrl: text("wp_post_url"),
     /** User-visible failure text: fixed copy only. */
     error: text("error"),
     /** Set when writing starts; the monthly article cap counts these. */
     countsTowardCapAt: timestamp("counts_toward_cap_at", { withTimezone: true }),
     readyToWriteAt: timestamp("ready_to_write_at", { withTimezone: true }),
-    categoryId: integer("category_id"),
+    categoryId: bigint("category_id", { mode: "number" }),
     publishNote: text("publish_note"),
     /**
      * When the article first entered `publishing` since it was last published; kept through a

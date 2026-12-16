@@ -40,6 +40,12 @@ export const SECRET_CONTEXT = {
   wpPassword: (siteId: string) => `connections:secret_enc:${siteId}`,
   /** `gsc_connections.refresh_token_enc` (one row per site). */
   gscRefreshToken: (siteId: string) => `gsc_connections:refresh_token_enc:${siteId}`,
+  /** `shopify_installations.access_enc` (one row per shop). */
+  shopifyAccessToken: (shopDomain: string) => `shopify_installations:access_enc:${shopDomain}`,
+  /** `shopify_installations.refresh_enc` (one row per shop). */
+  shopifyRefreshToken: (shopDomain: string) => `shopify_installations:refresh_enc:${shopDomain}`,
+  /** `site_settings.storefront_password_enc` (one row per site). */
+  storefrontPassword: (siteId: string) => `site_settings:storefront_password_enc:${siteId}`,
 } as const;
 
 function decodeKey(encoded: string, envName: string): Buffer {

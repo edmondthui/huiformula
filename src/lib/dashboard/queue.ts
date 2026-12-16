@@ -28,6 +28,7 @@ import {
   type ChangeStatus,
   type ChangeTarget,
   type ChangeType,
+  type ItemMode,
 } from "@/lib/queue/types";
 
 export const PAGE_SIZE = 50;
@@ -65,7 +66,7 @@ export interface QueueItemView {
   typeLabel: string;
   status: ChangeStatus;
   statusLabel: string;
-  mode: "wordpress" | "manual";
+  mode: ItemMode;
   auto: boolean;
   /** The page's address; null for a whole-site change. */
   pageUrl: string | null;

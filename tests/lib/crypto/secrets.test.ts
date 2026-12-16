@@ -175,3 +175,23 @@ describe("maskSecret", () => {
     expect(maskSecret("short")).toBe("••••");
   });
 });
+
+describe("shopify contexts", () => {
+  it("an access-token blob does not open with the refresh-token context", () => {
+    const blob = encryptSecret("shpat_x", SECRET_CONTEXT.shopifyAccessToken("hui-dev-test.myshopify.com"));
+    expect(decryptSecret(blob, SECRET_CONTEXT.shopifyAccessToken("hui-dev-test.myshopify.com"))).toBe("shpat_x");
+    expect(() => decryptSecret(blob, SECRET_CONTEXT.shopifyRefreshToken("hui-dev-test.myshopify.com"))).toThrow("Failed to decrypt secret");
+  });
+
+  it("a WordPress-context blob does not open with a Shopify context", () => {
+    const blob = encryptSecret("pw", SECRET_CONTEXT.wpPassword("site-1"));
+    expect(() => decryptSecret(blob, SECRET_CONTEXT.shopifyAccessToken("hui-dev-test.myshopify.com"))).toThrow("Failed to decrypt secret");
+    expect(() => decryptSecret(blob, SECRET_CONTEXT.storefrontPassword("site-1"))).toThrow("Failed to decrypt secret");
+  });
+
+  it("context strings are exact", () => {
+    expect(SECRET_CONTEXT.shopifyAccessToken("s.myshopify.com")).toBe("shopify_installations:access_enc:s.myshopify.com");
+    expect(SECRET_CONTEXT.shopifyRefreshToken("s.myshopify.com")).toBe("shopify_installations:refresh_enc:s.myshopify.com");
+    expect(SECRET_CONTEXT.storefrontPassword("site-1")).toBe("site_settings:storefront_password_enc:site-1");
+  });
+});

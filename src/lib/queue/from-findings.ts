@@ -31,7 +31,7 @@ export interface DraftSite {
   /** The connector can change SEO title templates. */
   templates?: boolean;
   /** WordPress object type of TITLE_LENGTH pages (from `connector.resolve`). */
-  objectTypes?: ReadonlyMap<string, "post" | "page" | "site" | null>;
+  objectTypes?: ReadonlyMap<string, ChangeTarget["objectType"]>;
 }
 
 export interface DraftSpec {

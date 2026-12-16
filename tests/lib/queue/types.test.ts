@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CHANGE_TYPES,
+  isApplyMode,
   NEVER_AUTO,
   SITE_WIDE,
   siteTarget,
@@ -70,5 +71,18 @@ describe("targetKey (expanded selectors)", () => {
     expect(
       targetKey({ url: "u", objectType: "page", objectId: 3, linkHref: "/b", sectionHeading: "H" }),
     ).toBe("page:3|link:/b|sec:H");
+  });
+});
+
+describe("shopify targets and modes", () => {
+  it("keys product and article targets", () => {
+    expect(targetKey({ url: "u", objectType: "product", objectId: 812, imageSrc: "/a.jpg" })).toBe("product:812|img:/a.jpg");
+    expect(targetKey({ url: "u", objectType: "article", objectId: 77 })).toBe("article:77");
+  });
+
+  it("only wordpress and shopify are apply modes", () => {
+    expect(isApplyMode("manual")).toBe(false);
+    expect(isApplyMode("shopify")).toBe(true);
+    expect(isApplyMode("wordpress")).toBe(true);
   });
 });
