@@ -214,6 +214,29 @@ describe("ArticleReview", () => {
     ]);
   });
 
+  it("a Shopify site shows the Blog picker and Approve", async () => {
+    const blogs = [{ id: 901, name: "News" }, { id: 902, name: "Plush care" }];
+    render(<ArticleReview siteId="s1" view={view({ platform: "shopify", categoryId: 902 })} categoryPicker={<CategorySelect platform="shopify" categories={blogs} categoryId={902} />} />);
+    const picker = screen.getByRole("combobox", { name: "Blog" }) as HTMLSelectElement;
+    expect(picker.value).toBe("902");
+    expect([...picker.options].map((o) => [o.value, o.text])).toEqual([
+      ["", "Your store's first blog"],
+      ["901", "News"],
+      ["902", "Plush care"],
+    ]);
+    expect(screen.queryByRole("combobox", { name: "Category" })).toBeNull();
+    expect(screen.queryByText(/WordPress/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(actions.approve).toHaveBeenCalledWith("s1", "a1", expect.anything()));
+  });
+
+  it("Unpublish on a Shopify site says it hides the post", () => {
+    show({ status: "published", platform: "shopify", onWordPress: true, wpPostUrl: "https://shop.example/blogs/news/clean-a-plush" });
+    expect(screen.getByRole("button", { name: "Unpublish" })).toBeTruthy();
+    expect(screen.getByText("Hides the post in Shopify. HUI never deletes it; you can delete it there.")).toBeTruthy();
+    expect(screen.queryByText(/WordPress/)).toBeNull();
+  });
+
   it("renders the review while the categories are still loading, keeping the chosen category", () => {
     const never = new Promise<never>(() => {});
     function Pending(): null {

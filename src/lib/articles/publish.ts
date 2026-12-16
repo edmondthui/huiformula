@@ -5,6 +5,10 @@
  * `ready` (the article stays `published` until that has happened). Sites HUI can't publish to are
  * marked published (and unpublished) by the owner.
  *
+ * On Shopify the post is a blog article: one published hidden carries the `hidden` note, and
+ * Unpublish hides the article (never deletes it) and leaves the `unpublished` note saying where
+ * the hidden copy is.
+ *
  * A Shopify publish (and Retry meta) needs the store's HUI plan in Shopify to be active, or a beta
  * owner (`shopifyWriteAllowed`), checked before anything is sent to Shopify. Unpublish is not
  * gated: it only takes HUI's own article out of view.
@@ -93,6 +97,11 @@ async function writeMeta(
     console.warn("publish: meta description not written", err instanceof Error ? err.name : "unknown");
     return "failed";
   }
+}
+
+/** The note on a published article: a hidden Shopify article says where to find it; otherwise none. */
+function postedNote(platform: WritePlatform, postStatus: string | null): string | null {
+  return postStatus === "draft" ? publishCopy(platform).hidden : null;
 }
 
 async function markPartial(db: Db, articleId: string): Promise<void> {
@@ -186,16 +195,17 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
   }
 
   const now = new Date();
+  const postStatus = made.status ?? status;
   const stored = await db
     .update(articles)
     .set({
       status: "published",
       wpPostId: made.id,
       wpPostUrl: httpUrl(made.link),
-      wpPostStatus: made.status ?? status,
+      wpPostStatus: postStatus,
       publishStartedAt: null,
       error: null,
-      publishNote: null,
+      publishNote: postedNote(platform, postStatus),
       updatedAt: now,
     })
     .where(and(eq(articles.id, articleId), eq(articles.status, "publishing")))
@@ -221,7 +231,15 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
  */
 export async function retryPublishMeta(db: Db, articleId: string, connector: Connector): Promise<"published" | "partial" | "failed"> {
   const [row] = await db
-    .select({ siteId: articles.siteId, status: articles.status, wpPostId: articles.wpPostId, wpPostUrl: articles.wpPostUrl, metaDescription: articles.metaDescription, publishNote: articles.publishNote })
+    .select({
+      siteId: articles.siteId,
+      status: articles.status,
+      wpPostId: articles.wpPostId,
+      wpPostUrl: articles.wpPostUrl,
+      wpPostStatus: articles.wpPostStatus,
+      metaDescription: articles.metaDescription,
+      publishNote: articles.publishNote,
+    })
     .from(articles)
     .where(eq(articles.id, articleId));
   if (!row || row.status !== "published" || row.wpPostId === null) return "failed";
@@ -239,14 +257,14 @@ export async function retryPublishMeta(db: Db, articleId: string, connector: Con
   if (outcome === "failed") return "partial";
   await db
     .update(articles)
-    .set({ publishNote: null, updatedAt: new Date() })
+    .set({ publishNote: postedNote(platform, row.wpPostStatus), updatedAt: new Date() })
     .where(and(eq(articles.id, articleId), eq(articles.status, "published"), eq(articles.publishNote, PARTIAL_PUBLISH_COPY)));
   return "published";
 }
 
 /**
- * Unpublish (WordPress): moves the post to the trash, then the article back to `ready` with the
- * post cleared. A post already deleted or trashed in WordPress: `was_gone`, with a note saying so.
+ * Unpublish: moves the WordPress post to the trash (a Shopify article is hidden instead), then
+ * the article back to `ready` with the post cleared. A post already deleted or trashed in WordPress: `was_gone`, with a note saying so.
  * A post whose status the owner changed there (draft, private, …) is still trashed, with a note.
  * A refusal keeps the article `published` with the error; a transient failure is thrown.
  */
@@ -276,7 +294,8 @@ export async function unpublishArticle(db: Db, articleId: string, connector: Con
       outcome = "gone";
     } else {
       outcome = await connector.trashPost(postId);
-      if (outcome === "trashed" && live !== undefined && row.wpPostStatus !== null && live !== row.wpPostStatus) changedTo = live;
+      // A hidden Shopify article gets its own note below; the changed-status note is WordPress's.
+      if (outcome === "trashed" && copy.unpublished === null && live !== undefined && row.wpPostStatus !== null && live !== row.wpPostStatus) changedTo = live;
     }
   } catch (err) {
     if (err instanceof ConnectorError && !err.transient) return keepPublished(await shownError(db, row.siteId, platform, err, copy.unpublishFailed));
@@ -290,7 +309,7 @@ export async function unpublishArticle(db: Db, articleId: string, connector: Con
       wpPostUrl: null,
       wpPostStatus: null,
       error: null,
-      publishNote: outcome === "gone" ? copy.gone : changedTo !== null ? changedPostNote(changedTo) : null,
+      publishNote: outcome === "gone" ? copy.gone : changedTo !== null ? changedPostNote(changedTo) : copy.unpublished,
       updatedAt: new Date(),
     })
     .where(stillPublished);

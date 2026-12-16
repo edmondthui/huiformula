@@ -70,3 +70,45 @@ export function changedPostNote(status: string): string {
 
 /** Writing an article for an improve topic: HUI cannot rewrite existing pages yet. */
 export const IMPROVE_NOT_YET_COPY = "HUI can't rewrite existing pages yet. This topic is saved for when it can.";
+
+/** The article page's words for where an article is published, by the site's platform (a site HUI can't publish to reads as WordPress). */
+export interface ArticlePageCopy {
+  /** The Edit form's picker: its label and its empty choice. */
+  pickerLabel: string;
+  pickerDefault: string;
+  /** Beside Unpublish. */
+  unpublishHelp: string;
+  /** While the article is `publishing`. */
+  publishing: string;
+  /** Flashes after an action (`?q=`). */
+  flashPublishing: string;
+  flashNotConnected: string;
+  flashUnpublishing: string;
+  flashNotUnpublishable: string;
+}
+
+const WORDPRESS_ARTICLE_PAGE_COPY: ArticlePageCopy = {
+  pickerLabel: "Category",
+  pickerDefault: "WordPress's default category",
+  unpublishHelp: "Moves the post to WordPress's trash, where you can restore it.",
+  publishing: "Publishing to WordPress…",
+  flashPublishing: "HUI is publishing your article to WordPress.",
+  flashNotConnected: "HUI isn't connected to WordPress for this site. Connect it in Settings, then approve the article.",
+  flashUnpublishing: "HUI is moving the post to WordPress's trash. Refresh in a moment to see it done.",
+  flashNotUnpublishable: "This article isn't published on WordPress.",
+};
+
+const SHOPIFY_ARTICLE_PAGE_COPY: ArticlePageCopy = {
+  pickerLabel: "Blog",
+  pickerDefault: "Your store's first blog",
+  unpublishHelp: "Hides the post in Shopify. HUI never deletes it; you can delete it there.",
+  publishing: "Publishing to Shopify…",
+  flashPublishing: "HUI is publishing your article to your Shopify blog.",
+  flashNotConnected: "HUI isn't connected to Shopify for this site. Open HUI from Apps in your Shopify admin to reconnect, then approve the article.",
+  flashUnpublishing: "HUI is hiding the post in Shopify. Refresh in a moment to see it done.",
+  flashNotUnpublishable: "This article isn't published on Shopify.",
+};
+
+export function articlePageCopy(platform: "wordpress" | "shopify" | "manual"): ArticlePageCopy {
+  return platform === "shopify" ? SHOPIFY_ARTICLE_PAGE_COPY : WORDPRESS_ARTICLE_PAGE_COPY;
+}

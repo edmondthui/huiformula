@@ -43,18 +43,29 @@ export interface Connector {
    * renamed); `defaultName` is null when WordPress didn't say. AI term proposals use only these.
    */
   categories?(): Promise<{ names: string[]; defaultName: string | null }>;
-  /** The site's categories with their ids, for the article Edit form's category picker. */
+  /** The site's categories with their ids (Shopify: its blogs), for the article Edit form's picker. */
   categoryOptions?(): Promise<{ id: number; name: string }[]>;
-  /** Creates a post as the connected user; `categoryId: null` leaves it in the site's default category. */
+  /**
+   * Creates a post as the connected user; `categoryId: null` leaves it in the site's default
+   * category. Shopify: a blog article in that blog (null = the store's first blog), hidden unless
+   * `status` is `publish`.
+   */
   createPost?(input: NewPost): Promise<{ id: number; link: string; status?: string }>;
   /**
    * Posts (any status but trash) with this slug: how a publish finds a post an earlier attempt
    * created, so it never creates a second one. `dateGmt` is null when WordPress didn't give one.
+   * Shopify: articles with exactly this handle, `dateGmt` from their `createdAt`.
    */
   findPostBySlug?(slug: string): Promise<{ id: number; link: string; title: string; dateGmt: Date | null }[]>;
-  /** A post's WordPress status (`publish`, `draft`, `private`, `trash`, …); null when it no longer exists. */
+  /**
+   * A post's WordPress status (`publish`, `draft`, `private`, `trash`, …); null when it no longer
+   * exists. Shopify: `publish` (visible) or `draft` (hidden).
+   */
   postStatus?(id: number): Promise<string | null>;
-  /** Moves a post to the site's trash (recoverable there); `"gone"` when it was already deleted or trashed. */
+  /**
+   * Moves a post to the site's trash (recoverable there); `"gone"` when it was already deleted or
+   * trashed. Shopify has no trash: the article is hidden and its handle moved aside, never deleted.
+   */
   trashPost?(id: number): Promise<"trashed" | "gone">;
 }
 

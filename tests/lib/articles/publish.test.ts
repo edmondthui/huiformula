@@ -14,6 +14,8 @@ import {
 import { PARTIAL_PUBLISH_COPY } from "@/lib/articles/types";
 import { manualConnector } from "@/lib/connectors/manual";
 import { publishCopy } from "@/lib/connectors/platform-copy";
+import { shopifyCapabilities, shopifyConnector } from "@/lib/connectors/shopify";
+import { shopifyClient } from "@/lib/connectors/shopify-client";
 import type { Connector } from "@/lib/connectors/types";
 import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/connectors/wordpress";
 import { FORBIDDEN_MESSAGE } from "@/lib/connectors/wp-client";
@@ -21,6 +23,7 @@ import type { Db } from "@/lib/db/client";
 import type { ChangeTarget } from "@/lib/queue/types";
 import { articleTopics, articles, connections, shopifyInstallations, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
+import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 import { fakeWordPress } from "../../helpers/fake-wp";
 
 let db: Db;
@@ -86,7 +89,7 @@ describe("publishArticle on Shopify", () => {
     const { c, writes } = shopify();
     const id = await addArticle("publishing");
     expect(await publishArticle(db, id, c)).toBe("published");
-    expect(await article(id)).toMatchObject({ status: "published", wpPostId: 900, wpPostUrl: "https://shop.example/blogs/news/wash-a-plush", publishNote: null });
+    expect(await article(id)).toMatchObject({ status: "published", wpPostId: 900, wpPostUrl: "https://shop.example/blogs/news/wash-a-plush", publishNote: publishCopy("shopify").hidden });
     expect(writes).toEqual([
       {
         type: "meta_description",
@@ -102,6 +105,128 @@ describe("publishArticle on Shopify", () => {
     expect(await publishArticle(db, id, c)).toBe("failed");
     expect((await article(id)).error).toBe(publishCopy("shopify").notConnected);
     expect((await article(id)).error).toContain("Shopify");
+  });
+});
+
+describe("publishing to a Shopify blog", () => {
+  const SCOPES = ["write_products", "write_content", "write_files"];
+  let shop: FakeShopify;
+  let c: Connector;
+
+  beforeEach(async () => {
+    await linkStore("active");
+    shop = fakeShopify();
+    shop.addBlog({ id: 901, title: "News", handle: "news" });
+    c = shopifyConnector(
+      { shopDomain: shop.store.shop, primaryHost: "shop.example", shopName: "Snack Plush", scopes: SCOPES, capabilities: shopifyCapabilities(SCOPES) },
+      shopifyClient({ shopDomain: shop.store.shop, getToken: async () => shop.store.accessToken, fetch: shop.fetch, sleep: async () => undefined }),
+    );
+  });
+
+  const creates = () => shop.graphqlCalls().filter((call) => call.operation === "HuiArticleCreate");
+
+  it("publishes as a hidden article and sets the meta description metafield", async () => {
+    const id = await addArticle("ready");
+    await startPublishing(db, siteId, id);
+    expect(await publishArticle(db, id, c)).toBe("published");
+    const [made] = shop.articles();
+    expect(made).toMatchObject({ title: "Wash a plush", handle: "wash-a-plush", isPublished: false, body: "<p>Body</p>" });
+    expect(made.metafields["global.description_tag"]).toBe("How to wash a plush.");
+    expect(await article(id)).toMatchObject({
+      status: "published",
+      wpPostId: made.id,
+      wpPostUrl: "https://shop.example/blogs/news/wash-a-plush",
+      wpPostStatus: "draft",
+      publishNote: "Saved as a hidden blog post. Find it in Shopify under Content → Blog posts.",
+    });
+  });
+
+  it("a visible publish has no note", async () => {
+    await db.update(sites).set({ articlePublishStatus: "publish" }).where(eq(sites.id, siteId));
+    const id = await addArticle("publishing");
+    expect(await publishArticle(db, id, c)).toBe("published");
+    expect(shop.articles()[0].isPublished).toBe(true);
+    expect(await article(id)).toMatchObject({ wpPostStatus: "publish", publishNote: null });
+  });
+
+  it("a retry adopts the article the first attempt created", async () => {
+    // Shopify saves the article, then the reply is an INTERNAL_SERVER_ERROR with no data.
+    shop.store.lostReplies.HuiArticleCreate = 1;
+    const id = await addArticle("ready");
+    await startPublishing(db, siteId, id);
+    await expect(publishArticle(db, id, c)).rejects.toMatchObject({ transient: true });
+    expect(shop.articles()).toHaveLength(1);
+    expect((await article(id)).status).toBe("publishing");
+
+    expect(await publishArticle(db, id, c)).toBe("published");
+    expect(shop.articles()).toHaveLength(1);
+    expect(creates()).toHaveLength(1);
+    const [made] = shop.articles();
+    expect(await article(id)).toMatchObject({ status: "published", wpPostId: made.id, wpPostUrl: "https://shop.example/blogs/news/wash-a-plush" });
+    expect(made.metafields["global.description_tag"]).toBe("How to wash a plush.");
+  });
+
+  it("a merchant's older article with the same handle is never adopted", async () => {
+    shop.addObject({ type: "article", id: 71, handle: "wash-a-plush", blog: "news", title: "Wash a plush", createdAt: "2025-01-01T00:00:00Z" });
+    const id = await addArticle("ready");
+    await startPublishing(db, siteId, id);
+    expect(await publishArticle(db, id, c)).toBe("published");
+    expect(creates()).toHaveLength(1);
+    const row = await article(id);
+    expect(row.wpPostId).not.toBe(71);
+    expect(row.wpPostUrl).toBe("https://shop.example/blogs/news/wash-a-plush-1");
+    expect(shop.store.objects.get("gid://shopify/Article/71")).toMatchObject({ handle: "wash-a-plush", metafields: {} });
+  });
+
+  it("article created but meta failed stays published with the partial note, and Retry writes only the metafield", async () => {
+    shop.store.userErrors.HuiMetafieldsSet = [{ field: ["metafields"], message: "Metafields are locked" }];
+    const id = await addArticle("publishing");
+    expect(await publishArticle(db, id, c)).toBe("partial");
+    expect(await article(id)).toMatchObject({ status: "published", publishNote: PARTIAL_PUBLISH_COPY });
+
+    delete shop.store.userErrors.HuiMetafieldsSet;
+    const before = shop.graphqlCalls().length;
+    expect(await retryPublishMeta(db, id, c)).toBe("published");
+    const sent = shop.graphqlCalls().slice(before).filter((call) => /^\s*mutation\b/.test(call.document ?? ""));
+    expect(sent.map((call) => call.operation)).toEqual(["HuiMetafieldsSet"]);
+    expect(creates()).toHaveLength(1);
+    expect(shop.articles()[0].metafields["global.description_tag"]).toBe("How to wash a plush.");
+    // Still hidden: the hidden note comes back once the partial one is cleared.
+    expect((await article(id)).publishNote).toBe(publishCopy("shopify").hidden);
+  });
+
+  it("unpublish returns the article to ready with the hidden-copy note", async () => {
+    const id = await addArticle("publishing");
+    await publishArticle(db, id, c);
+    const [made] = shop.articles();
+    expect(await unpublishArticle(db, id, c)).toBe("unpublished");
+    expect(made).toMatchObject({ isPublished: false, handle: `wash-a-plush-removed-${made.id}` });
+    expect(shop.articles()).toHaveLength(1);
+    expect(shop.graphqlCalls().some((call) => /articleDelete/.test(call.document ?? ""))).toBe(false);
+    expect(await article(id)).toMatchObject({
+      status: "ready",
+      wpPostId: null,
+      wpPostUrl: null,
+      publishNote: "Hidden in Shopify. The hidden copy stays under Content → Blog posts; delete it there if you don't want it.",
+    });
+  });
+
+  it("unpublish of an article deleted in Shopify says it was already removed", async () => {
+    const id = await addArticle("published", { wpPostId: 1_072_830_519_999, wpPostStatus: "draft" });
+    expect(await unpublishArticle(db, id, c)).toBe("was_gone");
+    expect((await article(id)).publishNote).toBe(publishCopy("shopify").gone);
+  });
+
+  it("a 13-digit article id survives the round trip to the database", async () => {
+    const id = await addArticle("publishing");
+    await publishArticle(db, id, c);
+    const [made] = shop.articles();
+    expect(String(made.id)).toHaveLength(13);
+    const row = await article(id);
+    expect(row.wpPostId).toBe(made.id);
+    expect(typeof row.wpPostId).toBe("number");
+    expect(await unpublishArticle(db, id, c)).toBe("unpublished");
+    expect(shop.graphqlCalls().find((call) => call.operation === "HuiArticleHide")!.variables!.id).toBe(`gid://shopify/Article/${made.id}`);
   });
 });
 

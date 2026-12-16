@@ -18,6 +18,7 @@ import {
 } from "@/app/(app)/sites/[siteId]/articles/[articleId]/actions";
 import { CategoryFallback } from "@/components/site/article-category-picker";
 import { ARTICLE_STATUS_BADGE } from "@/components/site/article-status";
+import { articlePageCopy } from "@/lib/articles/copy";
 import { PARTIAL_PUBLISH_COPY } from "@/lib/articles/types";
 import type { ArticleView } from "@/lib/dashboard/article";
 
@@ -157,7 +158,7 @@ export function ArticleReview({ siteId, view, categoryPicker }: { siteId: string
           {view.error}
         </Notice>
       ) : null}
-      {/* A publish that went back to ready, or an unpublish that didn't go through: WordPress's reason. */}
+      {/* A publish that went back to ready, or an unpublish that didn't go through: the platform's reason. */}
       {!failed && view.error ? (
         <Notice role="alert" tone="danger">
           {view.error}
@@ -197,7 +198,7 @@ export function ArticleReview({ siteId, view, categoryPicker }: { siteId: string
           {view.onWordPress ? (
             <>
               <ActionButton action={unpublish.bind(null, siteId, view.id)}>Unpublish</ActionButton>
-              <span className="text-sm text-fog-400">Moves the post to WordPress&apos;s trash, where you can restore it.</span>
+              <span className="text-sm text-fog-400">{articlePageCopy(view.platform).unpublishHelp}</span>
             </>
           ) : (
             <ActionButton action={markUnpublished.bind(null, siteId, view.id)}>Mark as unpublished</ActionButton>

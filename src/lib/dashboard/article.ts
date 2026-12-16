@@ -50,14 +50,14 @@ export interface ArticleView {
   html: string | null;
   brief: Brief | null;
   checklist: ChecklistItem[] | null;
-  /** Fixed copy, or (after a refused publish/unpublish) WordPress's refusal as the connector words it, scrubbed. */
+  /** Fixed copy, or (after a refused publish/unpublish) the platform's refusal as the connector words it, scrubbed. */
   error: string | null;
   publishNote: string | null;
-  /** The WordPress post's link: http(s) only, else null. */
+  /** The post's link (WordPress post or Shopify blog article): http(s) only, else null. */
   wpPostUrl: string | null;
-  /** HUI created a WordPress post for it (so Unpublish, not Mark as unpublished). */
+  /** HUI created the post itself, on WordPress or Shopify (so Unpublish, not Mark as unpublished). */
   onWordPress: boolean;
-  /** The category chosen in Edit; null = WordPress's default. */
+  /** The category (Shopify: blog) chosen in Edit; null = WordPress's default category, or the store's first blog. */
   categoryId: number | null;
   platform: "wordpress" | "shopify" | "manual";
 }
@@ -150,13 +150,13 @@ export async function buildArticleView(db: Db, siteId: string, articleId: string
   };
 }
 
-/** How long the Edit form's picker waits for WordPress's categories (the client's own limit is 20 s). */
+/** How long the Edit form's picker waits for the site's categories or blogs (the client's own limit is 20 s). */
 export const CATEGORIES_TIMEOUT_MS = 5_000;
 
 /**
- * The site's WordPress categories for the Edit form's picker; null for a site HUI can't publish to,
- * or when WordPress didn't answer within CATEGORIES_TIMEOUT_MS (the picker is then left out and
- * the chosen category, or WordPress's default, is kept).
+ * The site's WordPress categories (Shopify: its blogs) for the Edit form's picker; null for a site
+ * HUI can't publish to, or when the site didn't answer within CATEGORIES_TIMEOUT_MS (the picker is
+ * then left out and the chosen one, or the default, is kept).
  */
 export async function articleCategories(
   db: Db,

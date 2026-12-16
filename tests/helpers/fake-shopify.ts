@@ -7,7 +7,8 @@ import type { FetchLike } from "@/lib/crawl/safe-fetch";
  *
  * Built in: the connector's handle lookups, SEO metafield reads, `metafieldsSet` and
  * `metafieldsDelete` (see `registerConnectorOperations`); body reads and updates, product media
- * and `fileUpdate` (see `registerContentOperations`).
+ * and `fileUpdate` (see `registerContentOperations`); blogs, article create / lookup / hide (see
+ * `registerArticleOperations`). There is no `articleDelete` handler: HUI never sends one.
  *
  * The Partner API (`https://partners.shopify.com/<partner id>/api/2026-10/graphql.json`) is
  * answered too, for the billing check: `store.partner` holds its token, the app and each
@@ -86,6 +87,20 @@ export interface FakeObject {
   body: string;
   /** A product's media, in order. */
   media: FakeMedia[];
+  /** An article's title, creation time (ISO), visibility, summary HTML and author name. */
+  title: string;
+  createdAt: string;
+  isPublished: boolean;
+  summary: string | null;
+  author: string | null;
+}
+
+/** One of the store's blogs. */
+export interface FakeBlog {
+  id: number;
+  gid: string;
+  title: string;
+  handle: string;
 }
 
 /** One media file of a product. `url` is null for media that isn't an image (a video, a 3D model). */
@@ -122,6 +137,15 @@ export interface FakeStore {
   userErrors: Record<string, FakeUserError[]>;
   /** Products, collections, pages and articles, by gid. */
   objects: Map<string, FakeObject>;
+  /** The store's blogs, in the order they were added. */
+  blogs: FakeBlog[];
+  /** The id the next `articleCreate` gives its article (13 digits, as real Shopify ids are). */
+  nextArticleId: number;
+  /**
+   * Operations whose next replies are lost, by name: the handler runs (the store changes) and the
+   * reply is `INTERNAL_SERVER_ERROR` with no data, as when Shopify saved it but failed answering.
+   */
+  lostReplies: Record<string, number>;
   /** What the store keeps of a body it is sent (a store that changes HTML on save); null keeps it as sent. */
   bodyFilter: ((html: string) => string) | null;
   /** What `shop { … }` answers (`HuiShopIdentity`, `HuiShopCheck`, `HuiShopRefresh`). */
@@ -183,6 +207,9 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     },
     userErrors: {},
     objects: new Map<string, FakeObject>(),
+    blogs: [],
+    nextArticleId: 1_072_830_519_001,
+    lostReplies: {},
     bodyFilter: null,
     shopInfo: {
       id: "gid://shopify/Shop/1",
@@ -287,6 +314,14 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
       call,
       userErrors: (name && store.userErrors[name]) || [],
     });
+    if (name && (store.lostReplies[name] ?? 0) > 0) {
+      store.lostReplies[name] -= 1;
+      return json(200, {
+        data: null,
+        errors: [{ message: "Internal error. Looks like something went wrong on our end.", extensions: { code: "INTERNAL_SERVER_ERROR" } }],
+        extensions: { cost: cost(true) },
+      });
+    }
     return json(200, { data, extensions: { cost: cost(true) } });
   }
 
@@ -369,6 +404,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
   registerConnectorOperations(handlers);
   registerContentOperations(handlers);
   registerShopOperations(handlers);
+  registerArticleOperations(handlers);
 
   return {
     fetch,
@@ -376,7 +412,18 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     store,
     json,
     /** Adds a product, collection, page or article (an article needs its blog's handle). */
-    addObject: (o: { type: FakeObjectType; id: number; handle: string; blog?: string; metafields?: Record<string, string>; body?: string; media?: FakeMedia[] }): FakeObject => {
+    addObject: (o: {
+      type: FakeObjectType;
+      id: number;
+      handle: string;
+      blog?: string;
+      metafields?: Record<string, string>;
+      body?: string;
+      media?: FakeMedia[];
+      title?: string;
+      createdAt?: string;
+      isPublished?: boolean;
+    }): FakeObject => {
       const object: FakeObject = {
         gid: `gid://shopify/${GID_TYPE[o.type]}/${o.id}`,
         type: o.type,
@@ -386,10 +433,23 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
         metafields: { ...o.metafields },
         body: o.body ?? "",
         media: (o.media ?? []).map((m) => ({ ...m })),
+        title: o.title ?? o.handle,
+        createdAt: o.createdAt ?? new Date().toISOString(),
+        isPublished: o.isPublished ?? true,
+        summary: null,
+        author: null,
       };
       store.objects.set(object.gid, object);
       return object;
     },
+    /** Adds a blog (`gid://shopify/Blog/<id>`). */
+    addBlog: (b: { id: number; title: string; handle: string }): FakeBlog => {
+      const blog = { ...b, gid: `gid://shopify/Blog/${b.id}` };
+      store.blogs.push(blog);
+      return blog;
+    },
+    /** The store's articles (in insertion order). */
+    articles: () => [...store.objects.values()].filter((o) => o.type === "article"),
     /** Registers (or replaces) the answer to one GraphQL operation, by its name. */
     on: (operation: string, handler: FakeOperationHandler) => {
       handlers.set(operation, handler);
@@ -561,6 +621,102 @@ function registerContentOperations(handlers: Map<string, FakeOperationHandler>):
       if (typeof f.alt === "string") found[i]!.alt = f.alt;
     });
     return { fileUpdate: { files: found.map((m) => ({ id: m!.id, alt: m!.alt })), userErrors: [] } };
+  });
+}
+
+/**
+ * Blogs and HUI's own articles: the blog list for the picker, `articleCreate`, the lookup by
+ * handle a publish uses to adopt an article an earlier attempt created, an article's state, and
+ * `articleUpdate` hiding one (visibility and handle only). Handles are unique within a blog:
+ * `articleCreate` with a taken handle gets the next free `-<n>` one, `articleUpdate` to a taken
+ * handle is a `TAKEN` user error.
+ */
+function registerArticleOperations(handlers: Map<string, FakeOperationHandler>): void {
+  const record = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+  const articleIn = (store: FakeStore, id: unknown): FakeObject | null => {
+    const o = store.objects.get(String(id));
+    return o && o.type === "article" ? o : null;
+  };
+  const taken = (store: FakeStore, blog: string, handle: string, except: string | null) =>
+    [...store.objects.values()].some((o) => o.type === "article" && o.blog === blog && o.handle === handle && o.gid !== except);
+
+  handlers.set("HuiBlogs", (ctx) => {
+    if (!/blogs\(first: 50, sortKey: ID\)/.test(ctx.call.document ?? "")) throw new Error("fake Shopify: HuiBlogs must ask for the first 50 blogs by id");
+    const nodes = [...ctx.store.blogs].sort((a, b) => a.id - b.id).slice(0, 50).map((b) => ({ id: b.gid, title: b.title, handle: b.handle }));
+    return { blogs: { nodes } };
+  });
+
+  handlers.set("HuiArticleCreate", (ctx) => {
+    const refused = (userErrors: FakeUserError[]) => ({ articleCreate: { article: null, userErrors } });
+    if (ctx.userErrors.length > 0) return refused(ctx.userErrors);
+    const allowed = ["blogId", "title", "body", "handle", "summary", "author", "isPublished"];
+    const input = record(ctx.variables.article);
+    if (Object.keys(ctx.variables).some((k) => k !== "article") || Object.keys(input).some((k) => !allowed.includes(k))) {
+      throw new Error("fake Shopify: articleCreate was called with fields HUI doesn't send");
+    }
+    const blog = ctx.store.blogs.find((b) => b.gid === input.blogId);
+    if (!blog) return refused([{ field: ["article", "blogId"], message: "Blog does not exist" }]);
+    const author = record(input.author);
+    if (typeof author.name !== "string" || author.name === "") return refused([{ field: ["article", "author"], message: "Author can't be blank" }]);
+    if (typeof input.title !== "string" || input.title === "") return refused([{ field: ["article", "title"], message: "Title can't be blank" }]);
+    const wanted = typeof input.handle === "string" && input.handle !== "" ? input.handle : input.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    let handle = wanted;
+    for (let n = 1; taken(ctx.store, blog.handle, handle, null); n += 1) handle = `${wanted}-${n}`;
+    const id = ctx.store.nextArticleId++;
+    const o: FakeObject = {
+      gid: `gid://shopify/Article/${id}`,
+      type: "article",
+      id,
+      handle,
+      blog: blog.handle,
+      metafields: {},
+      body: typeof input.body === "string" ? input.body : "",
+      media: [],
+      title: input.title,
+      createdAt: new Date().toISOString(),
+      isPublished: input.isPublished === true,
+      summary: typeof input.summary === "string" ? input.summary : null,
+      author: author.name,
+    };
+    ctx.store.objects.set(o.gid, o);
+    return { articleCreate: { article: { id: o.gid, handle: o.handle, isPublished: o.isPublished, blog: { handle: blog.handle } }, userErrors: [] } };
+  });
+
+  handlers.set("HuiArticlesBySlug", (ctx) => ({
+    articles: {
+      nodes: byHandleQuery(ctx.store, "article", ctx.variables.query, 10).map((o) => ({
+        id: o.gid,
+        handle: o.handle,
+        title: o.title,
+        createdAt: o.createdAt,
+        blog: { handle: o.blog },
+      })),
+    },
+  }));
+
+  handlers.set("HuiArticleState", (ctx) => {
+    const o = articleIn(ctx.store, ctx.variables.id);
+    return { article: o ? { id: o.gid, handle: o.handle, isPublished: o.isPublished } : null };
+  });
+
+  handlers.set("HuiArticleHide", (ctx) => {
+    const refused = (userErrors: FakeUserError[]) => ({ articleUpdate: { article: null, userErrors } });
+    if (ctx.userErrors.length > 0) return refused(ctx.userErrors);
+    const input = record(ctx.variables.article);
+    if (!(ctx.call.document ?? "").includes("articleUpdate(id: $id, article: $article)") || Object.keys(ctx.variables).some((k) => k !== "id" && k !== "article")) {
+      throw new Error("fake Shopify: articleUpdate was called with arguments the 2026-10 schema doesn't have");
+    }
+    if (Object.keys(input).some((k) => !["isPublished", "handle", "redirectNewHandle"].includes(k))) {
+      throw new Error("fake Shopify: hiding an article sent fields other than isPublished, handle and redirectNewHandle");
+    }
+    const o = articleIn(ctx.store, ctx.variables.id);
+    if (!o) return refused([{ field: ["id"], message: "Article does not exist" }]);
+    if (typeof input.handle === "string" && taken(ctx.store, o.blog ?? "", input.handle, o.gid)) {
+      return refused([{ field: ["article", "handle"], message: "Handle has already been taken" }]);
+    }
+    if (typeof input.handle === "string") o.handle = input.handle;
+    if (typeof input.isPublished === "boolean") o.isPublished = input.isPublished;
+    return { articleUpdate: { article: { id: o.gid, handle: o.handle, isPublished: o.isPublished }, userErrors: [] } };
   });
 }
 

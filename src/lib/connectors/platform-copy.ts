@@ -52,8 +52,9 @@ export function connectionStoppedMessage(p: WritePlatform): string {
 }
 
 export type PublishCopy = { [K in keyof typeof PUBLISH_COPY]: string } & {
-  /** Note shown when an unpublished article is hidden, not removed; null where the platform has no such state. */
+  /** Note on an article published hidden (not visible yet); null where the platform has no such note. */
   hidden: string | null;
+  /** Note after Unpublish when the post is hidden, not removed; null where it goes to a trash instead. */
   unpublished: string | null;
   /** An article that can't be published because the store has no HUI plan yet; null where billing isn't the platform's. */
   planNeeded: string | null;
@@ -68,8 +69,8 @@ const SHOPIFY_PUBLISH_COPY: PublishCopy = {
   failed: "HUI couldn't publish this article to Shopify. Approve it again to retry.",
   stuck: "Publishing didn't finish. Check your Shopify blog for this post before you approve it again.",
   unpublishFailed: "HUI couldn't hide this blog post in Shopify. Try again.",
-  hidden: null,
-  unpublished: null,
+  hidden: "Saved as a hidden blog post. Find it in Shopify under Content → Blog posts.",
+  unpublished: "Hidden in Shopify. The hidden copy stays under Content → Blog posts; delete it there if you don't want it.",
   planNeeded: "This store has no HUI plan yet. Choose a plan in Shopify, then try again.",
 };
 
