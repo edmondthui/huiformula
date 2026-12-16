@@ -165,6 +165,16 @@ describe("decisions", () => {
   });
 });
 
+describe("restoring an improve topic whose page is taken", () => {
+  it("restore and accept go back with page_taken and leave the topic rejected", async () => {
+    const a = await make({ kind: "improve", targetUrl: "https://example.com/blog/x", targetKey: "example.com/blog/x", status: "rejected" });
+    await make({ kind: "improve", targetUrl: "https://example.com/blog/x", targetKey: "example.com/blog/x", queryKey: "plush wash", targetQuery: "plush wash" });
+    await expect(restoreTopic(siteId, a)).rejects.toThrow(articles("page_taken"));
+    await expect(acceptTopic(siteId, a)).rejects.toThrow(articles("page_taken"));
+    expect(await topic(a)).toMatchObject({ status: "rejected" });
+  });
+});
+
 describe("addTopic", () => {
   it("adds an accepted manual topic", async () => {
     await expect(addTopic(siteId, form({ title: "Best plush toys", targetQuery: "best plush toys", intent: "commercial" }))).rejects.toThrow(
@@ -180,6 +190,22 @@ describe("addTopic", () => {
       articles("promoted"),
     );
     expect(await topic(id)).toMatchObject({ status: "accepted", title: "Plush cleaning" });
+  });
+
+  it("promoting an improve topic flashes promoted_improve", async () => {
+    await make({ kind: "improve", targetUrl: "https://example.com/blog/x", targetKey: "example.com/blog/x" });
+    await expect(addTopic(siteId, form({ title: "Plush cleaning", targetQuery: "How to clean a plush", intent: "informational" }))).rejects.toThrow(
+      articles("promoted_improve"),
+    );
+  });
+
+  it("promoting a rejected improve topic whose page is taken flashes page_taken", async () => {
+    const id = await make({ kind: "improve", targetUrl: "https://example.com/blog/x", targetKey: "example.com/blog/x", status: "rejected" });
+    await make({ kind: "improve", targetUrl: "https://example.com/blog/x", targetKey: "example.com/blog/x", queryKey: "plush wash", targetQuery: "plush wash" });
+    await expect(addTopic(siteId, form({ title: "Plush cleaning", targetQuery: "How to clean a plush", intent: "informational" }))).rejects.toThrow(
+      articles("page_taken"),
+    );
+    expect(await topic(id)).toMatchObject({ status: "rejected" });
   });
 
   it("keeps the filters sent with the form", async () => {

@@ -8,3 +8,8 @@ export const TOPICS_FAILED_COPY: Record<Exclude<TopicsOutcome, "ran">, string> =
   budget_hit: "Topic suggestions stopped at their token budget. Try again.",
   failed: "Topic suggestions didn't finish. Try again.",
 };
+
+/** A rejected improve topic cannot come back while another live suggestion improves its page. */
+export const PAGE_TAKEN_COPY = "Another suggestion already improves this page.";
+/** The owner typed a query an improve topic already covers: that topic was accepted, kind kept. */
+export const PROMOTED_IMPROVE_COPY = "A page on your site already covers this search. HUI saved it as an improvement to that page.";

@@ -45,23 +45,44 @@ describe("setTopicStatus", () => {
   it("accept/reject/restore set status and decidedAt", async () => {
     const id = await make();
     const t1 = new Date("2026-12-14T10:00:00Z");
-    expect(await setTopicStatus(db, siteId, id, "accepted", t1)).toBe(true);
+    expect(await setTopicStatus(db, siteId, id, "accepted", t1)).toBe("ok");
     expect(await topic(id)).toMatchObject({ status: "accepted", decidedAt: t1, updatedAt: t1 });
 
     const t2 = new Date("2026-12-14T11:00:00Z");
-    expect(await setTopicStatus(db, siteId, id, "rejected", t2)).toBe(true);
+    expect(await setTopicStatus(db, siteId, id, "rejected", t2)).toBe("ok");
     expect(await topic(id)).toMatchObject({ status: "rejected", decidedAt: t2, updatedAt: t2 });
 
     const t3 = new Date("2026-12-14T12:00:00Z");
-    expect(await setTopicStatus(db, siteId, id, "suggested", t3)).toBe(true);
+    expect(await setTopicStatus(db, siteId, id, "suggested", t3)).toBe("ok");
     expect(await topic(id)).toMatchObject({ status: "suggested", decidedAt: null, updatedAt: t3 });
   });
 
   it("ignores a topic of another site", async () => {
     const theirs = await make({ siteId: otherSiteId });
-    expect(await setTopicStatus(db, siteId, theirs, "accepted")).toBe(false);
+    expect(await setTopicStatus(db, siteId, theirs, "accepted")).toBe("not_found");
     expect(await setTopicIntent(db, siteId, theirs, "commercial")).toBe(false);
     expect(await topic(theirs)).toMatchObject({ status: "suggested", intent: "informational", intentEdited: false, decidedAt: null });
+  });
+});
+
+describe("setTopicStatus on improve topics (one live improve topic per page)", () => {
+  const improve = (over: Partial<typeof articleTopics.$inferInsert> = {}) =>
+    make({ kind: "improve", targetUrl: "https://shop.example/blog/x", targetKey: "shop.example/blog/x", ...over });
+
+  it("restoring a rejected improve topic whose page another live topic improves does not throw and keeps it rejected", async () => {
+    const a = await improve({ status: "rejected", decidedAt: new Date("2026-01-01T00:00:00Z") });
+    const b = await improve({ queryKey: "plush wash", targetQuery: "plush wash" });
+    expect(await setTopicStatus(db, siteId, a, "suggested")).toBe("page_taken");
+    expect(await setTopicStatus(db, siteId, a, "accepted")).toBe("page_taken");
+    expect(await topic(a)).toMatchObject({ status: "rejected" });
+    expect(await topic(b)).toMatchObject({ status: "suggested" });
+  });
+
+  it("restoring a rejected improve topic is fine when no other live topic improves the page", async () => {
+    const a = await improve({ status: "rejected" });
+    await improve({ queryKey: "plush wash", targetQuery: "plush wash", status: "rejected" });
+    expect(await setTopicStatus(db, siteId, a, "suggested")).toBe("ok");
+    expect(await topic(a)).toMatchObject({ status: "suggested" });
   });
 });
 
@@ -115,6 +136,21 @@ describe("addManualTopic", () => {
       source: "ai",
     });
     expect(rows[0].decidedAt!.getTime()).toBeGreaterThan(new Date("2026-01-01T00:00:00Z").getTime());
+  });
+
+  it("promoting an improve topic keeps its kind and says so", async () => {
+    const id = await make({ kind: "improve", targetUrl: "https://shop.example/blog/x", targetKey: "shop.example/blog/x" });
+    const res = await addManualTopic(db, siteId, { title: "Clean a plush", targetQuery: "how to clean a plush", intent: "informational" });
+    expect(res).toEqual({ ok: true, id, promoted: true, improve: true });
+    expect(await topic(id)).toMatchObject({ kind: "improve", status: "accepted", title: "Clean a plush" });
+  });
+
+  it("promoting a rejected improve topic whose page another live topic improves returns page_taken", async () => {
+    const id = await make({ kind: "improve", targetUrl: "https://shop.example/blog/x", targetKey: "shop.example/blog/x", status: "rejected" });
+    await make({ kind: "improve", targetUrl: "https://shop.example/blog/x", targetKey: "shop.example/blog/x", queryKey: "plush wash", targetQuery: "plush wash" });
+    const res = await addManualTopic(db, siteId, { title: "Clean a plush", targetQuery: "how to clean a plush", intent: "informational" });
+    expect(res).toEqual({ ok: false, reason: "page_taken" });
+    expect(await topic(id)).toMatchObject({ status: "rejected", title: "How to clean a plush" });
   });
 
   it("the same query on another site is a separate topic", async () => {

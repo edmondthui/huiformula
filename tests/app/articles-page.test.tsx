@@ -288,6 +288,8 @@ describe("Articles page", () => {
     ["not_started", "That didn't start. Try again.", true],
     ["added", "Topic added.", false],
     ["promoted", "That topic already existed. It's now accepted with your changes.", false],
+    ["promoted_improve", "A page on your site already covers this search. HUI saved it as an improvement to that page.", false],
+    ["page_taken", "Another suggestion already improves this page.", true],
     ["invalid", "Give the topic a title and a search query.", true],
     ["too_long", "Keep the title under 120 characters and the query under 100.", true],
     ["accepted", "Topic accepted.", false],

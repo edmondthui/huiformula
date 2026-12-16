@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { AutoRefresh } from "@/components/site/auto-refresh";
 import { Spinner } from "@/components/site/run-now-button";
 import { IMPROVE_NOT_YET_COPY } from "@/lib/articles/copy";
+import { PAGE_TAKEN_COPY, PROMOTED_IMPROVE_COPY } from "@/lib/topics/copy";
 import { TopicRow } from "@/components/site/topic-row";
 import { addTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
 import { loadTopicsView, parseSuggestingSince, parseTopicFilters, parseTopicLimit, TOPIC_PAGE, TOPIC_PAGE_MAX, topicsRunFinishedSince, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
@@ -26,6 +27,8 @@ const FLASH: Record<string, { text: string; error?: boolean }> = {
   not_started: { text: "That didn't start. Try again.", error: true },
   added: { text: "Topic added." },
   promoted: { text: "That topic already existed. It's now accepted with your changes." },
+  promoted_improve: { text: PROMOTED_IMPROVE_COPY },
+  page_taken: { text: PAGE_TAKEN_COPY, error: true },
   invalid: { text: "Give the topic a title and a search query.", error: true },
   too_long: { text: "Keep the title under 120 characters and the query under 100.", error: true },
   accepted: { text: "Topic accepted." },

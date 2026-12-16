@@ -78,8 +78,9 @@ async function requireTopic(siteId: string, topicId: unknown): Promise<string> {
 async function decide(siteId: string, topicId: string, status: TopicStatus, q: string, filters?: ArticleFilters): Promise<never> {
   await requirePaidOwner(siteId, true);
   const id = await requireTopic(siteId, topicId);
-  if (!(await setTopicStatus(db, siteId, id, status))) notFound();
-  back(siteId, filters, q);
+  const res = await setTopicStatus(db, siteId, id, status);
+  if (res === "not_found") notFound();
+  back(siteId, filters, res === "page_taken" ? "page_taken" : q);
 }
 
 export async function acceptTopic(siteId: string, topicId: string, filters?: ArticleFilters): Promise<void> {
@@ -117,7 +118,8 @@ const field = (formData: FormData, name: string): string | undefined => {
 /**
  * Adds a topic typed by the owner (form fields `title`, `targetQuery`, `intent`; optional
  * `filterIntent` / `filterStatus` / `filterLimit` carry the tab's filters). An existing topic with the same query
- * is moved to accepted instead (`q=promoted`).
+ * is moved to accepted instead (`q=promoted`, or `q=promoted_improve` when it is an improve topic;
+ * `q=page_taken` when that rejected improve topic's page is already taken).
  */
 export async function addTopic(siteId: string, formData: FormData): Promise<void> {
   await requirePaidOwner(siteId, true);
@@ -129,7 +131,7 @@ export async function addTopic(siteId: string, formData: FormData): Promise<void
   if (title === undefined || targetQuery === undefined || !isIntent(intent)) back(siteId, filters, "invalid");
   const res = await addManualTopic(db, siteId, { title, targetQuery, intent });
   if (!res.ok) back(siteId, filters, res.reason);
-  back(siteId, filters, res.promoted ? "promoted" : "added");
+  back(siteId, filters, res.improve ? "promoted_improve" : res.promoted ? "promoted" : "added");
 }
 
 /**
