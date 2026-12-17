@@ -1,9 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { randomBytes } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FetchLike } from "@/lib/crawl/safe-fetch";
+import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { billingCustomers, sites, subscriptions } from "@/lib/db/schema";
+import { billingCustomers, connections, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
+import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
 
-const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null, configured: true }));
+const state = vi.hoisted(() => ({
+  db: null as unknown,
+  user: null as { id: string; email: string; emailVerified: boolean } | null,
+  configured: true,
+  fetch: null as unknown,
+}));
 const stripe = vi.hoisted(() => ({
   customers: { create: vi.fn(), list: vi.fn() },
   subscriptions: { list: vi.fn(), retrieve: vi.fn(), update: vi.fn() },
@@ -16,13 +25,17 @@ vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); } }));
+vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@/lib/crawl/safe-fetch")>();
+  return { ...orig, safeFetch: ((url, init) => (state.fetch as FetchLike)(url, init)) as FetchLike };
+});
 vi.mock("@/lib/billing/stripe", () => ({
   getStripe: () => stripe,
   getPriceIdsByLookupKey: (keys: string[]) => prices(keys),
   isBillingConfigured: () => state.configured,
 }));
 
-import { changePlan, openBillingPortal, startCheckout } from "@/app/billing/actions";
+import { changePlan, choosePlan, openBillingPortal, startCheckout } from "@/app/billing/actions";
 
 const LOCKED = { timeout: 5_000, maxNetworkRetries: 0 };
 const EXPAND = { expand: ["items.data.price.product", "discounts"] };
@@ -185,8 +198,8 @@ describe("openBillingPortal", () => {
     await expect(openBillingPortal()).rejects.toThrow("REDIRECT:/sign-in?next=/dashboard/billing");
   });
 
-  it("no Stripe customer yet goes to /pricing", async () => {
-    await expect(openBillingPortal()).rejects.toThrow("REDIRECT:/pricing");
+  it("no Stripe customer goes to the billing page, never /pricing", async () => {
+    await expect(openBillingPortal()).rejects.toThrow(/^REDIRECT:\/dashboard\/billing$/);
     expect(stripe.billingPortal.sessions.create).not.toHaveBeenCalled();
   });
 
@@ -517,7 +530,7 @@ describe("changePlan", () => {
   it("an account without a subscription (not the owner of any) can't change one", async () => {
     await db.insert(billingCustomers).values({ accountId: "other", stripeCustomerId: "cus_other" });
     await db.insert(subscriptions).values({ id: "sub_other", accountId: "other", status: "active", plan: "pro", interval: "month" });
-    await expect(changePlan(form("agency", "year"))).rejects.toThrow("REDIRECT:/pricing");
+    await expect(changePlan(form("agency", "year"))).rejects.toThrow(/^REDIRECT:\/dashboard\/billing$/);
     expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
     expect(stripe.subscriptions.update).not.toHaveBeenCalled();
   });
@@ -537,5 +550,200 @@ describe("changePlan", () => {
     await expect(changePlan(form("agency", "year"))).rejects.toThrow("REDIRECT:/sign-in?next=/dashboard/billing");
     expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
     expect(stripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("choosing a plan routes to Stripe or to a Shopify charge", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  const SHOP_B = "hui-dev-test-b.myshopify.com";
+  let shop: FakeShopify;
+  let shopB: FakeShopify;
+
+  /** Every Stripe call throws: the Shopify route must never reach Stripe. */
+  const forbidStripe = () => {
+    const boom = () => { throw new Error("Stripe must not be called"); };
+    for (const group of [stripe.customers, stripe.subscriptions, stripe.coupons, stripe.checkout.sessions, stripe.billingPortal.sessions]) {
+      for (const fn of Object.values(group)) (fn as ReturnType<typeof vi.fn>).mockImplementation(boom);
+    }
+    prices.mockImplementation(boom);
+  };
+  const stripeCalls = () =>
+    [stripe.customers, stripe.subscriptions, stripe.coupons, stripe.checkout.sessions, stripe.billingPortal.sessions]
+      .flatMap((g) => Object.values(g))
+      .reduce((n, fn) => n + (fn as ReturnType<typeof vi.fn>).mock.calls.length, prices.mock.calls.length);
+
+  async function install(fake: FakeShopify, over: Partial<typeof shopifyInstallations.$inferInsert> = {}): Promise<void> {
+    const s = fake.store.shop;
+    await db.insert(shopifyInstallations).values({
+      shopDomain: s,
+      shopName: s === SHOP ? "Store A" : "Store B",
+      appId: fake.store.clientId,
+      scopes: fake.store.scope,
+      status: "active",
+      installedAt: new Date("2026-12-01T00:00:00Z"),
+      accessEnc: encryptSecret(fake.store.accessToken, SECRET_CONTEXT.shopifyAccessToken(s)),
+      refreshEnc: encryptSecret(fake.store.refreshToken, SECRET_CONTEXT.shopifyRefreshToken(s)),
+      tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+      refreshExpiresAt: new Date(Date.now() + 80 * 86_400_000),
+      ...over,
+    });
+  }
+  async function linkedSite(domain: string, shopDomain: string, createdAt: Date): Promise<void> {
+    const [row] = await db.insert(sites).values({ accountId: "acct", url: `https://${domain}/`, domain }).returning();
+    await db.insert(connections).values({ siteId: row.id, platform: "shopify", status: "active", shopDomain, secretEnc: "", capabilities: [], createdAt });
+  }
+  const choose = (fields: Record<string, string>) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.set(k, v);
+    return choosePlan(f);
+  };
+  const created = (fake: FakeShopify) => fake.billingCalls("HuiAppSubscriptionCreate");
+
+  beforeEach(async () => {
+    vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
+    shop = fakeShopify();
+    shopB = fakeShopify({ shop: SHOP_B });
+    vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
+    state.fetch = ((url, init) => (new URL(url).host === SHOP_B ? shopB.fetch(url, init) : shop.fetch(url, init))) as FetchLike;
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("a Shopify-route account choosing Pro is sent to Shopify's confirmation URL and Stripe is never called", async () => {
+    forbidStripe();
+    await install(shop);
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    const err = await choose({ plan: "pro", interval: "year" }).then(() => null, (e: Error) => e);
+    expect(err?.message).toMatch(/^REDIRECT:https:\/\//);
+    const url = err!.message.slice("REDIRECT:".length);
+    expect(new URL(url).hostname === "admin.shopify.com" || new URL(url).hostname === SHOP).toBe(true);
+    expect(created(shop)).toHaveLength(1);
+    expect(created(shop)[0]!.variables).toMatchObject({ name: "HUI Pro (annual)", returnUrl: `https://huiformula.com/api/shopify/billing/return?shop=${SHOP}` });
+    expect(stripeCalls()).toBe(0);
+  });
+
+  it("a Stripe-route account reaches Checkout as before", async () => {
+    await expect(choose({ plan: "pro", interval: "month" })).rejects.toThrow("REDIRECT:https://checkout.stripe.com/c/pay/cs_1");
+    expect(stripe.checkout.sessions.create.mock.calls[0]![0].line_items).toEqual([{ price: "price_hui_pro_monthly", quantity: 1 }]);
+  });
+
+  it("a Stripe subscriber choosing a plan changes the subscription in place, not a second Checkout", async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_old" });
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year" });
+    stripe.subscriptions.retrieve.mockResolvedValue({
+      id: "sub_1",
+      customer: "cus_old",
+      status: "active",
+      items: { data: [{ id: "si_base", quantity: 1, price: { id: "price_hui_pro_annual", lookup_key: "hui_pro_annual" } }] },
+    });
+    await expect(choose({ plan: "pro", interval: "year" })).rejects.toThrow("REDIRECT:/dashboard/billing?plan=unchanged");
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("a posted shop that is not the account's is ignored", async () => {
+    forbidStripe();
+    await install(shop);
+    await install(shopB);
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    // B is installed but linked to another account's site.
+    const [other] = await db.insert(sites).values({ accountId: "other", url: "https://b.example/", domain: "b.example" }).returning();
+    await db.insert(connections).values({ siteId: other.id, platform: "shopify", status: "active", shopDomain: SHOP_B, secretEnc: "", capabilities: [] });
+    await expect(choose({ plan: "pro", interval: "month", shop: SHOP_B })).rejects.toThrow(/^REDIRECT:https:\/\//);
+    expect(created(shopB)).toHaveLength(0);
+    expect(created(shop)).toHaveLength(1);
+  });
+
+  it("with a billing store the charge goes to that store whatever shop is posted", async () => {
+    forbidStripe();
+    await install(shop);
+    await install(shopB, { billingStatus: "active", billingPlan: "starter", billingInterval: "month", billingSubscriptionId: "gid://shopify/AppSubscription/1" });
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    await linkedSite("b.example", SHOP_B, new Date("2026-12-03T00:00:00Z"));
+    await expect(choose({ plan: "pro", interval: "month", shop: SHOP })).rejects.toThrow(/^REDIRECT:https:\/\//);
+    expect(created(shop)).toHaveLength(0);
+    expect(created(shopB)).toHaveLength(1);
+  });
+
+  it("two linked stores and no choice asks which store", async () => {
+    forbidStripe();
+    await install(shop);
+    await install(shopB);
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    await linkedSite("b.example", SHOP_B, new Date("2026-12-03T00:00:00Z"));
+    const result = await choose({ plan: "pro", interval: "month" });
+    expect(result).toMatchObject({ error: "needs_store" });
+    expect(result && "message" in result && result.message).toBeTruthy();
+    expect(created(shop)).toHaveLength(0);
+    expect(created(shopB)).toHaveLength(0);
+    // Choosing one of them goes on.
+    await expect(choose({ plan: "pro", interval: "month", shop: SHOP_B })).rejects.toThrow(/^REDIRECT:https:\/\//);
+    expect(created(shopB)).toHaveLength(1);
+  });
+
+  it("Agency over 10 sites returns confirm_pause_required until confirmPause is posted", async () => {
+    forbidStripe();
+    await install(shop);
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    await db.insert(sites).values(Array.from({ length: 10 }, (_, i) => ({ accountId: "acct", url: `https://s${i}.com`, domain: `s${i}.com` })));
+    const result = await choose({ plan: "agency", interval: "month" });
+    expect(result).toEqual({ error: "confirm_pause_required", message: expect.stringContaining("10 sites") });
+    expect(created(shop)).toHaveLength(0);
+    await expect(choose({ plan: "agency", interval: "month", confirmPause: "on" })).rejects.toThrow(/^REDIRECT:https:\/\//);
+    expect(created(shop)).toHaveLength(1);
+  });
+
+  it("a Stripe subscriber with a linked store moves the plan to Shopify only when asking to move", async () => {
+    await install(shop);
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_old" });
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year" });
+    forbidStripe();
+    await expect(choose({ plan: "pro", interval: "year", move: "true" })).rejects.toThrow(/^REDIRECT:https:\/\//);
+    expect(created(shop)).toHaveLength(1);
+    expect(stripeCalls()).toBe(0);
+  });
+
+  it("startCheckout makes no Stripe call for a Shopify-route account and redirects to the picker", async () => {
+    forbidStripe();
+    await install(shop);
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    await expect(startCheckout(form("agency", "year"))).rejects.toThrow(/^REDIRECT:\/dashboard\/billing\/plan\?plan=agency&interval=year$/);
+    await expect(startCheckout(form("enterprise", "year"))).rejects.toThrow(/^REDIRECT:\/dashboard\/billing\/plan\?interval=year$/);
+    await expect(startCheckout(form("pro", "https://evil.example"))).rejects.toThrow(/^REDIRECT:\/dashboard\/billing\/plan\?plan=pro$/);
+    // Before Stripe is set up too: a Shopify charge needs no Stripe.
+    state.configured = false;
+    await expect(startCheckout(form("pro", "month"))).rejects.toThrow(/^REDIRECT:\/dashboard\/billing\/plan\?plan=pro&interval=month$/);
+    expect(stripeCalls()).toBe(0);
+    expect(created(shop)).toHaveLength(0);
+  });
+
+  it("a Stripe subscriber with a linked store still reaches the portal", async () => {
+    await install(shop);
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_old" });
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year" });
+    await expect(openBillingPortal()).rejects.toThrow("REDIRECT:https://billing.stripe.com/p/session/1");
+  });
+
+  it("an invalid plan or interval is rejected before any request", async () => {
+    forbidStripe();
+    await install(shop);
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    for (const fields of [{ plan: "enterprise", interval: "month" }, { plan: "pro", interval: "weekly" }, { plan: "agency_extra_site", interval: "year" }, {}] as Record<string, string>[]) {
+      expect(await choose(fields)).toMatchObject({ error: "invalid_plan" });
+    }
+    expect(shop.graphqlCalls()).toHaveLength(0);
+    expect(stripeCalls()).toBe(0);
+  });
+
+  it("signed out goes to sign-in; an unverified email gets nothing", async () => {
+    forbidStripe();
+    state.user = null;
+    await expect(choose({ plan: "pro", interval: "month" })).rejects.toThrow("REDIRECT:/sign-in?next=/dashboard/billing/plan");
+    state.user = { id: "acct", email: "me@example.com", emailVerified: false };
+    expect(await choose({ plan: "pro", interval: "month" })).toMatchObject({ error: "verify_email" });
+    expect(stripeCalls()).toBe(0);
   });
 });
