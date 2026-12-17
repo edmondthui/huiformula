@@ -56,6 +56,7 @@ beforeEach(async () => {
   stripe.subscriptions.update.mockReset().mockResolvedValue({});
   stripe.coupons.retrieve.mockReset().mockResolvedValue({ id: "founding-agency", valid: true });
   stripe.checkout.sessions.create.mockReset().mockResolvedValue({ url: "https://checkout.stripe.com/c/pay/cs_1" });
+  stripe.checkout.sessions.retrieve.mockReset();
   stripe.subscriptions.list.mockReset().mockResolvedValue({ data: [] });
   stripe.checkout.sessions.list.mockReset().mockResolvedValue({ data: [] });
   stripe.checkout.sessions.expire.mockReset().mockResolvedValue({});
@@ -598,6 +599,7 @@ describe("choosing a plan routes to Stripe or to a Shopify charge", () => {
     return choosePlan(f);
   };
   const created = (fake: FakeShopify) => fake.billingCalls("HuiAppSubscriptionCreate");
+  const fakeCalls = () => shop.graphqlCalls().length + shopB.graphqlCalls().length;
 
   beforeEach(async () => {
     vi.stubEnv("HUI_MASTER_KEY", randomBytes(32).toString("base64"));
@@ -653,6 +655,52 @@ describe("choosing a plan routes to Stripe or to a Shopify charge", () => {
     await expect(choose({ plan: "pro", interval: "month", shop: SHOP_B })).rejects.toThrow(/^REDIRECT:https:\/\//);
     expect(created(shopB)).toHaveLength(0);
     expect(created(shop)).toHaveLength(1);
+  });
+
+  it("with two own stores, a posted shop that is not the account's still asks which store", async () => {
+    forbidStripe();
+    await install(shop);
+    await install(shopB);
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    await linkedSite("b.example", SHOP_B, new Date("2026-12-03T00:00:00Z"));
+    for (const posted of ["someone-else.myshopify.com", "https://evil.example"]) {
+      expect(await choose({ plan: "pro", interval: "month", shop: posted })).toMatchObject({ error: "needs_store" });
+    }
+    expect(created(shop)).toHaveLength(0);
+    expect(created(shopB)).toHaveLength(0);
+    expect(fakeCalls()).toBe(0);
+  });
+
+  it("a Stripe subscriber asking to move with no installed linked store gets needs_store, not a Stripe change", async () => {
+    await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_old" });
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year" });
+    // An uninstalled store linked to a site gives no store to move to.
+    await install(shop, { status: "uninstalled" });
+    await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+    forbidStripe();
+    expect(await choose({ plan: "agency", interval: "year", move: "true" })).toMatchObject({ error: "needs_store" });
+    expect(stripeCalls()).toBe(0);
+    expect(fakeCalls()).toBe(0);
+  });
+
+  describe("an account billed by Shopify that still has a Stripe customer (after a move)", () => {
+    beforeEach(async () => {
+      await install(shop, { billingStatus: "active", billingPlan: "pro", billingInterval: "year", billingSubscriptionId: "gid://shopify/AppSubscription/1" });
+      await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+      await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_old" });
+      await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year" });
+      forbidStripe();
+    });
+
+    it("never reaches the Stripe portal", async () => {
+      await expect(openBillingPortal()).rejects.toThrow(/^REDIRECT:\/dashboard\/billing$/);
+      expect(stripeCalls()).toBe(0);
+    });
+
+    it("never reaches a Stripe plan change", async () => {
+      await expect(changePlan(form("agency", "year"))).rejects.toThrow(/^REDIRECT:\/dashboard\/billing$/);
+      expect(stripeCalls()).toBe(0);
+    });
   });
 
   it("with a billing store the charge goes to that store whatever shop is posted", async () => {

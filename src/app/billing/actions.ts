@@ -19,6 +19,7 @@ import { currentAccessSubscription } from "@/lib/billing/entitlement";
 import { changeSubscriptionPlan, planChangeLookupKeys } from "@/lib/billing/plan-change";
 import { planRoute } from "@/lib/billing/plan-route";
 import { lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
+import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
 import { createShopifyCharge, ShopifyChargeError, type ShopifyChargeErrorCode } from "@/lib/billing/shopify-charge";
 import { getPriceIdsByLookupKey, getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { db } from "@/lib/db/client";
@@ -160,7 +161,10 @@ export async function choosePlan(formData: FormData): Promise<ChoosePlanResult> 
   const choice = parsePlanForm(formData);
   if (!choice) return { error: "invalid_plan", message: CHOOSE_PLAN_MESSAGES.invalid_plan };
 
-  const route = await planRoute(db, user.id, { move: formFlag(formData, "move") });
+  const move = formFlag(formData, "move");
+  const route = await planRoute(db, user.id, { move });
+  // Asked to move the plan to Shopify, but there is no installed, linked store to bill: never a Stripe change instead.
+  if (route.via === "stripe" && move) return { error: "needs_store", message: CHOOSE_PLAN_MESSAGES.no_store };
   if (route.via === "stripe") {
     if (!isBillingConfigured()) redirect("/dashboard/billing");
     return (await hasAccessSubscription(db, user.id)) ? stripeChangePlan(user, choice) : stripeCheckout(user, choice);
@@ -192,10 +196,15 @@ export async function choosePlan(formData: FormData): Promise<ChoosePlanResult> 
   return { kept: result.kept, message: result.message };
 }
 
-/** "Manage billing": opens the Stripe Customer Portal for the signed-in account's customer. */
+/**
+ * "Manage billing": opens the Stripe Customer Portal for the signed-in account's customer. An
+ * account billed by Shopify, or with no Stripe customer, goes to /dashboard/billing instead.
+ */
 export async function openBillingPortal(): Promise<void> {
   const user = await getSessionUser(await headers());
   if (!user) redirect("/sign-in?next=/dashboard/billing");
+  // Billed by Shopify (a Stripe plan may still run out after a move, spec D2): no Stripe portal (R8).
+  if (await getShopifyAccountPlan(db, user.id)) redirect("/dashboard/billing");
   const customer = await findCustomerId(db, user.id);
   if (!customer) redirect("/dashboard/billing");
   redirect(await portalUrl(customer));
@@ -206,13 +215,16 @@ export async function openBillingPortal(): Promise<void> {
  * session, never from the form) to the chosen plan and interval in place, with one Stripe update.
  * Replaces the Portal's plan switch, which can't handle Agency's extra-site item. Only for an
  * active or trialing subscription: past_due goes to the Portal to fix the card first. Unknown
- * values change nothing. An upgrade whose payment fails changes nothing and comes back with
+ * values change nothing. An account billed by Shopify never reaches Stripe here: /dashboard/billing.
+ * An upgrade whose payment fails changes nothing and comes back with
  * `?plan=payment_failed`. The webhook mirrors the result and applies the new site limit.
  */
 export async function changePlan(formData: FormData): Promise<void> {
   if (!isBillingConfigured()) redirect("/dashboard/billing");
   const user = await getSessionUser(await headers());
   if (!user) redirect("/sign-in?next=/dashboard/billing");
+  // Billed by Shopify (a Stripe plan may still run out after a move, spec D2): no Stripe plan change (R8).
+  if (await getShopifyAccountPlan(db, user.id)) redirect("/dashboard/billing");
   const target = parsePlanForm(formData);
   if (!target) redirect("/dashboard/billing");
   await stripeChangePlan(user, target);
