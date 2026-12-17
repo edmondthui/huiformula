@@ -71,9 +71,11 @@ export type PublishCopy = { [K in keyof typeof PUBLISH_COPY]: string } & {
   unpublished: string | null;
   /** An article that can't be published because the store has no HUI plan yet; null where billing isn't the platform's. */
   planNeeded: string | null;
+  /** An article that can't be published because the account's plan is billed by card and must move to Shopify first; null where billing isn't the platform's. */
+  movePlan: string | null;
 };
 
-const WORDPRESS_PUBLISH_COPY: PublishCopy = { ...PUBLISH_COPY, hidden: null, unpublished: null, planNeeded: null };
+const WORDPRESS_PUBLISH_COPY: PublishCopy = { ...PUBLISH_COPY, hidden: null, unpublished: null, planNeeded: null, movePlan: null };
 
 const SHOPIFY_PUBLISH_COPY: PublishCopy = {
   gone: "This blog post was already removed in Shopify.",
@@ -85,7 +87,8 @@ const SHOPIFY_PUBLISH_COPY: PublishCopy = {
   // Said as what HUI did, so it stays true after the owner makes the post visible in Shopify.
   hidden: "HUI saved this as a hidden blog post. Shopify lists it under Content → Blog posts, where you can make it visible.",
   unpublished: "Hidden in Shopify. The hidden copy stays under Content → Blog posts; delete it there if you don't want it.",
-  planNeeded: "This store has no HUI plan yet. Choose a plan in Shopify, then try again.",
+  planNeeded: "This store has no HUI plan yet. Choose a plan in Settings, then try again.",
+  movePlan: "Your plan is billed by card. Move it to Shopify in Settings to publish this, then try again.",
 };
 
 export function publishCopy(p: WritePlatform): PublishCopy {

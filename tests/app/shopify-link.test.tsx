@@ -59,7 +59,8 @@ let installedAt: Date;
 let siteId: string;
 
 const NO_PASS = "Open HUI from Apps in your Shopify admin to connect your store.";
-const choosePlan = (id: string, reason: "no_plan" | "move_from_stripe" = "no_plan") => ({ choosePlan: { siteId: id, reason } });
+const choosePlan = (id: string) => ({ choosePlan: { siteId: id, reason: "no_plan" } });
+const movePlan = (id: string, plan: string, interval: string) => ({ choosePlan: { siteId: id, reason: "move_from_stripe", plan, interval } });
 const givePlan = () => db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: new Date() });
 
 async function install(now = new Date()): Promise<Date> {
@@ -216,6 +217,19 @@ describe("/shopify/link page", () => {
     expect(document.body.textContent).not.toMatch(/\$\d/);
     expect(screen.queryByRole("link", { name: /see plans|pricing/i })).toBeNull();
   });
+
+  it("after linking, a card-billed account sees Move your plan to Shopify linking to the picker with its tier preselected", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year" });
+    givePass();
+    await content();
+    fireEvent.click(screen.getByRole("button", { name: "Connect this store" }));
+    expect(
+      await screen.findByText("Your Pro plan is billed by card. To apply fixes to this store, move your plan to Shopify. Your card plan then ends at the end of its period."),
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Move your plan to Shopify" }).getAttribute("href")).toBe("/dashboard/billing/plan?move=1&plan=pro&interval=year");
+    expect(screen.queryByText(/Last step/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Choose a plan" })).toBeNull();
+  });
 });
 
 describe("linkShopifyStoreAction", () => {
@@ -315,6 +329,21 @@ describe("linkShopifyStoreAction", () => {
     expect(passCleared()).toBe(true);
   });
 
+  it("a second store on a paying account goes straight to Settings", async () => {
+    // Another of the account's sites is linked to a store that already bills the account's plan.
+    const OTHER = "hui-other.myshopify.com";
+    const first = await addSite("acct", "hui-other.example");
+    await db.insert(shopifyInstallations).values({
+      shopDomain: OTHER, appId: "app", status: "active", installedAt: new Date("2026-01-01T00:00:00Z"),
+      accessEnc: "", refreshEnc: "", billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingCheckedAt: new Date(),
+    });
+    await db.insert(connections).values({ siteId: first, platform: "shopify", status: "active", shopDomain: OTHER, secretEnc: "", capabilities: [] });
+    givePass();
+    await expect(submit({ siteId })).rejects.toThrow(`REDIRECT:/sites/${siteId}/settings?shopify=connected`);
+    expect((await connectionOf(siteId)).status).toBe("active");
+    expect(passCleared()).toBe(true);
+  });
+
   it("linking a store that already has a plan starts the site's first audit at once", async () => {
     await givePlan();
     givePass();
@@ -327,7 +356,7 @@ describe("linkShopifyStoreAction", () => {
   it("an account paying by card is asked to move its plan to Shopify", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     givePass();
-    expect(await submit({ siteId })).toEqual(choosePlan(siteId, "move_from_stripe"));
+    expect(await submit({ siteId })).toEqual(movePlan(siteId, "pro", "month"));
     expect((await connectionOf(siteId)).status).toBe("active");
   });
 
@@ -339,7 +368,7 @@ describe("linkShopifyStoreAction", () => {
     givePass();
     const result = await submit({ siteId: "new" });
     const [store] = await db.select().from(sites).where(eq(sites.domain, "hui-dev-test.com"));
-    expect(result).toEqual(choosePlan(store.id, "move_from_stripe"));
+    expect(result).toEqual(movePlan(store.id, "starter", "month"));
     expect(store.pausedAt).not.toBeNull();
     expect((await db.select().from(sites).where(eq(sites.id, older)))[0].pausedAt).toBeNull();
     // Paused: no first audit for it.

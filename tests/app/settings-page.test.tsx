@@ -184,10 +184,10 @@ describe("Settings for a Shopify-connected site", () => {
   it("a store without a plan: the card with the choose-a-plan line, and no HUI plan link or price", async () => {
     const { container } = await page();
     expect(screen.getByText(NO_PLAN)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Choose a plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
     expect(screen.queryByText(LOCKED_COPY)).toBeNull();
-    for (const a of screen.getAllByRole("link")) expect(a.getAttribute("href")).not.toMatch(/stripe|^\/pricing|^\/dashboard\/billing/);
+    for (const a of screen.getAllByRole("link")) expect(a.getAttribute("href")).not.toMatch(/stripe|^\/pricing|^\/dashboard\/billing(?!\/plan$)|admin\.shopify\.com/);
     expect(container.textContent).not.toMatch(/\$\d/);
     // Paid sections stay locked away: no AI key summary, no switches.
     expect(screen.queryByText("No AI key yet")).toBeNull();
@@ -210,8 +210,8 @@ describe("Settings for a Shopify-connected site", () => {
     fake.addAppSubscription({ name: "HUI Starter", amount: "49.0" });
     await page();
     expect(fake.billingCalls("HuiAppSubscriptions")).toHaveLength(1);
-    expect(screen.getByText("Plan: starter, billed by Shopify")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Change plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
+    expect(screen.getByText("Starter plan, billed through Shopify")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Change plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
     // Paid through the store's plan: the rest of Settings opens.
     expect(screen.getByText("No AI key yet")).toBeTruthy();
   });
@@ -222,7 +222,7 @@ describe("Settings for a Shopify-connected site", () => {
     fake.addAppSubscription({ name: "HUI Starter", amount: "49.0" });
     await page();
     expect(fake.billingCalls("HuiAppSubscriptions")).toHaveLength(1);
-    expect(screen.getByText("Plan: starter, billed by Shopify")).toBeTruthy();
+    expect(screen.getByText("Starter plan, billed through Shopify")).toBeTruthy();
     // A paid store's two-minute-old answer is not asked again.
     cleanup();
     await page();
@@ -250,7 +250,7 @@ describe("Settings for a Shopify-connected site", () => {
     await page();
     expect(fake.billingCalls("HuiAppSubscriptions")).toHaveLength(1);
     // The stored answer stands: still paid, still the plan line.
-    expect(screen.getByText("Plan: starter, billed by Shopify")).toBeTruthy();
+    expect(screen.getByText("Starter plan, billed through Shopify")).toBeTruthy();
     expect(screen.getByText("No AI key yet")).toBeTruthy();
     for (const [line] of error.mock.calls) expect(String(line)).not.toContain("shpat_");
     error.mockRestore();

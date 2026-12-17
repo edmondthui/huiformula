@@ -142,12 +142,15 @@ describe("ConnectionCard", () => {
 
 describe("ConnectionCard (Shopify)", () => {
   const LISTING = "https://apps.shopify.com/hui";
-  const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
+  const PICKER = "/dashboard/billing/plan";
+  const BILLING: ShopifySummary["plan"] = { state: "billing", tier: "pro", interval: "month", billingShopName: "HUI Dev Test", test: false };
+  const BILLING_NOTE =
+    "This store carries your HUI plan. Disconnecting it ends the plan for your other sites until you connect it again. To stop paying, cancel the plan on the Billing page. If you remove HUI from the store in Shopify, your plan stays until the end of the cycle you paid for.";
   const SHOPIFY_TYPES: ChangeType[] = ["seo_title", "meta_description", "content_edit", "broken_link_fix", "internal_link", "image_alt"];
   const store = (over: Partial<ShopifySummary> = {}): ShopifySummary => ({
     platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", shopName: "HUI Dev Test",
     capabilities: SHOPIFY_TYPES, lastCheckedAt: new Date("2026-12-14T09:00:00Z"), lastError: null, note: null,
-    plan: { status: "active", handle: "hui-starter", manageUrl: PLAN_URL },
+    plan: BILLING,
     ...over,
   });
 
@@ -197,49 +200,75 @@ describe("ConnectionCard (Shopify)", () => {
     expect(screen.getByText(/Dec 14, 2026/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Check now" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Disconnecting here doesn't remove the app or stop its Shopify charge. To do that, remove HUI under Apps in your Shopify admin.",
-      ),
-    ).toBeTruthy();
     // Never the WordPress form, never a token.
     expect(screen.queryByRole("button", { name: "Connect WordPress" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Install HUI from the Shopify App Store" })).toBeNull();
     expect(container.innerHTML).not.toMatch(/shpat_|shprt_/);
   });
 
-  it("an active plan whose name Shopify didn't give reads as a plan, not a status word", () => {
-    card(store({ plan: { status: "active", handle: null, manageUrl: PLAN_URL } }));
-    expect(screen.getByText("HUI plan active, billed by Shopify")).toBeTruthy();
-    expect(screen.queryByText(/Plan: active/)).toBeNull();
-  });
+  const planLinks = () => screen.queryAllByRole("link").filter((a) => /plan/i.test(a.textContent ?? ""));
 
-  it("the card shows the plan and the change link, and no Stripe link", () => {
+  it("the billing store shows its plan, billed through Shopify, and Change plan to the picker", () => {
     const { container } = card(store());
-    expect(screen.getByText("Plan: hui-starter, billed by Shopify")).toBeTruthy();
-    const link = screen.getByRole("link", { name: "Change plan in Shopify" });
-    expect(link.getAttribute("href")).toBe(PLAN_URL);
+    expect(screen.getByText("Pro plan, billed through Shopify")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Change plan" });
+    expect(link.getAttribute("href")).toBe(PICKER);
     expect(link.getAttribute("target")).toBeNull();
-    expect(link.getAttribute("rel")).toBeNull();
-    expect(screen.queryByRole("link", { name: "Choose a plan in Shopify" })).toBeNull();
-    // No price, no Stripe or HUI plan link, no upgrade button of HUI's own.
+    expect(planLinks()).toHaveLength(1);
+    expect(screen.queryByText("Test charge: this development store is not billed.")).toBeNull();
+    // No price, no Stripe or /pricing link, no Shopify-hosted plan page.
     expect(container.textContent).not.toMatch(/\$\d/);
-    for (const a of screen.getAllByRole("link")) expect(a.getAttribute("href")).not.toMatch(/stripe|^\/pricing|^\/dashboard\/billing/);
-    expect(screen.queryByRole("button", { name: /upgrade|plan/i })).toBeNull();
+    for (const a of screen.getAllByRole("link")) expect(a.getAttribute("href")).not.toMatch(/stripe|^\/pricing|admin\.shopify\.com/);
   });
 
-  it("the card shows the choose-a-plan line when there is none", () => {
-    card(store({ plan: { status: "none", handle: null, manageUrl: PLAN_URL } }));
-    expect(screen.getByText("No HUI plan on this store yet. HUI can't change this store until you choose one.")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Choose a plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
-    expect(screen.queryByText(/billed by Shopify/)).toBeNull();
-    expect(screen.queryByRole("link", { name: "Change plan in Shopify" })).toBeNull();
+  it("a test charge shows the test marker beside the plan line", () => {
+    card(store({ plan: { ...BILLING, test: true } }));
+    expect(screen.getByText("Pro plan, billed through Shopify")).toBeTruthy();
+    expect(screen.getByText("Test charge: this development store is not billed.")).toBeTruthy();
   });
 
-  it("without the plan page address, the plan line shows and no link", () => {
-    card(store({ plan: { status: "none", handle: null, manageUrl: null } }));
+  it("a covered store shows which store bills the plan and no button", () => {
+    card(store({ plan: { state: "covered", tier: "agency", interval: "year", billingShopName: "Other Store", test: false } }));
+    expect(screen.getByText("Covered by your Agency plan, billed in Other Store")).toBeTruthy();
+    expect(planLinks()).toEqual([]);
+    expect(screen.queryByRole("button", { name: /plan/i })).toBeNull();
+  });
+
+  it("a card-billed account sees Move your plan to Shopify linking to the picker with its tier preselected", () => {
+    card(store({ plan: { state: "move_from_stripe", tier: "pro", interval: "year", billingShopName: null, test: false } }));
+    expect(
+      screen.getByText("Your Pro plan is billed by card. To apply fixes to this store, move your plan to Shopify. Your card plan then ends at the end of its period."),
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Move your plan to Shopify" }).getAttribute("href")).toBe(`${PICKER}?move=1&plan=pro&interval=year`);
+    expect(planLinks()).toHaveLength(1);
+  });
+
+  it("an account with no plan sees the no-plan line and Choose a plan to the picker", () => {
+    card(store({ plan: { state: "none", tier: null, interval: null, billingShopName: null, test: false } }));
     expect(screen.getByText("No HUI plan on this store yet. HUI can't change this store until you choose one.")).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Choose a plan in Shopify" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe(PICKER);
+    expect(screen.queryByText(/billed through Shopify/)).toBeNull();
+  });
+
+  it("the billing store's disconnect note says what disconnecting and removing the app each do", () => {
+    card(store());
+    expect(screen.getByText(BILLING_NOTE)).toBeTruthy();
+    expect(screen.queryByText(/doesn't remove the app or stop its Shopify charge/)).toBeNull();
+  });
+
+  it("a store that doesn't carry the plan keeps the plain disconnect note", () => {
+    card(store({ plan: { state: "covered", tier: "pro", interval: "month", billingShopName: "Other Store", test: false } }));
+    expect(
+      screen.getByText("Disconnecting here doesn't remove the app or stop its Shopify charge. To do that, remove HUI under Apps in your Shopify admin."),
+    ).toBeTruthy();
+    expect(screen.queryByText(BILLING_NOTE)).toBeNull();
+  });
+
+  it("the serialized card props contain neither shpat_ nor gid://", () => {
+    const props = { siteId: "s1", siteUrl: "https://shop.example/", summary: store() };
+    expect(JSON.stringify(props)).not.toMatch(/shpat_|gid:\/\//);
+    const { container } = card(store());
+    expect(container.innerHTML).not.toMatch(/shpat_|gid:\/\//);
   });
 
   it("a broken store link shows its error and Disconnect, never the WordPress form", () => {

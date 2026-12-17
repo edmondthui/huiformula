@@ -4,24 +4,25 @@ import { useActionState } from "react";
 import { linkShopifyStoreAction, type LinkShopifyState } from "@/app/(app)/shopify/link/actions";
 import Link from "next/link";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { SHOPIFY_PLAN_LAST_STEP } from "./shopify-plan";
+import { MOVE_PLAN_LABEL, movePlanHref, PLAN_PICKER_PATH, SHOPIFY_PLAN_LAST_STEP, shopifyMovePlan } from "./shopify-plan";
 
 const initial: LinkShopifyState = {};
 
-/** HUI's own plan picker: every plan link goes there (spec D10). */
-const PLAN_PICKER = "/dashboard/billing/plan";
-
 /**
  * Linked, but HUI may not write to the store yet: choose a plan in HUI's picker (the charge is
- * approved in Shopify). The copy per `reason` (no plan, or a card plan to move) is Task 12's.
+ * approved in Shopify), or, for a plan billed by card, move it to Shopify with its tier and
+ * interval preselected (spec D2).
  */
-function ChoosePlanStep({ siteId }: { siteId: string; reason: "no_plan" | "move_from_stripe" }) {
+function ChoosePlanStep(step: NonNullable<LinkShopifyState["choosePlan"]>) {
+  const move = step.reason === "move_from_stripe" ? step : null;
   return (
     <div className="space-y-4">
-      <p role="status" className="text-sm text-fog-100">{SHOPIFY_PLAN_LAST_STEP}</p>
+      <p role="status" className="text-sm text-fog-100">{move ? shopifyMovePlan(move.plan) : SHOPIFY_PLAN_LAST_STEP}</p>
       <div className="flex flex-wrap items-center gap-3">
-        <Link href={PLAN_PICKER} className={buttonVariants({ variant: "default", size: "sm" })}>Choose a plan</Link>
-        <Link href={`/sites/${siteId}/settings?shopify=connected`} className="text-sm font-medium text-accent-400 underline-offset-4 hover:underline">
+        <Link href={move ? movePlanHref(move.plan, move.interval) : PLAN_PICKER_PATH} className={buttonVariants({ variant: "default", size: "sm" })}>
+          {move ? MOVE_PLAN_LABEL : "Choose a plan"}
+        </Link>
+        <Link href={`/sites/${step.siteId}/settings?shopify=connected`} className="text-sm font-medium text-accent-400 underline-offset-4 hover:underline">
           Go to the site&apos;s settings
         </Link>
       </div>
@@ -32,8 +33,8 @@ function ChoosePlanStep({ siteId }: { siteId: string; reason: "no_plan" | "move_
 /**
  * Links the store in this browser's store pass to one of the account's sites: a radio per site on
  * the store's domain, or one to add the store's domain when there is none. The store itself is
- * never a form field: the action reads it from the pass. Once linked to a store without a plan,
- * it shows the last step instead: choosing a plan in Shopify.
+ * never a form field: the action reads it from the pass. Once linked while HUI may not write to
+ * the store, it shows the last step instead: choosing a plan, or moving a card plan to Shopify.
  */
 export function LinkShopifyForm({
   store,

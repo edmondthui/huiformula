@@ -9,7 +9,9 @@ import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, siteSettings, sites } from "@/lib/db/schema";
-import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
+import { currentAccessSubscription } from "@/lib/billing/entitlement";
+import type { Interval, PlanId } from "@/lib/billing/plans";
+import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
 import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 import { connectionStoppedMessage, type WritePlatform } from "./platform-copy";
 import { isUuid } from "./shopify-links";
@@ -67,6 +69,20 @@ export interface WordPressSummary {
   note: string | null;
 }
 
+/**
+ * The account's one plan, from one Shopify store's point of view: `billing` (this store bills the
+ * account's plan through Shopify), `covered` (another store does: `billingShopName`), `move_from_stripe`
+ * (the plan is billed by card and must move to Shopify before HUI writes to the store; `tier` and
+ * `interval` are the card plan's) or `none`. `test`: the billing charge is a test charge.
+ */
+export interface ShopifyStorePlan {
+  state: "billing" | "covered" | "move_from_stripe" | "none";
+  tier: PlanId | null;
+  interval: Interval | null;
+  billingShopName: string | null;
+  test: boolean;
+}
+
 export interface ShopifySummary {
   platform: "shopify";
   status: "active" | "error" | "disconnected";
@@ -76,11 +92,8 @@ export interface ShopifySummary {
   lastCheckedAt: Date | null;
   lastError: string | null;
   note: string | null;
-  /**
-   * The store's HUI plan, billed by Shopify: what HUI's Admin API read last said (`active` or `none`),
-   * its handle, and Shopify's plan page for the store (null when the app handle is unset).
-   */
-  plan: { status: "active" | "none"; handle: string | null; manageUrl: string | null };
+  /** The account's plan as this store sees it (see `ShopifyStorePlan`). No URL: every plan button goes to HUI's picker. */
+  plan: ShopifyStorePlan;
   /** True when a storefront password is stored for the site. The password itself never leaves the server. */
   storefrontPasswordSaved?: boolean;
 }
@@ -419,16 +432,34 @@ export async function disconnectWordPress(db: Db, siteId: string): Promise<void>
     .where(and(eq(connections.siteId, siteId), eq(connections.platform, "wordpress")));
 }
 
+/** The account's plan as the site's store sees it (database only, nothing asked of Shopify). */
+async function storePlan(db: Db, siteId: string, shopDomain: string): Promise<ShopifyStorePlan> {
+  const none: ShopifyStorePlan = { state: "none", tier: null, interval: null, billingShopName: null, test: false };
+  const [site] = await db.select({ accountId: sites.accountId }).from(sites).where(eq(sites.id, siteId));
+  if (!site) return none;
+  const shopify = await getShopifyAccountPlan(db, site.accountId);
+  if (shopify) {
+    const { billing } = shopify;
+    const own = shopDomain !== "" && billing.shopDomain === shopDomain;
+    return {
+      state: own ? "billing" : "covered",
+      tier: billing.plan,
+      interval: billing.interval,
+      billingShopName: billing.shopName || billing.shopDomain || "another store",
+      test: billing.test,
+    };
+  }
+  const sub = await currentAccessSubscription(db, site.accountId);
+  return sub ? { state: "move_from_stripe", tier: sub.plan, interval: sub.interval, billingShopName: null, test: false } : none;
+}
+
 export async function getConnectionSummary(db: Db, siteId: string): Promise<ConnectionSummary | null> {
   const [row] = await db.select().from(connections).where(eq(connections.siteId, siteId));
   if (!row) return null;
   if (row.platform === "shopify") {
     const shopDomain = row.shopDomain ?? "";
     const [install] = shopDomain
-      ? await db
-          .select({ shopName: shopifyInstallations.shopName, billingStatus: shopifyInstallations.billingStatus, billingPlan: shopifyInstallations.billingPlan })
-          .from(shopifyInstallations)
-          .where(eq(shopifyInstallations.shopDomain, shopDomain))
+      ? await db.select({ shopName: shopifyInstallations.shopName }).from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain))
       : [];
     const [settings] = await db
       .select({ saved: sql<boolean>`${siteSettings.storefrontPasswordEnc} is not null` })
@@ -443,11 +474,7 @@ export async function getConnectionSummary(db: Db, siteId: string): Promise<Conn
       lastCheckedAt: row.lastCheckedAt,
       lastError: row.lastError,
       note: null,
-      plan: {
-        status: install?.billingStatus === "active" ? "active" : "none",
-        handle: install?.billingPlan ?? null,
-        manageUrl: shopifyPlanPageUrl(shopDomain),
-      },
+      plan: await storePlan(db, siteId, shopDomain),
       storefrontPasswordSaved: settings?.saved === true,
     };
   }

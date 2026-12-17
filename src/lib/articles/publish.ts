@@ -9,8 +9,9 @@
  * Unpublish hides the article (never deletes it) and leaves the `unpublished` note saying where
  * the hidden copy is.
  *
- * A Shopify publish (and Retry meta) needs the store's HUI plan in Shopify to be active, or a beta
- * owner (`shopifyWriteAllowed`), checked before anything is sent to Shopify. Unpublish is not
+ * A Shopify publish (and Retry meta) needs the account's plan billed through Shopify, or a beta
+ * owner (`shopifyWriteBlock`), checked before anything is sent to Shopify; a plan billed by card
+ * gets the move-plan copy. Unpublish is not
  * gated: it only takes HUI's own article out of view.
  *
  * Every state change is a guarded UPDATE on the status it expects, so a late or duplicate task
@@ -19,7 +20,7 @@
  */
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
-import { shopifyWriteAllowed } from "@/lib/billing/entitlement";
+import { shopifyWriteBlock } from "@/lib/billing/entitlement";
 import { markConnectionError, secretsFor } from "@/lib/connectors/connections";
 import { connectionAuthMessage, writePlatformOf, type WritePlatform } from "@/lib/connectors/platform-copy";
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
@@ -47,6 +48,12 @@ export function httpUrl(link: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+/** Why a Shopify publish is refused: no plan, or a card plan that must move to Shopify first. */
+function planBlockedCopy(platform: WritePlatform, block: "no_plan" | "move_from_stripe"): string {
+  const copy = publishCopy(platform);
+  return (block === "move_from_stripe" ? copy.movePlan : copy.planNeeded) ?? copy.failed;
 }
 
 /** A refusal as the owner sees it: scrubbed of the site's password, one line, bounded. A rejected login marks the connection. */
@@ -172,7 +179,10 @@ export async function publishArticle(db: Db, articleId: string, connector: Conne
   if (connector.platform === "manual" || !connector.createPost) return backToReady(publishCopy(writePlatformOf(connector)).notConnected);
   const platform = writePlatformOf(connector);
   const copy = publishCopy(platform);
-  if (platform === "shopify" && !(await shopifyWriteAllowed(db, row.siteId))) return backToReady(copy.planNeeded ?? copy.failed);
+  if (platform === "shopify") {
+    const blocked = await shopifyWriteBlock(db, row.siteId);
+    if (blocked) return backToReady(planBlockedCopy(platform, blocked));
+  }
   const html = row.html ? sanitizeSectionHtml(row.html) : "";
   if (!row.title || !row.metaDescription || !row.slug || html.trim() === "") return backToReady(copy.incomplete);
 
@@ -246,10 +256,11 @@ export async function retryPublishMeta(db: Db, articleId: string, connector: Con
   if (row.publishNote !== PARTIAL_PUBLISH_COPY) return "published";
   if (!row.wpPostUrl || !row.metaDescription) return "partial";
   const platform = writePlatformOf(connector);
-  if (platform === "shopify" && !(await shopifyWriteAllowed(db, row.siteId))) {
+  const blocked = platform === "shopify" ? await shopifyWriteBlock(db, row.siteId) : null;
+  if (blocked) {
     await db
       .update(articles)
-      .set({ error: publishCopy(platform).planNeeded, updatedAt: new Date() })
+      .set({ error: planBlockedCopy(platform, blocked), updatedAt: new Date() })
       .where(and(eq(articles.id, articleId), eq(articles.status, "published")));
     return "partial";
   }

@@ -13,8 +13,10 @@ export const PLATFORM_NAME: Record<WritePlatform, string> = { wordpress: "WordPr
 export const SHOPIFY_RECONNECT_MESSAGE =
   "Shopify stopped accepting HUI's access. Open HUI from Apps in your Shopify admin to reconnect.";
 
-/** An item for a store without an active HUI plan in Shopify (re-exported by `shopify-billing`). */
-export const SHOPIFY_PLAN_NEEDED_MESSAGE = "This store has no HUI plan yet. Choose a plan in Shopify, then Refresh this item.";
+/** An item for a store whose account has no HUI plan billed through Shopify (re-exported by `shopify-billing`). */
+export const SHOPIFY_PLAN_NEEDED_MESSAGE = "This store has no HUI plan yet. Choose a plan in Settings, then Refresh this item.";
+/** An item for a store whose account's plan is billed by card (Stripe): it must move to Shopify first (spec D2). */
+export const SHOPIFY_MOVE_PLAN_MESSAGE = "Your plan is billed by card. Move it to Shopify in Settings to apply this, then Refresh this item.";
 
 export function authFailedItemMessage(p: WritePlatform): string {
   return p === "shopify"

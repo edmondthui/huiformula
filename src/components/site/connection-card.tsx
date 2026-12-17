@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { checkShopifyAction, disconnectShopifyAction, disconnectWp } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { PLUGIN_MISSING_MESSAGE, type ConnectionSummary, type ShopifySummary, type WordPressSummary } from "@/lib/connectors/connections";
@@ -5,7 +6,16 @@ import { connectionStoppedMessage } from "@/lib/connectors/platform-copy";
 import type { SeoPlugin } from "@/lib/connectors/wordpress";
 import { CHANGE_TYPE_LABEL, CHANGE_TYPES, SITE_WIDE, type ChangeType } from "@/lib/queue/types";
 import { ConnectWpForm } from "./connect-wp-form";
-import { ShopifyPlanLink, SHOPIFY_NO_PLAN, shopifyPlanLine } from "./shopify-plan";
+import {
+  MOVE_PLAN_LABEL,
+  movePlanHref,
+  PLAN_PICKER_PATH,
+  SHOPIFY_NO_PLAN,
+  SHOPIFY_TEST_CHARGE,
+  shopifyMovePlan,
+  shopifyPlanBilling,
+  shopifyPlanCovered,
+} from "./shopify-plan";
 import { StorefrontPasswordForm } from "./storefront-password-form";
 
 export const MANUAL_COPY = "HUI shows each fix for you to copy into your site.";
@@ -31,6 +41,9 @@ export const SHOPIFY_INSTALL_COPY =
 export const SHOPIFY_NOT_LISTED_COPY = "HUI for Shopify isn't in the Shopify App Store yet.";
 export const SHOPIFY_DISCONNECT_NOTE =
   "Disconnecting here doesn't remove the app or stop its Shopify charge. To do that, remove HUI under Apps in your Shopify admin.";
+/** The billing store's Disconnect note: what disconnecting and removing the app each do to the account's plan. */
+export const SHOPIFY_BILLING_DISCONNECT_NOTE =
+  "This store carries your HUI plan. Disconnecting it ends the plan for your other sites until you connect it again. To stop paying, cancel the plan on the Billing page. If you remove HUI from the store in Shopify, your plan stays until the end of the cycle you paid for.";
 /** What a Shopify connection's one-click types apply to, as the card groups them. */
 const SHOPIFY_GROUPS = ["Products", "Collections", "Pages", "Blog posts"] as const;
 
@@ -125,17 +138,41 @@ function StatusLine({ ok }: { ok: boolean }) {
   );
 }
 
-/** The store's HUI plan, billed by Shopify, and the link to Shopify's plan page. */
+/** The account's plan as this store sees it, and the one plan button (always to HUI's picker). */
 function ShopifyPlanBlock({ plan }: { plan: ShopifySummary["plan"] }) {
-  const active = plan.status === "active";
+  const button = (href: string, label: string) => (
+    <Link href={href} className={buttonVariants({ variant: "outline", size: "sm" })}>{label}</Link>
+  );
+  const testNote = plan.test ? <p className="text-sm text-fog-400">{SHOPIFY_TEST_CHARGE}</p> : null;
+  if (plan.state === "billing" && plan.tier) {
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="text-sm text-fog-200">{shopifyPlanBilling(plan.tier)}</p>
+        {testNote}
+        {button(PLAN_PICKER_PATH, "Change plan")}
+      </div>
+    );
+  }
+  if (plan.state === "covered" && plan.tier) {
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="text-sm text-fog-200">{shopifyPlanCovered(plan.tier, plan.billingShopName ?? "another store")}</p>
+        {testNote}
+      </div>
+    );
+  }
+  if (plan.state === "move_from_stripe" && plan.tier) {
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">{shopifyMovePlan(plan.tier)}</p>
+        {button(plan.interval ? movePlanHref(plan.tier, plan.interval) : PLAN_PICKER_PATH, MOVE_PLAN_LABEL)}
+      </div>
+    );
+  }
   return (
     <div className="flex flex-wrap items-center gap-3">
-      {active ? (
-        <p className="text-sm text-fog-200">{shopifyPlanLine(plan.handle)}</p>
-      ) : (
-        <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">{SHOPIFY_NO_PLAN}</p>
-      )}
-      <ShopifyPlanLink href={plan.manageUrl} active={active} />
+      <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">{SHOPIFY_NO_PLAN}</p>
+      {button(PLAN_PICKER_PATH, "Choose a plan")}
     </div>
   );
 }
@@ -178,7 +215,7 @@ function ShopifyConnected({ siteId, live }: { siteId: string; live: ShopifySumma
           <Button type="submit" variant="outline" size="sm">Disconnect</Button>
         </form>
       </div>
-      <p className="text-sm text-fog-400">{SHOPIFY_DISCONNECT_NOTE}</p>
+      <p className="text-sm text-fog-400">{live.plan.state === "billing" ? SHOPIFY_BILLING_DISCONNECT_NOTE : SHOPIFY_DISCONNECT_NOTE}</p>
       <StorefrontPasswordForm siteId={siteId} saved={live.storefrontPasswordSaved === true} />
     </div>
   );

@@ -224,7 +224,7 @@ describe("linkShopifyStore", () => {
       lastCheckedAt: conn.lastCheckedAt,
       lastError: null,
       note: null,
-      plan: { status: "none", handle: null, manageUrl: expect.toSatisfy((v) => v === null || typeof v === "string") },
+      plan: { state: "none", tier: null, interval: null, billingShopName: null, test: false },
       storefrontPasswordSaved: false,
     });
     const text = JSON.stringify(summary);

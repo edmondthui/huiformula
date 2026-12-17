@@ -10,12 +10,13 @@ import {
   refreshConnection,
   settleWpUrl,
   SHOPIFY_FIRST_MESSAGE,
+  type ShopifySummary,
 } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
 import { createSafeFetch } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
+import { connections, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
 import { AUTH_MESSAGE, FIREWALL_MESSAGE } from "@/lib/connectors/wp-client";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
@@ -588,14 +589,46 @@ describe("a Shopify connection", () => {
     expect((await connectorForSite(db, siteId, shop.fetch)).platform).toBe("manual");
   });
 
-  it("the summary carries the store's plan and Shopify's plan page, never a price", async () => {
-    vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
-    const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
-    expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "none", handle: null, manageUrl: PLAN_URL } });
-    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" });
-    expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "active", handle: "starter", manageUrl: PLAN_URL } });
-    vi.stubEnv("SHOPIFY_APP_HANDLE", "");
-    expect((await getConnectionSummary(db, siteId))).toMatchObject({ plan: { status: "active", manageUrl: null } });
+  const planOf = async () => (await getConnectionSummary(db, siteId)) as ShopifySummary;
+
+  it("the store that bills the account's plan: billing, with its tier, interval and name", async () => {
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingInterval: "year" });
+    expect((await planOf()).plan).toEqual({ state: "billing", tier: "pro", interval: "year", billingShopName: "HUI Dev Test", test: false });
+  });
+
+  it("a test charge is marked as one", async () => {
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingInterval: "month", billingTest: true });
+    expect((await planOf()).plan).toMatchObject({ state: "billing", tier: "starter", test: true });
+  });
+
+  it("a covered store names the store that bills the plan", async () => {
+    const OTHER = "hui-other.myshopify.com";
+    const [other] = await db.insert(sites).values({ accountId: "acc1", url: "https://other.example/", domain: "other.example" }).returning();
+    await db.insert(shopifyInstallations).values({
+      shopDomain: OTHER, appId: "app", status: "active", installedAt: new Date("2026-01-01T00:00:00Z"), shopName: "Other Store",
+      billingStatus: "active", billingPlan: "agency", billingInterval: "month",
+    });
+    await db.insert(connections).values({ siteId: other.id, platform: "shopify", status: "active", shopDomain: OTHER, secretEnc: "", capabilities: [] });
+    expect((await planOf()).plan).toEqual({ state: "covered", tier: "agency", interval: "month", billingShopName: "Other Store", test: false });
+  });
+
+  it("a card-billed account is asked to move its plan, with its card tier and interval", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acc1", status: "active", plan: "pro", interval: "year" });
+    expect((await planOf()).plan).toEqual({ state: "move_from_stripe", tier: "pro", interval: "year", billingShopName: null, test: false });
+  });
+
+  it("an account with no plan: none", async () => {
+    expect((await planOf()).plan).toEqual({ state: "none", tier: null, interval: null, billingShopName: null, test: false });
+  });
+
+  it("the summary carries no token, no Shopify id and no price", async () => {
+    await db.update(shopifyInstallations).set({
+      billingStatus: "active", billingPlan: "pro", billingInterval: "month",
+      billingSubscriptionId: "gid://shopify/AppSubscription/1", billingPendingSubscriptionId: "gid://shopify/AppSubscription/2",
+    });
+    const json = JSON.stringify(await getConnectionSummary(db, siteId));
+    expect(json).not.toMatch(/shpat_|shprt_|gid:\/\/|confirmation|\$\d/);
+    expect(json).not.toContain(shop.store.accessToken);
   });
 
   it("a transient Shopify error marks nothing", async () => {

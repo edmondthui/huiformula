@@ -6,6 +6,7 @@ import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/c
 import { encryptSecret } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/billing/shopify-billing";
+import { SHOPIFY_MOVE_PLAN_MESSAGE } from "@/lib/connectors/platform-copy";
 import { shopifyCapabilities, shopifyConnector } from "@/lib/connectors/shopify";
 import { shopifyClient } from "@/lib/connectors/shopify-client";
 import { changeItems, connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
@@ -522,12 +523,13 @@ describe("the Shopify plan gate", () => {
     expect(shop.store.objects.get("gid://shopify/Product/5")!.metafields["global.title_tag"]).toBe("Best burr grinders for 2026");
   });
 
-  it("a Stripe plan alone does not unlock writes through the Shopify app", async () => {
+  it("a card-billed account's Shopify item fails with the move-plan copy and Shopify is never called", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "month" });
     const id = await approved({ mode: "shopify", target: mugTarget });
     expect(await applyItem(db, id, store, now)).toBe("failed");
     expect(shop.calls).toEqual([]);
-    expect(await item(id)).toMatchObject({ status: "failed", error: SHOPIFY_PLAN_NEEDED_MESSAGE });
+    expect(await item(id)).toMatchObject({ status: "failed", error: SHOPIFY_MOVE_PLAN_MESSAGE, appliedAt: null });
+    expect(SHOPIFY_MOVE_PLAN_MESSAGE).toBe("Your plan is billed by card. Move it to Shopify in Settings to apply this, then Refresh this item.");
   });
 
   it("a beta owner writes without a store plan", async () => {

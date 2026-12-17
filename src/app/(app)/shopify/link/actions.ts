@@ -7,7 +7,8 @@ import { CHOOSE_SITE_MESSAGE, NO_STORE_PASS_MESSAGE, storeFromPass } from "@/lib
 import { linkShopifyStore, STORE_TAKEN_MESSAGE } from "@/lib/connectors/shopify-installation";
 import { SHOPIFY_PASS_COOKIE } from "@/lib/connectors/shopify-oauth";
 import { passCookieOptions, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
-import { currentAccessSubscription, shopifyWriteAllowed } from "@/lib/billing/entitlement";
+import { currentAccessSubscription, shopifyWriteBlock } from "@/lib/billing/entitlement";
+import type { Interval, PlanId } from "@/lib/billing/plans";
 import { enforceSiteLimit } from "@/lib/billing/site-limit";
 import { addSite, type AddSiteReason } from "@/lib/dashboard/add-site";
 import { db } from "@/lib/db/client";
@@ -18,9 +19,10 @@ export interface LinkShopifyState {
   /**
    * Linked, but HUI may not write to the store yet: the last step is choosing a plan in HUI's
    * picker. `no_plan`: the account has none billed through Shopify; `move_from_stripe`: its plan
-   * is billed by card (Stripe) and has to move to Shopify first (spec D2).
+   * is billed by card (Stripe) and has to move to Shopify first (spec D2); `plan` and `interval`
+   * are the card plan's, preselected in the picker.
    */
-  choosePlan?: { siteId: string; reason: "no_plan" | "move_from_stripe" };
+  choosePlan?: { siteId: string; reason: "no_plan" } | { siteId: string; reason: "move_from_stripe"; plan: PlanId; interval: Interval };
 }
 
 const ADD_REFUSED: Partial<Record<AddSiteReason, string>> = {
@@ -88,9 +90,9 @@ export async function linkShopifyStoreAction(_prev: LinkShopifyState, formData: 
     console.error(`shopify link site limit failed: ${err instanceof Error ? err.name : "unknown error"} ${shop}`);
   }
   jar.set(SHOPIFY_PASS_COOKIE, "", passCookieOptions(0));
-  if (!(await shopifyWriteAllowed(db, siteId))) {
-    const reason = (await currentAccessSubscription(db, user.id)) ? "move_from_stripe" : "no_plan";
-    return { choosePlan: { siteId, reason } };
+  if ((await shopifyWriteBlock(db, siteId)) !== null) {
+    const card = await currentAccessSubscription(db, user.id);
+    return { choosePlan: card ? { siteId, reason: "move_from_stripe", plan: card.plan, interval: card.interval } : { siteId, reason: "no_plan" } };
   }
   redirect(`/sites/${siteId}/settings?shopify=connected`);
 }

@@ -20,7 +20,7 @@ import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/c
 import { FORBIDDEN_MESSAGE } from "@/lib/connectors/wp-client";
 import type { Db } from "@/lib/db/client";
 import type { ChangeTarget } from "@/lib/queue/types";
-import { articleTopics, articles, connections, shopifyInstallations, sites, user } from "@/lib/db/schema";
+import { articleTopics, articles, connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 import { fakeWordPress } from "../../helpers/fake-wp";
@@ -275,6 +275,20 @@ describe("the Shopify plan gate", () => {
     expect(created).toBe(0);
     expect(writes).toEqual([]);
     expect(await article(id)).toMatchObject({ status: "ready", error: publishCopy("shopify").planNeeded, wpPostId: null });
+  });
+
+  it("a card-billed account's article is not published to the store and says to move the plan", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year" });
+    const { c, writes } = shopify({
+      createPost: async () => {
+        throw new Error("Shopify was called");
+      },
+    });
+    const id = await addArticle("publishing");
+    expect(await publishArticle(db, id, c)).toBe("failed");
+    expect(writes).toEqual([]);
+    expect(await article(id)).toMatchObject({ status: "ready", error: publishCopy("shopify").movePlan, wpPostId: null });
+    expect(publishCopy("shopify").movePlan).toBe("Your plan is billed by card. Move it to Shopify in Settings to publish this, then try again.");
   });
 
   it("Retry meta waits for the store's plan", async () => {
