@@ -1,6 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import { getSessionUser } from "@/lib/auth/auth";
+import { sendOverlapAlert, settleBillingOverlap } from "@/lib/billing/overlap";
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
+import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { normalizeShop } from "@/lib/connectors/shopify-oauth";
 import { appBase, NOT_CONFIGURED, plain, seeOther, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
@@ -21,6 +23,10 @@ import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enque
  * first audit starts right away. Whoever calls this link, however often or concurrently, HUI asks
  * about one store at most once per `SHOPIFY_BILLING_MIN_GAP_MS` (the attempt is claimed atomically
  * before the request; a failed attempt uses up its slot too). A failed read keeps the stored answer.
+ *
+ * When billing is configured, the account's card plan is then settled against its Shopify charge
+ * (`settleBillingOverlap`, best effort): a card plan on the same tier or below is set to end at its
+ * period end.
  *
  * Then: the signed-in owner of the account the store is linked to goes to the billing page; anyone
  * else to the link page, which forwards a signed-in owner to the store's site. Nothing about the
@@ -47,8 +53,15 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   const owner = await linkedAccount(shop);
-  // TODO(Task 11): when `owner` and `isBillingConfigured()`, call `settleBillingOverlap(db, owner, …)`
-  // best effort (a Shopify charge at or above a Stripe plan ends the Stripe plan at its period end).
+  if (owner && isBillingConfigured()) {
+    // Best effort: a Shopify charge at or above a card plan ends the card plan at its period end.
+    // The nightly sweep settles anything missed here; the redirect never depends on it.
+    try {
+      await settleBillingOverlap(db, owner, { stripe: getStripe(), alert: sendOverlapAlert });
+    } catch (err) {
+      console.error(`shopify billing return: card plan check failed (${err instanceof Error ? err.name : "unknown error"}) for ${shop}`);
+    }
+  }
 
   let signedIn: { id: string } | null = null;
   try {

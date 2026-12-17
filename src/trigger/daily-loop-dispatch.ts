@@ -1,4 +1,5 @@
 import { idempotencyKeys, schedules, tasks } from "@trigger.dev/sdk";
+import { sendOverlapAlert, sweepBillingOverlaps } from "@/lib/billing/overlap";
 import { sweepAgencyExtraSites } from "@/lib/billing/site-limit";
 import { getStripe } from "@/lib/billing/stripe";
 import { dailyRunKeyName, dispatchDailyRuns, type DueDailyRun } from "@/lib/daily/dispatch";
@@ -18,7 +19,8 @@ async function triggerChunk(chunk: DueDailyRun[]): Promise<void> {
 
 /**
  * Hourly at :07: create today's daily run for each due site (one per local date) and hand them to
- * `daily-run`. Once a night it also re-syncs every Agency account's extra-site quantity with Stripe.
+ * `daily-run`. Once a night it also ends each card plan overlapped by a Shopify charge on the same
+ * tier or above (at its period end), then re-syncs every Agency account's extra-site quantity with Stripe.
  */
 export const dailyLoopDispatch = schedules.task({
   id: "daily-loop-dispatch",
@@ -28,6 +30,15 @@ export const dailyLoopDispatch = schedules.task({
       db,
       now: new Date(),
       trigger: triggerChunk,
-      sweepExtraSites: () => sweepAgencyExtraSites(db, { stripe: getStripe() }),
+      sweepExtraSites: async () => {
+        const stripe = getStripe();
+        // Its own guard: a failed overlap sweep never skips the extra-site sweep.
+        try {
+          await sweepBillingOverlaps(db, { stripe, alert: sendOverlapAlert });
+        } catch (err) {
+          console.error("billing overlap sweep failed:", err instanceof Error ? err.name : "unknown error");
+        }
+        return sweepAgencyExtraSites(db, { stripe });
+      },
     }),
 });

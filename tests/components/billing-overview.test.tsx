@@ -200,17 +200,37 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     await linked("store.com", SHOP);
     render(await BillingOverview());
     expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
-    expect(screen.getByText("Your plan is also billed through Shopify in Dev Test. Your card plan ends on March 5, 2099.")).toBeTruthy();
+    expect(screen.getByText("Your card plan ends on March 5, 2099. Your plan is billed through Shopify.")).toBeTruthy();
     expectNoStripeControls();
   });
 
-  it("a higher card plan beside a Shopify charge says to keep one", async () => {
-    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "month", currentPeriodEnd: new Date("2099-03-05T12:00:00Z") });
+  it("a card plan set to end says when, even above the Shopify plan", async () => {
+    await db.insert(subscriptions).values({
+      id: "sub_1",
+      accountId: "acct",
+      status: "active",
+      plan: "agency",
+      interval: "month",
+      currentPeriodEnd: new Date("2099-03-05T12:00:00Z"),
+      cancelAtPeriodEnd: true,
+      cancelAt: new Date("2099-02-01T12:00:00Z"),
+    });
     await store(SHOP, { plan: "starter" });
     await linked("store.com", SHOP);
     render(await BillingOverview());
-    expect(screen.getByText("You have two plans. Keep one.")).toBeTruthy();
+    expect(screen.getByText("Your card plan ends on February 1, 2099. Your plan is billed through Shopify.")).toBeTruthy();
+    expect(screen.queryByText(/so it stays/)).toBeNull();
+    expectNoStripeControls();
+  });
+
+  it("a higher card plan beside a Shopify charge stays, and says to cancel the Shopify charge", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "month", currentPeriodEnd: new Date("2099-03-05T12:00:00Z") });
+    await store(SHOP, { plan: "starter" });
+    await linked("store.com", SHOP);
+    const { container } = render(await BillingOverview());
+    expect(screen.getByText("Your card plan is higher than your Shopify plan, so it stays. Cancel the Shopify charge to stop paying twice.")).toBeTruthy();
     expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
+    expect(container.textContent).not.toContain("\u2014");
     expectNoStripeControls();
   });
 

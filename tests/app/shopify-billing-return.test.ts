@@ -5,7 +5,8 @@ import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
 import { getAccountEntitlementById } from "@/lib/billing/entitlement";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
-import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, user } from "@/lib/db/schema";
+import { IN_LOCK_STRIPE_OPTIONS } from "@/lib/billing/checkout";
+import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
 
@@ -14,6 +15,9 @@ const state = vi.hoisted(() => ({
   fetch: null as unknown,
   session: vi.fn<(h: Headers) => Promise<{ id: string; email: string; emailVerified: boolean } | null>>(async () => null),
   enqueue: vi.fn<(runId: string) => Promise<void>>(async () => {}),
+  billingConfigured: false,
+  stripeUpdate: vi.fn(async (id: string, params: { cancel_at_period_end: boolean }) => ({ id, cancel_at_period_end: params.cancel_at_period_end, cancel_at: null })),
+  sendEmail: vi.fn<(e: { to: string; subject: string; html: string }) => Promise<void>>(async () => {}),
 }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: state.session }));
@@ -25,6 +29,13 @@ vi.mock("@/lib/free-audit/enqueue", () => ({
   enqueueAuditRunFromWeb: (runId: string) => state.enqueue(runId),
   getDailyTokenCap: () => 10_000_000,
 }));
+
+vi.mock("@/lib/billing/stripe", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/billing/stripe")>()),
+  isBillingConfigured: () => state.billingConfigured,
+  getStripe: () => ({ subscriptions: { update: state.stripeUpdate } }),
+}));
+vi.mock("@/lib/email/send", () => ({ sendEmail: state.sendEmail }));
 
 import { GET } from "@/app/api/shopify/billing/return/route";
 
@@ -44,6 +55,9 @@ beforeEach(async () => {
   state.fetch = fake.fetch;
   state.session.mockReset().mockResolvedValue(null);
   state.enqueue.mockReset().mockResolvedValue(undefined);
+  state.billingConfigured = false;
+  state.stripeUpdate.mockClear();
+  state.sendEmail.mockReset().mockResolvedValue(undefined);
   await db.insert(user).values([
     { id: "acct", name: "A", email: "merchant@example.com", emailVerified: true },
     { id: "intruder", name: "I", email: "intruder@example.com", emailVerified: true },
@@ -168,5 +182,41 @@ describe("GET /api/shopify/billing/return", () => {
     expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: earlier });
     await expectNothingAboutTheStore(res);
     for (const args of error.mock.calls) expect(args.map(String).join(" ")).not.toContain("shpat_");
+  });
+
+  it("a Shopify charge on the card plan's tier ends the card plan at its period end", async () => {
+    await db.insert(subscriptions).values({ id: "sub_card", accountId: "acct", status: "active", plan: "pro", interval: "month", currentPeriodEnd: new Date("2099-03-05T12:00:00Z") });
+    fake.addAppSubscription({ name: "HUI Pro", amount: "129.0" });
+
+    // Billing not configured: nothing is asked of Stripe.
+    await welcome(`shop=${SHOP}`);
+    expect(state.stripeUpdate).not.toHaveBeenCalled();
+
+    state.billingConfigured = true;
+    signedIn("acct");
+    const res = await welcome(`shop=${SHOP}`);
+    expect(res.headers.get("location")).toBe("https://huiformula.com/dashboard/billing?plan=checked");
+    expect(state.stripeUpdate).toHaveBeenCalledExactlyOnceWith("sub_card", { cancel_at_period_end: true }, IN_LOCK_STRIPE_OPTIONS);
+    expect((await db.select().from(subscriptions))[0]).toMatchObject({ cancelAtPeriodEnd: true });
+    expect(state.sendEmail).toHaveBeenCalledTimes(1);
+    expect(state.sendEmail.mock.calls[0][0].html).not.toContain("merchant@example.com");
+  });
+
+  it("a failed card plan check still redirects and logs the error name and shop only", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await db.insert(subscriptions).values({ id: "sub_card", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    fake.addAppSubscription({ name: "HUI Pro", amount: "129.0" });
+    state.billingConfigured = true;
+    class StripeConnectionError extends Error {
+      override name = "StripeConnectionError";
+    }
+    state.stripeUpdate.mockRejectedValueOnce(new StripeConnectionError("secret detail"));
+    signedIn("acct");
+    const res = await welcome(`shop=${SHOP}`);
+    expect(res.headers.get("location")).toBe("https://huiformula.com/dashboard/billing?plan=checked");
+    const logged = error.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+    expect(logged).toContain(`card plan check failed (StripeConnectionError) for ${SHOP}`);
+    expect(logged).not.toContain("secret detail");
+    expect((await db.select().from(subscriptions))[0]).toMatchObject({ cancelAtPeriodEnd: false });
   });
 });

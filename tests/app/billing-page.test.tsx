@@ -73,7 +73,7 @@ describe("/dashboard/billing", () => {
     await db.insert(connections).values({ siteId: store.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
     const { container } = render(await BillingOverview());
     expect(within(screen.getByRole("region", { name: "Card plan" })).getByText("3 of 5 sites")).toBeTruthy();
-    expect(screen.getByText("You have two plans. Keep one.")).toBeTruthy();
+    expect(screen.getByText("Your card plan is higher than your Shopify plan, so it stays. Cancel the Shopify charge to stop paying twice.")).toBeTruthy();
     expect(container.innerHTML).not.toContain("admin.shopify.com");
     expect(screen.queryByText(/don't count toward/)).toBeNull();
   });

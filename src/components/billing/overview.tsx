@@ -155,20 +155,23 @@ function DuplicateCharges({ plan }: { plan: ShopifyAccountPlan }) {
 
 /**
  * A card plan still live beside a Shopify plan (after a move, spec D2): what it is and when it
- * ends, without Stripe controls (the account is billed by Shopify, ruling R8).
+ * ends, without Stripe controls (the account is billed by Shopify, ruling R8). HUI sets a card
+ * plan on the Shopify tier or below to end at its period end (`settleBillingOverlap`); a higher
+ * one stays, and the owner is told to cancel the Shopify charge (the control is Task 13's).
  */
 function CardPlanAlongside({ sub, shopify, sites }: { sub: SubscriptionRow; shopify: ShopifyAccountPlan; sites: string | null }) {
+  const ending = sub.cancelAtPeriodEnd || sub.cancelAt != null;
   const ends = sub.cancelAt ?? sub.currentPeriodEnd;
-  const higher = PLAN_RANK[sub.plan] > PLAN_RANK[shopify.billing.plan];
+  const kept = !ending && PLAN_RANK[sub.plan] > PLAN_RANK[shopify.billing.plan];
   return (
     <section aria-label="Card plan" className={CARD}>
       <h2 className={CARD_TITLE}>Card plan</h2>
       <p className="mt-1 text-sm text-fog-200">
-        {higher
-          ? "You have two plans. Keep one."
+        {kept
+          ? "Your card plan is higher than your Shopify plan, so it stays. Cancel the Shopify charge to stop paying twice."
           : ends
-            ? `Your plan is also billed through Shopify in ${storeName(shopify.billing)}. Your card plan ends on ${formatDate(ends)}.`
-            : `Your plan is also billed through Shopify in ${storeName(shopify.billing)}. Your card plan ends at the end of its period.`}
+            ? `Your card plan ends on ${formatDate(ends)}. Your plan is billed through Shopify.`
+            : "Your card plan ends at the end of its period. Your plan is billed through Shopify."}
       </p>
       <dl className="mt-5 divide-y divide-ink-700/80 border-y border-ink-700/80">
         <Row label="Plan">{PLANS[sub.plan].name}</Row>
