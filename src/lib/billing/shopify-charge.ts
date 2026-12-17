@@ -18,7 +18,7 @@ import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { shopifyStoreClient } from "@/lib/connectors/shopify-tokens";
 import type { ShopifyClient } from "@/lib/connectors/shopify-client";
 import { isShopifyDowngrade, PLAN_RANK, PLANS, planFromShopifyCharge, shopifyChargeFor, tierOrStarter, type Interval, type PlanId } from "./plans";
-import { shopifyPayingStores } from "./shopify-account-plan";
+import { accountBillingStore } from "./shopify-account-plan";
 
 export type ShopifyChargeErrorCode = "not_linked" | "not_installed" | "other_store_billed" | "confirm_pause_required" | "refused" | "unavailable";
 
@@ -288,7 +288,7 @@ export async function createShopifyCharge(
     const fail = (error: unknown): Outcome => ({ ok: false, error });
 
     // The billing store is the best live store; a remainder (paid time left) bills nothing and blocks no store.
-    const billingStore = (await shopifyPayingStores(t, accountId, now)).find((s) => s.source === "store");
+    const billingStore = await accountBillingStore(t, accountId, now);
     if (billingStore && billingStore.shopDomain !== shopDomain) return fail(new ShopifyChargeError("other_store_billed"));
     if (!billingStore) {
       const [waiting] = await t

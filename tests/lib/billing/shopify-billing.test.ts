@@ -18,6 +18,7 @@ import type { Db } from "@/lib/db/client";
 import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, stripeEvents, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeAppSubscription, type FakeShopify } from "../../helpers/fake-shopify";
+import { SHOPIFY_PENDING_HOLD_MS } from "@/lib/billing/shopify-charge";
 
 const SHOP = "hui-dev-test.myshopify.com";
 const SHOP_B = "hui-dev-test-b.myshopify.com";
@@ -492,6 +493,40 @@ describe("an approved downgrade keeps the paid tier to the end of its cycle", ()
   });
 });
 
+describe("a store relinked to another account during the read", () => {
+  it("writes the store's own row but grants or clears nothing for either account", async () => {
+    await db.insert(user).values({ id: "other", name: "O", email: "o@x.com", emailVerified: true });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "other", shopDomain: "gone-store.myshopify.com", plan: "agency", interval: "month", endsAt: new Date(NOW.getTime() + 5 * DAY) });
+    const END = new Date(NOW.getTime() + 20 * DAY);
+    const a = charge(fake, "pro", "month", { currentPeriodEnd: END.toISOString() });
+    const b = charge(fake, "starter", "month", { status: "PENDING", currentPeriodEnd: null, replacementBehavior: "APPLY_ON_NEXT_BILLING_CYCLE" });
+    await setStored({ ...paying("pro", "month", a.id, END), billingPendingSubscriptionId: b.id, billingPendingCreatedAt: NOW });
+    fake.approveAppSubscription(b.id, NOW);
+    // The site moves to another account once the first account's lock is taken.
+    const orig = db.transaction.bind(db);
+    let moved = false;
+    vi.spyOn(db, "transaction").mockImplementation(((fn: (tx: unknown) => Promise<unknown>) =>
+      orig(async (tx) => {
+        const exec = tx.execute.bind(tx);
+        (tx as { execute: unknown }).execute = async (q: Parameters<typeof exec>[0]) => {
+          const r = await exec(q);
+          if (!moved) {
+            moved = true;
+            await tx.update(sites).set({ accountId: "other" }).where(eq(sites.id, siteId));
+          }
+          return r;
+        };
+        return fn(tx);
+      })) as unknown as typeof db.transaction);
+    expect(await refresh()).toBe("active");
+    vi.mocked(db.transaction).mockRestore();
+    expect(moved).toBe(true);
+    expect(await stored()).toMatchObject({ billingPlan: "starter", billingSubscriptionId: b.id });
+    // No remainder for the first account; the other account's remainder is untouched.
+    expect(await remainders()).toMatchObject([{ accountId: "other", shopDomain: "gone-store.myshopify.com" }]);
+  });
+});
+
 describe("the pending charge", () => {
   it.each(["DECLINED", "EXPIRED", "CANCELLED"] as const)("a pending first charge Shopify reports %s is cleared at the next read", async (status) => {
     const b = charge(fake, "pro", "month", { status: "PENDING", currentPeriodEnd: null });
@@ -501,6 +536,34 @@ describe("the pending charge", () => {
     expect(await stored()).toMatchObject({ billingStatus: "none", billingPendingSubscriptionId: null, billingPendingCreatedAt: null });
     // The read asked Shopify for that subscription by id.
     expect(reads()[0].variables).toEqual({ pendingId: b.id });
+  });
+
+  it("a pending id Shopify no longer knows is cleared", async () => {
+    await setStored({ billingPendingSubscriptionId: "gid://shopify/AppSubscription/404404", billingPendingCreatedAt: NOW });
+    expect(await refresh()).toBe("none");
+    expect(await stored()).toMatchObject({ billingPendingSubscriptionId: null, billingPendingCreatedAt: null });
+  });
+
+  it("a pending charge older than the hold is cleared even while Shopify still shows it pending", async () => {
+    const b = charge(fake, "pro", "month", { status: "PENDING", currentPeriodEnd: null });
+    await setStored({ billingPendingSubscriptionId: b.id, billingPendingCreatedAt: new Date(NOW.getTime() - SHOPIFY_PENDING_HOLD_MS - 1000) });
+    expect(await refresh()).toBe("none");
+    expect(await stored()).toMatchObject({ billingPendingSubscriptionId: null, billingPendingCreatedAt: null });
+  });
+
+  it("a newer pending id written between the read and the write is kept", async () => {
+    const old = charge(fake, "pro", "month", { status: "DECLINED", currentPeriodEnd: null });
+    const active = charge(fake, "starter", "month");
+    await setStored({ billingPendingSubscriptionId: old.id, billingPendingCreatedAt: new Date(NOW.getTime() - HOUR) });
+    const NEWER = "gid://shopify/AppSubscription/77777777";
+    // createShopifyCharge records a new pending change while the read is on its way back.
+    const racing: FetchLike = async (url, init) => {
+      const res = await fake.fetch(url, init);
+      await setStored({ billingPendingSubscriptionId: NEWER, billingPendingCreatedAt: NOW });
+      return res;
+    };
+    expect(await refreshShopifyBilling(db, SHOP, { fetch: racing, now: NOW, sendEmail })).toBe("active");
+    expect(await stored()).toMatchObject({ billingSubscriptionId: active.id, billingPendingSubscriptionId: NEWER, billingPendingCreatedAt: NOW });
   });
 
   it("a pending charge still waiting for approval stays", async () => {
@@ -576,6 +639,28 @@ describe("a second store's charge while another store bills the account", () => 
     await refresh(new Date(NOW.getTime() + HOUR));
     expect(dup.status).toBe("CANCELLED");
     expect(sent).toHaveLength(1);
+  });
+
+  it("a new charge in the account's best store is kept when another store also has a stored charge", async () => {
+    // This store is the best (Agency over SHOP_B's Pro) and changes plan: nothing is cancelled.
+    const old = charge(fake, "agency", "month", { status: "CANCELLED" });
+    await setStored(paying("agency", "month", old.id));
+    const next = charge(fake, "agency", "year");
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "agency", billingInterval: "year", billingSubscriptionId: next.id });
+    expect(fake.billingCalls("HuiAppSubscriptionCancel")).toHaveLength(0);
+    expect(sent).toEqual([]);
+    expect(await db.select().from(stripeEvents)).toEqual([]);
+  });
+
+  it("a charge HUI created in this store (its pending id) is never a duplicate", async () => {
+    const b = charge(fake, "agency", "month", { status: "PENDING", currentPeriodEnd: null, replacementBehavior: "STANDARD" });
+    await setStored({ billingPendingSubscriptionId: b.id, billingPendingCreatedAt: NOW });
+    fake.approveAppSubscription(b.id, NOW);
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "agency", billingSubscriptionId: b.id });
+    expect(fake.billingCalls("HuiAppSubscriptionCancel")).toHaveLength(0);
+    expect(sent).toEqual([]);
   });
 
   it("the billing store's own plan change is not a duplicate", async () => {

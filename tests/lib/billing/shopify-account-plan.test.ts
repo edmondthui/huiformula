@@ -319,13 +319,16 @@ describe("plan remainders", () => {
     expect(got?.billing).toMatchObject({ source: "remainder", plan: "pro" });
     expect(got?.changesTo).toEqual({ plan: "starter", interval: "month", on: at(20) });
 
-    // Annual to monthly on the same tier: the live store comes first on an equal tier, so the best
-    // entry is not a remainder and there is no changesTo (the tier does not change).
+    // Annual to monthly on the same tier: the live store sorts first, and the change still shows.
     await db.update(shopifyInstallations).set({ billingPlan: "pro", billingInterval: "month" });
     await db.update(shopifyPlanRemainders).set({ interval: "year" });
     const same = await getShopifyAccountPlan(db, "acct", NOW);
     expect(same?.billing).toMatchObject({ source: "store", plan: "pro" });
-    expect(same?.changesTo).toBeNull();
+    expect(same?.changesTo).toEqual({ plan: "pro", interval: "month", on: at(20) });
+
+    // Same tier and interval: no change.
+    await db.update(shopifyPlanRemainders).set({ interval: "month" });
+    expect((await getShopifyAccountPlan(db, "acct", NOW))?.changesTo).toBeNull();
   });
 
   it("no changesTo for a remainder of another or an uninstalled store", async () => {

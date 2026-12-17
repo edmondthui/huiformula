@@ -16,7 +16,7 @@
  *
  * Logs carry the error's name and the shop domain only: never a token or a subscription id.
  */
-import { and, asc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
 import { auditReports, connections, dailyReadouts, runs, shopifyInstallations, shopifyPlanRemainders, sites, stripeEvents } from "@/lib/db/schema";
@@ -29,8 +29,8 @@ import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
 import { utcDay } from "@/lib/free-audit/spend";
 import { isShopifyDowngrade, PLAN_RANK, type Interval, type PlanId } from "./plans";
-import { storedShopifyTier } from "./shopify-account-plan";
-import { cancelShopifyChargeById, readShopifyCharge, type ShopifyCharge } from "./shopify-charge";
+import { accountBillingStore, storedShopifyTier } from "./shopify-account-plan";
+import { cancelShopifyChargeById, readShopifyCharge, SHOPIFY_PENDING_HOLD_MS, type ShopifyCharge } from "./shopify-charge";
 import { clearRemaindersForAccount, grantRemainder, remainderFromStored } from "./shopify-remainder";
 import { shopifyDuplicateChargeAlertEmail, type Email } from "./notify";
 
@@ -44,8 +44,6 @@ export const SHOPIFY_BILLING_MIN_GAP_MS = 30_000;
 export const SHOPIFY_BILLING_UNPAID_RECHECK_MS = 60_000;
 /** Installation states whose plan is checked: the Admin API needs the store's token, so only an `active` one. */
 const BILLING_CHECKED_STATES: ("active" | "error" | "uninstalled")[] = ["active"];
-/** Installation states whose stored charge makes a store the account's billing store. */
-const BILLING_STORE_STATES: ("active" | "error" | "uninstalled")[] = ["active", "error"];
 /** How many stores one sweep checks. */
 export const SHOPIFY_BILLING_SWEEP_LIMIT = 200;
 
@@ -89,10 +87,14 @@ type Duplicate = { accountId: string; billingShop: string; subscriptionId: strin
  * and the stored row leaves a remainder (`remainderFromStored`) → `grantRemainder` with the stored
  * tier, interval and cycle end; otherwise (an upgrade, a first charge, a charge HUI has no pending
  * id for) → `clearRemaindersForAccount`. The pending id is then cleared; it is also cleared when
- * Shopify reports it declined, expired or cancelled. An unchanged subscription id touches no remainder.
+ * Shopify reports it declined, expired or cancelled or no longer knows it, or when it is older
+ * than `SHOPIFY_PENDING_HOLD_MS`; only the id this read was about (or the one that became active)
+ * is ever cleared. An unchanged subscription id touches no remainder. A store relinked to another
+ * account during the read gets its own row written and no remainder or duplicate work.
  *
- * A newly active charge in a store while another store of the account already bills it (a stored
- * active charge) is a duplicate: it is stored as none, cancelled with a prorated credit, and the
+ * A newly active charge in a store while another store is the account's billing store
+ * (`accountBillingStore`, from the answers stored before this write), and that HUI did not create
+ * here (it is not the store's pending id), is a duplicate: it is stored as none, cancelled with a prorated credit, and the
  * operator is alerted once.
  *
  * When the status or the store's effective tier (its charge, or its own unexpired remainder if
@@ -142,18 +144,19 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
   } catch {
     return "unknown";
   }
-  const pendingGone = install.pendingId !== null && read.pendingStatus !== undefined && read.pendingStatus !== null && PENDING_GONE.has(read.pendingStatus);
+  // The pending charge HUI asked about will never become active: Shopify declined, expired or
+  // cancelled it, or no longer knows it.
+  const pendingGone = install.pendingId !== null && read.pendingStatus !== undefined && (read.pendingStatus === null || PENDING_GONE.has(read.pendingStatus));
 
   const outcome = await db.transaction(async (tx) => {
     const t = tx as unknown as Db;
-    const [linked] = await t
-      .select({ accountId: sites.accountId })
-      .from(connections)
-      .innerJoin(sites, eq(sites.id, connections.siteId))
-      .where(and(eq(connections.shopDomain, shopDomain), liveShopifyLink()))
-      .limit(1);
+    const [linked] = await liveLink(t, shopDomain);
     // The account's charge lock first (as createShopifyCharge takes it), then the store's row.
     if (linked) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shopify-charge:${linked.accountId}`}))`);
+    // Re-read the link under the lock: a store relinked to another account meanwhile gets its own
+    // row written, but no remainder or duplicate work for an account whose lock isn't held.
+    const [relinked] = linked ? await liveLink(t, shopDomain) : [];
+    const accountId = linked && relinked && relinked.accountId === linked.accountId ? linked.accountId : null;
     const [row] = await t.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain)).for("update");
     // Uninstalled or broken meanwhile, or a newer answer was stored: keep it, and nothing follows.
     if (!row || !BILLING_CHECKED_STATES.includes(row.status)) return null;
@@ -161,40 +164,32 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
 
     let charge: ShopifyCharge | null = read.charge;
     const newlyActive = charge !== null && charge.id !== row.billingSubscriptionId;
-    const clearPending = newlyActive || (pendingGone && row.billingPendingSubscriptionId === install.pendingId);
-    const effectiveBefore = await effectiveRank(t, row, linked?.accountId ?? null, now);
+    const pendingId = row.billingPendingSubscriptionId;
+    // Only the pending id this read is about (or the one that became active) may be cleared: a
+    // newer one written meanwhile by createShopifyCharge is kept.
+    const pendingIsThis = pendingId !== null && (pendingId === install.pendingId || pendingId === charge?.id);
+    const pendingAged = row.billingPendingCreatedAt !== null && now.getTime() - row.billingPendingCreatedAt.getTime() >= SHOPIFY_PENDING_HOLD_MS;
+    const clearPending = pendingIsThis && (newlyActive || pendingGone || pendingAged);
+    const effectiveBefore = await effectiveRank(t, row, accountId, now);
     let duplicate: Duplicate | null = null;
     let remaindersCleared = false;
 
-    if (charge && newlyActive && linked) {
-      const [billing] = await t
-        .select({ shopDomain: shopifyInstallations.shopDomain })
-        .from(sites)
-        .innerJoin(connections, eq(connections.siteId, sites.id))
-        .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
-        .where(
-          and(
-            eq(sites.accountId, linked.accountId),
-            liveShopifyLink(),
-            ne(shopifyInstallations.shopDomain, shopDomain),
-            inArray(shopifyInstallations.status, BILLING_STORE_STATES),
-            eq(shopifyInstallations.billingStatus, "active"),
-          ),
-        )
-        .orderBy(asc(shopifyInstallations.installedAt), asc(shopifyInstallations.shopDomain))
-        .limit(1);
-      if (billing) {
-        duplicate = { accountId: linked.accountId, billingShop: billing.shopDomain, subscriptionId: charge.id, alertMarker: await claimDuplicateAlert(t, charge.id, now) };
+    if (charge && newlyActive && accountId) {
+      // The account's billing store as it stood before this write (this store's old charge included).
+      // A charge HUI itself created here under this lock (the pending id) is never a duplicate.
+      const billing = await accountBillingStore(t, accountId, now);
+      if (billing && billing.shopDomain !== shopDomain && pendingId !== charge.id) {
+        duplicate = { accountId, billingShop: billing.shopDomain, subscriptionId: charge.id, alertMarker: await claimDuplicateAlert(t, charge.id, now) };
         charge = null;
       } else {
         const stored = row.billingStatus === "active" ? { plan: storedShopifyTier(row.billingPlan), interval: row.billingInterval } : null;
         const kept = remainderFromStored(row, now);
-        if (stored && kept && row.billingPendingSubscriptionId === charge.id && isLower(stored, charge)) {
-          await grantRemainder(t, { accountId: linked.accountId, shopDomain, shopName: row.shopName, ...kept }, now);
+        if (stored && kept && pendingId === charge.id && isLower(stored, charge)) {
+          await grantRemainder(t, { accountId, shopDomain, shopName: row.shopName, ...kept }, now);
         } else {
-          const [had] = await t.select({ id: shopifyPlanRemainders.id }).from(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, linked.accountId)).limit(1);
+          const [had] = await t.select({ id: shopifyPlanRemainders.id }).from(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, accountId)).limit(1);
           if (had) {
-            await clearRemaindersForAccount(t, linked.accountId);
+            await clearRemaindersForAccount(t, accountId);
             remaindersCleared = true;
           }
         }
@@ -214,7 +209,7 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
       .update(shopifyInstallations)
       .set({ ...next, ...(clearPending ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}), billingCheckedAt: now, updatedAt: now })
       .where(and(eq(shopifyInstallations.shopDomain, shopDomain), inArray(shopifyInstallations.status, BILLING_CHECKED_STATES)));
-    const effectiveAfter = await effectiveRank(t, { ...row, ...next }, linked?.accountId ?? null, now);
+    const effectiveAfter = await effectiveRank(t, { ...row, ...next }, accountId, now);
     return {
       status,
       unknownCharge: charge !== null && !charge.known,
@@ -227,6 +222,16 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
   if (outcome.duplicate) await settleDuplicate(db, shopDomain, outcome.duplicate, now, opts);
   if (outcome.changed) await afterBillingChange(db, shopDomain, now, opts.startAudit);
   return outcome.status;
+}
+
+/** The account the store is live-linked to (at most one row). */
+function liveLink(t: Db, shopDomain: string) {
+  return t
+    .select({ accountId: sites.accountId })
+    .from(connections)
+    .innerJoin(sites, eq(sites.id, connections.siteId))
+    .where(and(eq(connections.shopDomain, shopDomain), liveShopifyLink()))
+    .limit(1);
 }
 
 /** Whether moving from the stored charge to `charge` is a downgrade (an unknown new interval compares tiers only). */

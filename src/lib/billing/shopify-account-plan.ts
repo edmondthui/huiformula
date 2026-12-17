@@ -109,6 +109,15 @@ export async function shopifyPayingStores(db: Db, accountId: string, now: Date =
 }
 
 /**
+ * The account's billing store: the best live store (linked, installed, charge active in Shopify,
+ * as last stored); null when none. A remainder (paid time left) bills nothing, so it is never the
+ * billing store. Used by `createShopifyCharge` and by the duplicate-charge check of a read.
+ */
+export async function accountBillingStore(db: Db, accountId: string, now: Date = new Date()): Promise<ShopifyPayingStore | null> {
+  return (await shopifyPayingStores(db, accountId, now)).find((s) => s.source === "store") ?? null;
+}
+
+/**
  * The entry whose plan is the account's (best first), the rest (duplicate subscriptions and
  * remainders below it), and `changesTo` when the best entry is a remainder kept above a downgrade
  * of the same store's live charge (the tier and interval of that charge, on the remainder's end);
@@ -124,13 +133,21 @@ export async function getShopifyAccountPlan(
   return { billing, others, changesTo: pendingChange(billing, others) };
 }
 
+/**
+ * A downgrade of one store waiting for the end of its cycle: the store's live charge and its own
+ * remainder, the remainder being the account's tier (above the charge, or on the same tier from
+ * annual to monthly, where the live store sorts first).
+ */
 function pendingChange(best: ShopifyPayingStore, others: ShopifyPayingStore[]): ShopifyPlanChange | null {
-  if (best.source !== "remainder" || !best.endsAt) return null;
-  const charge = others.find((o) => o.source === "store" && o.shopDomain === best.shopDomain);
-  if (!charge) return null;
-  const from = { plan: best.plan, interval: best.interval };
-  const lower = charge.interval ? isShopifyDowngrade(from, { plan: charge.plan, interval: charge.interval }) : PLAN_RANK[charge.plan] < PLAN_RANK[best.plan];
-  return lower ? { plan: charge.plan, interval: charge.interval, on: best.endsAt } : null;
+  const pair =
+    best.source === "remainder"
+      ? { kept: best, charge: others.find((o) => o.source === "store" && o.shopDomain === best.shopDomain) }
+      : { kept: others.find((o) => o.source === "remainder" && o.shopDomain === best.shopDomain && o.plan === best.plan), charge: best };
+  const { kept, charge } = pair;
+  if (!kept || !charge || !kept.endsAt) return null;
+  const from = { plan: kept.plan, interval: kept.interval };
+  const lower = charge.interval ? isShopifyDowngrade(from, { plan: charge.plan, interval: charge.interval }) : PLAN_RANK[charge.plan] < PLAN_RANK[kept.plan];
+  return lower ? { plan: charge.plan, interval: charge.interval, on: kept.endsAt } : null;
 }
 
 /**
