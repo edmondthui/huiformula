@@ -87,7 +87,7 @@ export async function PlanPickerContent({ searchParams }: { searchParams: Promis
     // Billed through a store: only that store can take the change (spec D1).
     const billingStore = route.billingShop ? route.stores.filter((s) => s.shopDomain === route.billingShop) : [];
     const moving = shopifyPlan === null && sub !== null;
-    const founding = moving && sub.interval === "year" ? await subscriptionHasFoundingDiscount(getStripe(), sub.id) : false;
+    const founding = moving && sub.interval === "year" && isBillingConfigured() ? await subscriptionHasFoundingDiscount(getStripe(), sub.id) : false;
     const overAgency = activeSites - PLANS.agency.includedSites;
     const cardEnd = sub ? (sub.cancelAt ?? sub.currentPeriodEnd) : null;
     props = {

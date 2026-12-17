@@ -18,7 +18,14 @@ vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); } }));
 vi.mock("@/lib/connectors/shopify-link", () => ({ storeFromPass: async () => state.pass }));
 const stripe = vi.hoisted(() => ({ subscriptions: { retrieve: vi.fn() } }));
-vi.mock("@/lib/billing/stripe", () => ({ getStripe: () => stripe, isBillingConfigured: () => true }));
+const billing = vi.hoisted(() => ({ configured: true }));
+vi.mock("@/lib/billing/stripe", () => ({
+  getStripe: () => {
+    if (!billing.configured) throw new Error("Stripe is not configured");
+    return stripe;
+  },
+  isBillingConfigured: () => billing.configured,
+}));
 vi.mock("@/components/billing/plan-picker", async (orig) => ({
   ...(await orig<typeof import("@/components/billing/plan-picker")>()),
   PlanPicker: (p: unknown) => {
@@ -39,6 +46,7 @@ beforeEach(async () => {
   state.user = { id: "acct", email: "me@example.com", emailVerified: true };
   state.pass = null;
   state.props = null;
+  billing.configured = true;
   stripe.subscriptions.retrieve.mockReset().mockResolvedValue({ id: "sub_1", discounts: [] });
 });
 
@@ -66,6 +74,12 @@ async function linked(domain: string, shopDomain: string) {
   const id = await site(domain);
   await db.insert(connections).values({ siteId: id, platform: "shopify", status: "active", shopDomain, secretEnc: "", capabilities: [] });
 }
+
+const expectNoSecrets = (p: PlanPickerProps) => {
+  const json = JSON.stringify(p);
+  expect(json).not.toContain("shpat_");
+  expect(json).not.toContain("gid://");
+};
 
 const render = async (query: Record<string, string> = {}) => {
   cleanup();
@@ -128,6 +142,7 @@ describe("/dashboard/billing/plan", () => {
       { shopDomain: "broken.myshopify.com", shopName: null, needsReinstall: true },
     ]);
     expect(p.pauseWarning).toEqual({ count: 2, date: null });
+    expectNoSecrets(p);
   });
 
   it("a card subscriber moving to Shopify: the move, the card plan's end for the pause line, the founding discount", async () => {
@@ -142,5 +157,17 @@ describe("/dashboard/billing/plan", () => {
     expect(p.move).toEqual({ founding: true });
     expect(p.current).toEqual({ plan: "agency", interval: "year" });
     expect(p.pauseWarning).toEqual({ count: 2, date: "March 5, 2099" });
+    expectNoSecrets(p);
+  });
+
+  it("a move with Stripe not configured never calls Stripe and assumes no founding discount", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "year" });
+    await store(SHOP, { billingStatus: "none" });
+    await linked("store.com", SHOP);
+    billing.configured = false;
+    const p = await render({ move: "1" });
+    expect(p.route).toBe("shopify");
+    expect(p.move).toEqual({ founding: false });
+    expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
   });
 });

@@ -8,6 +8,10 @@ export const SHOPIFY_PLAN_LAST_STEP = "Last step: choose your HUI plan. Shopify 
 export const SHOPIFY_NO_PLAN = "No HUI plan on this store yet. HUI can't change this store until you choose one.";
 /** Where an account's plan is billed when a store carries it (the billing page and the plan picker). */
 export const shopifyBilledThrough = (store: string) => `Billed through Shopify in ${store}`;
+/** Before any charge: the store a new plan would be billed through. */
+export const shopifyWillBillThrough = (store: string) => `You'll be billed through Shopify in ${store}.`;
+/** The account is on the Shopify route but HUI is installed in none of its linked stores, so no charge can be made. */
+export const SHOPIFY_NO_STORE_INSTALLED = "Install HUI in a Shopify store to choose a plan.";
 /** A development store's charge is a test charge: Shopify never bills it. */
 export const SHOPIFY_TEST_CHARGE = "Test charge: this development store is not billed.";
 /** The card's plan line: the plan's name when Shopify gave one, else that a HUI plan is active. */

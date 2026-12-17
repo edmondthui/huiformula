@@ -151,6 +151,36 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     expectNoStripeControls();
   });
 
+  it("a remainder with no installed store says to install HUI instead of offering Change plan", async () => {
+    await store(SHOP, { status: "uninstalled", billingStatus: "none" });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: END });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(row("Plan")).toBe("Pro");
+    expect(screen.getByText("Install HUI in a Shopify store to choose a plan.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Change plan" })).toBeNull();
+  });
+
+  it("the page heading comes first whichever plan is shown first", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "past_due", plan: "agency", interval: "month" });
+    await store(SHOP, { plan: "starter" });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    const headings = screen.getAllByRole("heading");
+    expect(headings[0]!.tagName).toBe("H1");
+    expect(headings[0]!.textContent).toBe("Billing");
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByText("Payment failed. Update your card.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("\u2014");
+  });
+
+  it("?plan=checked shows its notice on the no-plan card too", async () => {
+    await store(SHOP, { billingStatus: "none" });
+    await linked("store.com", SHOP);
+    render(await BillingOverview({ searchParams: Promise.resolve({ plan: "checked" }) }));
+    expect(screen.getByRole("status").textContent).toBe("Back from Shopify. This is the plan Shopify has on record.");
+  });
+
   it("lists a second store with a charge", async () => {
     await store(SHOP, { plan: "pro" });
     await store("second.myshopify.com", { plan: "starter", shopName: "Second" });

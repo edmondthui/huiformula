@@ -91,7 +91,14 @@ describe("PlanPicker", () => {
 
     render(<PlanPicker {...props()} />);
     expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
+    expect(screen.getByText("You'll be billed through Shopify in Dev Test.")).toBeTruthy();
+    expect(screen.queryByText("Billed through Shopify in Dev Test")).toBeNull();
+  });
+
+  it("a Shopify-route account with no installed store is told to install HUI in a store", () => {
+    render(<PlanPicker {...props({ stores: [], remainderUntil: "January 15, 2027" })} />);
+    expect(screen.getByText("Install HUI in a Shopify store to choose a plan.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /^Continue/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("a store HUI must be installed in again is named and cannot be billed", () => {

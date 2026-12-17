@@ -14,7 +14,7 @@ import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { db } from "@/lib/db/client";
 import { shopifyInstallations } from "@/lib/db/schema";
 import { ChangePlanForm } from "@/components/billing/change-plan-form";
-import { shopifyBilledThrough, SHOPIFY_TEST_CHARGE } from "@/components/site/shopify-plan";
+import { shopifyBilledThrough, SHOPIFY_NO_STORE_INSTALLED, SHOPIFY_TEST_CHARGE } from "@/components/site/shopify-plan";
 
 const CTA = "inline-flex h-10 items-center rounded-full bg-fog-100 px-5 text-sm font-semibold text-ink-950 transition-colors duration-150 hover:bg-fog-200";
 const CARD = "rounded-2xl border border-ink-700 bg-ink-900 px-5 py-6 sm:px-6";
@@ -25,6 +25,20 @@ const STATUS_LABEL: Record<string, string> = {
   trialing: "Trial",
   past_due: "Payment failed — update your card",
 };
+
+/** The card plan's status beside a Shopify plan (plain copy, no em dash). */
+const CARD_STATUS_LABEL: Record<string, string> = { ...STATUS_LABEL, past_due: "Payment failed. Update your card." };
+
+const CARD_TITLE = "text-lg font-semibold tracking-[-0.01em]";
+
+/** A notice after a redirect back (`?plan=`). */
+function Notice({ text }: { text?: string }) {
+  return text ? (
+    <p role="status" className="mt-3 rounded-xl border border-sky-400/20 bg-sky-400/[0.06] px-4 py-3 text-sm text-fog-200">
+      {text}
+    </p>
+  ) : null;
+}
 
 /** HUI's own plan picker (spec D10). */
 const PLAN_PICKER = "/dashboard/billing/plan";
@@ -92,7 +106,7 @@ function renewalLine(plan: ShopifyAccountPlan, cycleEnd: Date | null): string | 
  * portal, no Stripe plan change, no /pricing link. `sites` is omitted when another plan
  * (a higher card plan) sets the account's limits.
  */
-function ShopifyPlanCard({ plan, cycleEnd, sites, notice }: { plan: ShopifyAccountPlan; cycleEnd: Date | null; sites: string | null; notice?: string }) {
+function ShopifyPlanCard({ plan, cycleEnd, sites, storeInstalled }: { plan: ShopifyAccountPlan; cycleEnd: Date | null; sites: string | null; storeInstalled: boolean }) {
   const { billing, others } = plan;
   const now = planNow(plan);
   // On a waiting downgrade the billing entry is the remainder; the store's live charge says whether it is a test charge.
@@ -100,12 +114,7 @@ function ShopifyPlanCard({ plan, cycleEnd, sites, notice }: { plan: ShopifyAccou
   const renewal = renewalLine(plan, cycleEnd);
   return (
     <section aria-label="Billed through Shopify" className={CARD}>
-      <h1 className={TITLE}>Billing</h1>
-      {notice ? (
-        <p role="status" className="mt-3 rounded-xl border border-sky-400/20 bg-sky-400/[0.06] px-4 py-3 text-sm text-fog-200">
-          {notice}
-        </p>
-      ) : null}
+      <h2 className={CARD_TITLE}>Your plan</h2>
       <p className="mt-2 text-sm text-fog-300">{shopifyBilledThrough(storeName(billing))}</p>
       {live?.test ? <p className="mt-1 text-sm text-amber-300">{SHOPIFY_TEST_CHARGE}</p> : null}
       <dl className="mt-5 divide-y divide-ink-700/80 border-y border-ink-700/80">
@@ -114,9 +123,13 @@ function ShopifyPlanCard({ plan, cycleEnd, sites, notice }: { plan: ShopifyAccou
         {sites ? <Row label="Sites">{sites}</Row> : null}
         {renewal ? <Row label="Renewal">{renewal}</Row> : null}
       </dl>
-      <Link href={PLAN_PICKER} className={`mt-6 ${CTA}`}>
-        Change plan
-      </Link>
+      {storeInstalled ? (
+        <Link href={PLAN_PICKER} className={`mt-6 ${CTA}`}>
+          Change plan
+        </Link>
+      ) : (
+        <p className="mt-6 text-sm text-fog-200">{SHOPIFY_NO_STORE_INSTALLED}</p>
+      )}
     </section>
   );
 }
@@ -149,7 +162,7 @@ function CardPlanAlongside({ sub, shopify, sites }: { sub: SubscriptionRow; shop
   const higher = PLAN_RANK[sub.plan] > PLAN_RANK[shopify.billing.plan];
   return (
     <section aria-label="Card plan" className={CARD}>
-      <h2 className="text-lg font-semibold tracking-[-0.01em]">Card plan</h2>
+      <h2 className={CARD_TITLE}>Card plan</h2>
       <p className="mt-1 text-sm text-fog-200">
         {higher
           ? "You have two plans. Keep one."
@@ -161,7 +174,7 @@ function CardPlanAlongside({ sub, shopify, sites }: { sub: SubscriptionRow; shop
         <Row label="Plan">{PLANS[sub.plan].name}</Row>
         <Row label="Billed">{sub.interval === "year" ? "Annual" : "Monthly"}</Row>
         <Row label="Status">
-          <span className={sub.status === "past_due" ? "text-rose-300" : "text-emerald-300"}>{STATUS_LABEL[sub.status] ?? sub.status}</span>
+          <span className={sub.status === "past_due" ? "text-rose-300" : "text-emerald-300"}>{CARD_STATUS_LABEL[sub.status] ?? sub.status}</span>
         </Row>
         {sites ? <Row label="Sites">{sites}</Row> : null}
       </dl>
@@ -196,13 +209,19 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
   // Billed through Shopify (a charge or paid time left): HUI's own controls, never Stripe's (spec D3).
   if (shopifyPlan) {
     const sites = (plan: PlanId) => (entitlement.siteLimit === null ? siteUsage(plan, activeSites) : `${activeSites} of ${entitlement.siteLimit} ${entitlement.siteLimit === 1 ? "site" : "sites"}`);
-    const cycleEnd = await shopifyCycleEnd(shopifyPlan);
+    const [cycleEnd, route] = await Promise.all([shopifyCycleEnd(shopifyPlan), planRoute(db, user.id)]);
+    // Paid time left with no installed store (after an uninstall): no charge can be made anywhere.
+    const storeInstalled = route.via === "shopify" && route.stores.length > 0;
     const card = sub ? <CardPlanAlongside sub={sub} shopify={shopifyPlan} sites={entitlement.source === "subscription" ? sites(sub.plan) : null} /> : null;
     const shopifyCard = (
-      <ShopifyPlanCard plan={shopifyPlan} cycleEnd={cycleEnd} sites={entitlement.source === "shopify" ? sites(shopifyPlan.billing.plan) : null} notice={notice} />
+      <ShopifyPlanCard plan={shopifyPlan} cycleEnd={cycleEnd} sites={entitlement.source === "shopify" ? sites(shopifyPlan.billing.plan) : null} storeInstalled={storeInstalled} />
     );
     return (
       <div className="space-y-6">
+        <div>
+          <h1 className={TITLE}>Billing</h1>
+          <Notice text={notice} />
+        </div>
         {entitlement.source === "subscription" ? card : shopifyCard}
         {entitlement.source === "subscription" ? shopifyCard : card}
         <DuplicateCharges plan={shopifyPlan} />
@@ -225,6 +244,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
     return (
       <section className={CARD}>
         <h1 className={TITLE}>Billing</h1>
+        <Notice text={notice} />
         <p className="mt-2 text-sm text-fog-400">You don&apos;t have a plan yet.</p>
         <Link href={href} className={`mt-4 ${CTA}`}>
           Choose a plan

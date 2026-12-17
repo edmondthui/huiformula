@@ -3,7 +3,7 @@
 import { useActionState, useState } from "react";
 import { choosePlan, type ChoosePlanResult } from "@/app/billing/actions";
 import { SELECT } from "@/components/app/ui";
-import { shopifyBilledThrough } from "@/components/site/shopify-plan";
+import { SHOPIFY_NO_STORE_INSTALLED, shopifyBilledThrough, shopifyWillBillThrough } from "@/components/site/shopify-plan";
 import { usd } from "@/lib/billing/format";
 import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, isShopifyDowngrade, type Interval, type PickerPlan, type PlanId } from "@/lib/billing/plans";
 
@@ -65,7 +65,8 @@ export function PlanPicker(props: PlanPickerProps) {
   const usable = stores.filter((s) => !s.needsReinstall);
   const broken = stores.filter((s) => s.needsReinstall);
   const askStore = shopify && !billingShopName && stores.length > 1;
-  const billedIn = billingShopName ?? (shopify && stores.length === 1 && usable.length === 1 ? storeLabel(usable[0]!) : null);
+  // The store that bills the plan, else the one a first charge would be made in.
+  const willBillIn = !billingShopName && shopify && stores.length === 1 && usable.length === 1 ? storeLabel(usable[0]!) : null;
   const blocked = shopify && usable.length === 0;
   const downgrade =
     shopify && current !== null && remainderUntil === null && plan !== null && isShopifyDowngrade(current, { plan, interval });
@@ -115,7 +116,13 @@ export function PlanPicker(props: PlanPickerProps) {
 
       {shopify ? (
         <div className="space-y-2">
-          {billedIn ? <p className={NOTE}>{shopifyBilledThrough(billedIn)}</p> : null}
+          {billingShopName ? <p className={NOTE}>{shopifyBilledThrough(billingShopName)}</p> : null}
+          {willBillIn ? <p className={NOTE}>{shopifyWillBillThrough(willBillIn)}</p> : null}
+          {stores.length === 0 ? (
+            <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">
+              {SHOPIFY_NO_STORE_INSTALLED}
+            </p>
+          ) : null}
           {askStore ? (
             <label className="flex flex-col gap-1.5 text-sm text-fog-200">
               Bill through
