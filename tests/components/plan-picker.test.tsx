@@ -1,0 +1,169 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChoosePlanResult } from "@/app/billing/actions";
+
+const choosePlan = vi.hoisted(() => vi.fn<(f: FormData) => Promise<ChoosePlanResult>>());
+vi.mock("@/app/billing/actions", () => ({ choosePlan }));
+
+import { PlanPicker, type PlanPickerProps } from "@/components/billing/plan-picker";
+import { pickerPlans } from "@/lib/billing/plans";
+
+beforeEach(() => choosePlan.mockReset());
+
+const props = (over: Partial<PlanPickerProps> = {}): PlanPickerProps => ({
+  route: "shopify",
+  plans: pickerPlans(),
+  current: null,
+  stores: [{ shopDomain: "dev-test.myshopify.com", shopName: "Dev Test", needsReinstall: false }],
+  billingShopName: null,
+  pauseWarning: null,
+  preselect: null,
+  changesTo: null,
+  remainderUntil: null,
+  move: null,
+  ...over,
+});
+
+const choose = (plan: RegExp) => fireEvent.click(screen.getByRole("radio", { name: plan }));
+const interval = (name: "Monthly" | "Annual") => fireEvent.click(screen.getByRole("radio", { name }));
+
+async function submit() {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /^Continue/ }));
+  });
+  return choosePlan.mock.calls.at(-1)![0];
+}
+
+describe("PlanPicker", () => {
+  it("shows the three plans at PLANS prices for both intervals", () => {
+    render(<PlanPicker {...props({ route: "stripe", stores: [] })} />);
+    const card = (name: RegExp) => screen.getByRole("radio", { name }).closest("label")!.textContent;
+    expect(card(/Starter/)).toContain("$49/mo or $490/yr");
+    expect(card(/Pro/)).toContain("$129/mo or $1,290/yr");
+    expect(card(/Agency/)).toContain("$279/mo or $2,790/yr");
+    expect(card(/Starter/)).toContain("1 site");
+    expect(card(/Pro/)).toContain("5 sites");
+    expect(card(/Pro/)).toContain("20 articles per site each month");
+    expect(screen.getByRole("radio", { name: "Monthly" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Annual" })).toBeTruthy();
+  });
+
+  it("Shopify route: Agency says 10 sites and there is no extra-site price and no done-for-you offer", () => {
+    render(<PlanPicker {...props()} />);
+    const agency = screen.getByRole("radio", { name: /Agency/ }).closest("label")!.textContent!;
+    expect(agency).toContain("10 sites");
+    expect(document.body.textContent).not.toMatch(/extra site/i);
+    expect(document.body.textContent).not.toMatch(/\$19/);
+    expect(document.body.textContent).not.toMatch(/done-for-you/i);
+    expect(screen.getByText("You approve the charge in Shopify. It appears on your Shopify bill.")).toBeTruthy();
+  });
+
+  it("Stripe route shows the extra-site price", () => {
+    render(<PlanPicker {...props({ route: "stripe", stores: [] })} />);
+    const agency = screen.getByRole("radio", { name: /Agency/ }).closest("label")!.textContent!;
+    expect(agency).toContain("+$19 per extra site");
+    expect(screen.queryByText("You approve the charge in Shopify. It appears on your Shopify bill.")).toBeNull();
+    expect(screen.getByText(/Done-for-you/)).toBeTruthy();
+  });
+
+  it("asks which store only when there are several and none is billing", async () => {
+    const two = [
+      { shopDomain: "one.myshopify.com", shopName: "One", needsReinstall: false },
+      { shopDomain: "two.myshopify.com", shopName: null, needsReinstall: false },
+    ];
+    const { unmount } = render(<PlanPicker {...props({ stores: two })} />);
+    const select = screen.getByRole("combobox", { name: "Bill through" }) as HTMLSelectElement;
+    expect(select.value).toBe("one.myshopify.com");
+    expect(within(select).getByRole("option", { name: "two.myshopify.com" })).toBeTruthy();
+    fireEvent.change(select, { target: { value: "two.myshopify.com" } });
+    choose(/Pro/);
+    choosePlan.mockResolvedValueOnce({ error: "unavailable", message: "Shopify isn't available right now. Try again in a minute." });
+    const fd = await submit();
+    expect(fd.get("shop")).toBe("two.myshopify.com");
+    expect(fd.get("plan")).toBe("pro");
+    expect(screen.getByRole("alert").textContent).toBe("Shopify isn't available right now. Try again in a minute.");
+    unmount();
+
+    const billing = render(<PlanPicker {...props({ stores: two, billingShopName: "One" })} />);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByText("Billed through Shopify in One")).toBeTruthy();
+    billing.unmount();
+
+    render(<PlanPicker {...props()} />);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
+  });
+
+  it("a store HUI must be installed in again is named and cannot be billed", () => {
+    render(<PlanPicker {...props({ stores: [{ shopDomain: "dev-test.myshopify.com", shopName: "Dev Test", needsReinstall: true }] })} />);
+    expect(screen.getByText("HUI isn't installed in Dev Test. Install it again from Apps in your Shopify admin to choose a plan.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /^Continue/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows the pause confirmation for Agency over 10 sites", async () => {
+    render(<PlanPicker {...props({ pauseWarning: { count: 4, date: "March 5, 2027" } })} />);
+    choose(/Pro/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    choose(/Agency/);
+    const box = screen.getByRole("checkbox", { name: "I understand my 4 newest sites will pause when my card plan ends on March 5, 2027." }) as HTMLInputElement;
+    expect(box.required).toBe(true);
+    fireEvent.click(box);
+    choosePlan.mockResolvedValueOnce({ error: "unavailable", message: "x" });
+    expect((await submit()).get("confirmPause")).toBe("on");
+  });
+
+  it("a downgrade choice says the plan changes at the end of the paid cycle and an upgrade choice does not", () => {
+    const LINE = "Your plan changes at the end of the cycle you have paid for. Until then you keep Pro.";
+    render(<PlanPicker {...props({ current: { plan: "pro", interval: "year" }, billingShopName: "Dev Test" })} />);
+    choose(/Starter/);
+    interval("Annual");
+    expect(screen.getByText(LINE)).toBeTruthy();
+    choose(/Pro/);
+    interval("Monthly");
+    expect(screen.getByText(LINE)).toBeTruthy();
+    choose(/Agency/);
+    expect(screen.queryByText(LINE)).toBeNull();
+    choose(/Pro/);
+    interval("Annual");
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("a waiting change, a remainder and a move from card each say what happens", () => {
+    const { unmount } = render(<PlanPicker {...props({ current: { plan: "pro", interval: "month" }, changesTo: { plan: "starter", date: "January 15, 2027" } })} />);
+    expect(screen.getByText("Your plan changes to Starter on January 15, 2027. Choosing another plan replaces that change.")).toBeTruthy();
+    unmount();
+    const r = render(<PlanPicker {...props({ remainderUntil: "January 15, 2027" })} />);
+    expect(screen.getByText("Your current plan runs until January 15, 2027. A new plan starts, and is charged, today.")).toBeTruthy();
+    r.unmount();
+    render(<PlanPicker {...props({ move: { founding: true }, preselect: { plan: "agency", interval: "year" } })} />);
+    expect(screen.getByText("Your card plan then ends at the end of its period.")).toBeTruthy();
+    expect(screen.getByText("Your founding discount does not carry over.")).toBeTruthy();
+    expect((screen.getByRole("radio", { name: /Agency/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("radio", { name: "Annual" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("posts the move flag and shows a kept result", async () => {
+    render(<PlanPicker {...props({ move: { founding: false }, preselect: { plan: "pro", interval: "month" } })} />);
+    expect(screen.queryByText("Your founding discount does not carry over.")).toBeNull();
+    choosePlan.mockResolvedValueOnce({ kept: "pro", message: "Your plan stays Pro." });
+    const fd = await submit();
+    expect(fd.get("move")).toBe("on");
+    expect(fd.get("interval")).toBe("month");
+    expect(screen.getByRole("status").textContent).toBe("Your plan stays Pro.");
+  });
+
+  it("the serialized props contain no shpat_, no gid:// and no confirmation URL", () => {
+    const p = props({
+      current: { plan: "pro", interval: "month" },
+      billingShopName: "Dev Test",
+      changesTo: { plan: "starter", date: "January 15, 2027" },
+      pauseWarning: { count: 2, date: null },
+    });
+    const json = JSON.stringify(p);
+    expect(json).not.toContain("shpat_");
+    expect(json).not.toContain("gid://");
+    expect(json).not.toMatch(/confirm|charges\//i);
+    const { container } = render(<PlanPicker {...p} />);
+    expect(container.innerHTML).not.toMatch(/shpat_|gid:\/\/|charges\//);
+  });
+});

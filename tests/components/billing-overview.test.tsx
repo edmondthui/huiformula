@@ -1,0 +1,210 @@
+import { render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Db } from "@/lib/db/client";
+import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
+import type { Interval, PlanId } from "@/lib/billing/plans";
+import { createTestDb } from "../helpers/db";
+
+const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null }));
+class Redirect extends Error { constructor(readonly to: string) { super(to); } }
+vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
+vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); } }));
+vi.mock("@/app/billing/actions", () => ({ openBillingPortal: async () => {}, changePlan: async () => {} }));
+const stripe = vi.hoisted(() => ({ subscriptions: { retrieve: vi.fn() } }));
+vi.mock("@/lib/billing/stripe", () => ({ getStripe: () => stripe, isBillingConfigured: () => true }));
+
+import { BillingOverview } from "@/components/billing/overview";
+
+const SHOP = "dev-test.myshopify.com";
+const END = new Date("2099-01-15T12:00:00Z");
+const END_TEXT = "January 15, 2099";
+
+let db: Db;
+beforeEach(async () => {
+  db = await createTestDb();
+  state.db = db;
+  state.user = { id: "acct", email: "me@example.com", emailVerified: true };
+  await db.insert(user).values({ id: "acct", name: "Acct", email: "me@example.com", emailVerified: true });
+  stripe.subscriptions.retrieve.mockReset().mockResolvedValue({ id: "sub_1", discounts: [] });
+});
+afterEach(() => vi.unstubAllEnvs());
+
+async function site(domain: string): Promise<string> {
+  const [row] = await db.insert(sites).values({ accountId: "acct", url: `https://${domain}/`, domain }).returning();
+  return row.id;
+}
+
+async function store(
+  shopDomain: string,
+  opts: { plan?: PlanId; interval?: Interval; billingStatus?: "active" | "none"; status?: "active" | "error" | "uninstalled"; test?: boolean; shopName?: string | null; periodEnd?: Date | null } = {},
+) {
+  await db.insert(shopifyInstallations).values({
+    shopDomain,
+    shopName: opts.shopName === undefined ? "Dev Test" : opts.shopName,
+    shopGid: "gid://shopify/Shop/1",
+    accessEnc: "shpat_secret",
+    appId: "fake",
+    status: opts.status ?? "active",
+    installedAt: new Date("2026-01-01T00:00:00Z"),
+    billingPlan: opts.plan ?? "pro",
+    billingStatus: opts.billingStatus ?? "active",
+    billingInterval: opts.interval ?? "month",
+    billingPeriodEnd: opts.periodEnd === undefined ? END : opts.periodEnd,
+    billingSubscriptionId: "gid://shopify/AppSubscription/9",
+    billingTest: opts.test ?? false,
+  });
+}
+
+async function linked(domain: string, shopDomain: string) {
+  const id = await site(domain);
+  await db.insert(connections).values({ siteId: id, platform: "shopify", status: "active", shopDomain, secretEnc: "", capabilities: [] });
+}
+
+const row = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
+const STRIPE_CONTROLS = ["Manage billing", "Update payment method"];
+
+function expectNoStripeControls() {
+  for (const name of STRIPE_CONTROLS) expect(screen.queryByRole("button", { name })).toBeNull();
+  // The Stripe change-plan form is a radio list with a submit button; the Shopify card has a link.
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.queryByRole("link", { name: /pricing/i })).toBeNull();
+  for (const a of screen.queryAllByRole("link")) expect(a.getAttribute("href")).not.toBe("/pricing");
+}
+
+describe("/dashboard/billing for plans billed through Shopify", () => {
+  it("shows Billed through Shopify in the store with Change plan and no Stripe controls", async () => {
+    await store(SHOP, { plan: "pro", interval: "year" });
+    await linked("store.com", SHOP);
+    await site("b.com");
+    const { container } = render(await BillingOverview());
+    expect(row("Plan")).toBe("Pro");
+    expect(row("Billed")).toBe("Annual");
+    expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
+    expect(row("Sites")).toBe("2 of 5 sites");
+    expect(screen.getByText(`Renews ${END_TEXT}`)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Change plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
+    expect(screen.queryByText(/Test charge/)).toBeNull();
+    expect(screen.queryByText(/don't count toward/)).toBeNull();
+    expectNoStripeControls();
+    expect(container.innerHTML).not.toMatch(/shpat_|gid:\/\/|admin\.shopify\.com/);
+  });
+
+  it("names the store by its domain when Shopify gave no name", async () => {
+    await store(SHOP, { shopName: null });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.getByText(`Billed through Shopify in ${SHOP}`)).toBeTruthy();
+  });
+
+  it("marks a test charge", async () => {
+    await store(SHOP, { test: true });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.getByText("Test charge: this development store is not billed.")).toBeTruthy();
+  });
+
+  it("a waiting downgrade shows Changes to Starter on the cycle end date, keeps Pro as the plan and still counts sites against Pro", async () => {
+    await store(SHOP, { plan: "starter", interval: "month", periodEnd: END });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: END });
+    await linked("store.com", SHOP);
+    await site("b.com");
+    await site("c.com");
+    render(await BillingOverview());
+    expect(row("Plan")).toBe("Pro");
+    expect(row("Sites")).toBe("3 of 5 sites");
+    expect(screen.getByText(`Changes to Starter on ${END_TEXT}`)).toBeTruthy();
+    expect(screen.queryByText(/^Renews/)).toBeNull();
+    expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Change plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
+    expectNoStripeControls();
+  });
+
+  it("a waiting change of interval says how it is billed", async () => {
+    await store(SHOP, { plan: "pro", interval: "month" });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "year", endsAt: END });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(row("Billed")).toBe("Annual");
+    expect(screen.getByText(`Changes to Pro on ${END_TEXT}, billed monthly`)).toBeTruthy();
+  });
+
+  it("no Changes line for an unapproved pending change, or for a remainder left by a cancel or an uninstall", async () => {
+    // A pending change HUI created but the merchant never approved: only an id, no remainder.
+    await store(SHOP, { plan: "pro", interval: "month" });
+    await db.update(shopifyInstallations).set({ billingPendingSubscriptionId: "gid://shopify/AppSubscription/10", billingPendingCreatedAt: new Date() });
+    await linked("store.com", SHOP);
+    const first = render(await BillingOverview());
+    expect(screen.queryByText(/Changes to/)).toBeNull();
+    expect(screen.getByText(`Renews ${END_TEXT}`)).toBeTruthy();
+    expect(first.container.innerHTML).not.toContain("gid://");
+    first.unmount();
+
+    // The store was uninstalled: only its remainder is left.
+    await db.update(shopifyInstallations).set({ status: "uninstalled", billingStatus: "none", billingPlan: null, billingPendingSubscriptionId: null });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: END });
+    render(await BillingOverview());
+    expect(row("Plan")).toBe("Pro");
+    expect(screen.queryByText(/Changes to/)).toBeNull();
+    expect(screen.queryByText(/^Renews/)).toBeNull();
+    expectNoStripeControls();
+  });
+
+  it("lists a second store with a charge", async () => {
+    await store(SHOP, { plan: "pro" });
+    await store("second.myshopify.com", { plan: "starter", shopName: "Second" });
+    await linked("store.com", SHOP);
+    await linked("second.com", "second.myshopify.com");
+    render(await BillingOverview());
+    expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
+    const dup = screen.getByRole("region", { name: "Another store with a charge" });
+    expect(within(dup).getByText("You are paying for HUI in more than one store. One plan covers your whole account.")).toBeTruthy();
+    expect(within(dup).getByText("Second")).toBeTruthy();
+    expect(within(dup).queryByText("Dev Test")).toBeNull();
+  });
+
+  it("shows both plans when Stripe and Shopify are live", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month", currentPeriodEnd: new Date("2099-03-05T12:00:00Z") });
+    await store(SHOP, { plan: "pro" });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
+    expect(screen.getByText("Your plan is also billed through Shopify in Dev Test. Your card plan ends on March 5, 2099.")).toBeTruthy();
+    expectNoStripeControls();
+  });
+
+  it("a higher card plan beside a Shopify charge says to keep one", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "month", currentPeriodEnd: new Date("2099-03-05T12:00:00Z") });
+    await store(SHOP, { plan: "starter" });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.getByText("You have two plans. Keep one.")).toBeTruthy();
+    expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
+    expectNoStripeControls();
+  });
+
+  it("a Shopify-route account without a plan links to the picker, not to /pricing", async () => {
+    await store(SHOP, { billingStatus: "none" });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.getByText("You don't have a plan yet.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
+    expect(screen.queryByText(/don't count toward/)).toBeNull();
+    expectNoStripeControls();
+  });
+
+  it("a Stripe-route account without a plan still links to /pricing", async () => {
+    render(await BillingOverview());
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/pricing");
+  });
+
+  it("an uninstalled store's stale active status is not shown as a plan", async () => {
+    await store(SHOP, { status: "uninstalled", billingStatus: "active", plan: "agency" });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.queryByText(/Billed through Shopify/)).toBeNull();
+    expect(screen.queryByText("Agency")).toBeNull();
+    expect(screen.getByText("You don't have a plan yet.")).toBeTruthy();
+  });
+});

@@ -64,31 +64,26 @@ describe("/dashboard/billing", () => {
     expect(screen.getByRole("button", { name: "Manage billing" })).toBeTruthy();
   });
 
-  it("sites linked to a Shopify store are listed, and count toward the plan's sites", async () => {
+  it("a site linked to a Shopify store counts toward the card plan's sites; no Shopify plan page link", async () => {
     vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     await addSites(2);
     const [store] = await db.insert(sites).values({ accountId: "acct", url: "https://store.com/", domain: "store.com" }).returning();
     await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "fake", status: "active", installedAt: new Date(), billingStatus: "active", billingPlan: "starter" });
     await db.insert(connections).values({ siteId: store.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
-    render(await BillingOverview());
-    expect(screen.getByText("3 of 5 sites")).toBeTruthy();
-    const shopify = screen.getByRole("region", { name: "Billed by Shopify" });
-    expect(within(shopify).getByText("store.com")).toBeTruthy();
-    expect(within(shopify).getByText("Billed by Shopify")).toBeTruthy();
-    expect(within(shopify).getByRole("link", { name: "Change plan in Shopify" }).getAttribute("href")).toBe(
-      "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans",
-    );
+    const { container } = render(await BillingOverview());
+    expect(within(screen.getByRole("region", { name: "Card plan" })).getByText("3 of 5 sites")).toBeTruthy();
+    expect(screen.getByText("You have two plans. Keep one.")).toBeTruthy();
+    expect(container.innerHTML).not.toContain("admin.shopify.com");
+    expect(screen.queryByText(/don't count toward/)).toBeNull();
   });
 
-  it("a Shopify-only account sees its store's plan link next to the no-plan line", async () => {
-    vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
+  it("a Shopify-only account without a plan is sent to HUI's plan picker", async () => {
     const [store] = await db.insert(sites).values({ accountId: "acct", url: "https://store.com/", domain: "store.com" }).returning();
     await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "fake", status: "active", installedAt: new Date() });
     await db.insert(connections).values({ siteId: store.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
     render(await BillingOverview());
-    const shopify = screen.getByRole("region", { name: "Billed by Shopify" });
-    expect(within(shopify).getByRole("link", { name: "Choose a plan in Shopify" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
   });
 
   it("past_due shows the payment-failed line", async () => {

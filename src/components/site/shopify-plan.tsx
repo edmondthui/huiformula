@@ -6,7 +6,10 @@ import { buttonVariants } from "@/components/ui/button";
  */
 export const SHOPIFY_PLAN_LAST_STEP = "Last step: choose your HUI plan. Shopify adds it to your Shopify bill.";
 export const SHOPIFY_NO_PLAN = "No HUI plan on this store yet. HUI can't change this store until you choose one.";
-export const SHOPIFY_BILLED = "Billed by Shopify";
+/** Where an account's plan is billed when a store carries it (the billing page and the plan picker). */
+export const shopifyBilledThrough = (store: string) => `Billed through Shopify in ${store}`;
+/** A development store's charge is a test charge: Shopify never bills it. */
+export const SHOPIFY_TEST_CHARGE = "Test charge: this development store is not billed.";
 /** The card's plan line: the plan's name when Shopify gave one, else that a HUI plan is active. */
 export const shopifyPlanLine = (handle: string | null) => (handle ? `Plan: ${handle}, billed by Shopify` : "HUI plan active, billed by Shopify");
 

@@ -150,3 +150,18 @@ export function shopifyListingPlans(): { name: string; handle: string; monthlyUs
     articlesPerSite: PLANS[id].articlesPerSite,
   }));
 }
+
+/** One plan as HUI's plan picker shows it: every number read from PLANS. */
+export type PickerPlan = { id: PlanId; name: string; monthlyUsd: number; yearlyUsd: number; sites: number; articlesPerSite: number };
+
+/** The three plans for HUI's plan picker (`/dashboard/billing/plan`), cheapest first. */
+export function pickerPlans(): PickerPlan[] {
+  return PLAN_IDS.map((id) => ({
+    id,
+    name: PLANS[id].name,
+    monthlyUsd: PLANS[id].monthlyCents / 100,
+    yearlyUsd: PLANS[id].annualCents / 100,
+    sites: PLANS[id].includedSites,
+    articlesPerSite: PLANS[id].articlesPerSite,
+  }));
+}

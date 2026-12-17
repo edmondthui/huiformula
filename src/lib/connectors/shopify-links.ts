@@ -22,18 +22,22 @@ export interface ShopifyLinkedSite {
   id: string;
   domain: string;
   shopDomain: string | null;
-  /** The store's HUI plan in Shopify as last checked: true when `active`. */
+  /**
+   * The store's HUI charge as last checked counts: the store is installed (`active` or `error`) and
+   * its charge is `active` (the rule of `shopifyPayingStores`). For display only: an uninstalled
+   * store's stale billing status never counts.
+   */
   planActive: boolean;
 }
 
 /** The account's sites with a live Shopify link, oldest first, each with its store's plan state. */
 export async function shopifyLinkedSites(db: Db, accountId: string): Promise<ShopifyLinkedSite[]> {
   const rows = await db
-    .select({ id: sites.id, domain: sites.domain, shopDomain: connections.shopDomain, billingStatus: shopifyInstallations.billingStatus })
+    .select({ id: sites.id, domain: sites.domain, shopDomain: connections.shopDomain, billingStatus: shopifyInstallations.billingStatus, installStatus: shopifyInstallations.status })
     .from(sites)
     .innerJoin(connections, eq(connections.siteId, sites.id))
     .leftJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
     .where(and(eq(sites.accountId, accountId), liveShopifyLink()))
     .orderBy(asc(sites.createdAt), asc(sites.id));
-  return rows.map((r) => ({ id: r.id, domain: r.domain, shopDomain: r.shopDomain, planActive: r.billingStatus === "active" }));
+  return rows.map((r) => ({ id: r.id, domain: r.domain, shopDomain: r.shopDomain, planActive: r.billingStatus === "active" && (r.installStatus === "active" || r.installStatus === "error") }));
 }
