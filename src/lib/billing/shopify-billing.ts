@@ -358,17 +358,22 @@ export async function startFirstAuditOnce(db: Db, siteId: string, accountId: str
 
 /**
  * After a site's Shopify link changed (linked, unlinked, or the app removed), once that change is
- * committed: re-applies the owner's site limit, and when the account now has paid access (a store
- * can choose its plan before it is linked; a second store can join an already-paying account),
- * starts the first audit of every site of the account that never had one. Best-effort: never
- * throws; logs the error's name only.
+ * committed: re-applies the owner's site limit (every site counts, so a linked store over the
+ * limit is paused). Only when a link was `added` and the account has paid access (a store can
+ * choose its plan before it is linked; a store can join an already-paying account, Stripe or
+ * Shopify) does it start the first audit of every unpaused site of the account that never had one;
+ * an unlink or an uninstall starts nothing. Best-effort: never throws; logs the error's name only.
  */
-export async function afterShopifyLinkChange(db: Db, siteId: string, opts: { now?: Date; startAudit?: StartAudit } = {}): Promise<void> {
+export async function afterShopifyLinkChange(
+  db: Db,
+  siteId: string,
+  opts: { now?: Date; startAudit?: StartAudit; added?: boolean } = {},
+): Promise<void> {
   try {
     const [row] = await db.select({ accountId: sites.accountId }).from(sites).where(eq(sites.id, siteId));
     if (!row) return;
     await enforceSiteLimitLogged(db, row.accountId);
-    await startFirstAuditsIfPaid(db, row.accountId, opts.now ?? new Date(), opts.startAudit);
+    if (opts.added) await startFirstAuditsIfPaid(db, row.accountId, opts.now ?? new Date(), opts.startAudit);
   } catch (err) {
     console.error(`shopify link follow-up failed: ${err instanceof Error ? err.name : "unknown error"}`);
   }

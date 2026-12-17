@@ -424,34 +424,91 @@ describe("sweepAgencyExtraSites: time budget and order", () => {
   });
 });
 
-describe("enforceSiteLimit with Shopify-billed sites", () => {
+describe("every site counts, the Shopify-linked ones included", () => {
   const SHOP = "hui-dev-test.myshopify.com";
 
-  async function linkStore(siteId: string, billingStatus: "active" | "none") {
-    await db.insert(shopifyInstallations).values({ shopDomain: SHOP, shopGid: "gid://shopify/Shop/1", appId: "id", status: "active", installedAt: new Date(T0), billingStatus });
+  /** Links `siteId` to the store; `plan` set = the store's HUI charge is active at that tier. */
+  async function linkStore(siteId: string, plan: PlanId | null) {
+    await db.insert(shopifyInstallations).values({
+      shopDomain: SHOP,
+      shopGid: "gid://shopify/Shop/1",
+      appId: "id",
+      status: "active",
+      installedAt: new Date(T0),
+      billingStatus: plan ? "active" : "none",
+      billingPlan: plan,
+      billingInterval: plan ? "month" : null,
+    });
     await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
   }
+  const setStorePlan = (plan: PlanId | null) =>
+    db.update(shopifyInstallations).set({ billingStatus: plan ? "active" : "none", billingPlan: plan }).where(eq(shopifyInstallations.shopDomain, SHOP));
 
-  it("a Shopify-billed site is not counted and not paused", async () => {
+  it("a Shopify-linked site counts toward the Stripe plan's site limit", async () => {
     await setSub("starter");
     const all = await addSites(3);
-    await linkStore(all[0].id, "active");
+    await linkStore(all[0].id, null);
     const r = await enforceSiteLimit(db, "acct");
-    expect(r.paused).toEqual([all[2].id]);
-    expect(await pausedDomains()).toEqual(["site2.com"]);
+    expect(new Set(r.paused)).toEqual(new Set([all[1].id, all[2].id]));
+    expect(await pausedDomains()).toEqual(["site1.com", "site2.com"]);
   });
 
-  it("a linked store with no plan yet is not counted against the Stripe limit", async () => {
+  it("a site paused for the limit resumes when its store's plan becomes active", async () => {
     await setSub("starter");
-    const all = await addSites(2);
-    await linkStore(all[0].id, "none");
+    const all = await addSites(3);
+    await linkStore(all[0].id, null);
+    await enforceSiteLimit(db, "acct");
+    await setStorePlan("pro");
+    const r = await enforceSiteLimit(db, "acct");
+    expect(new Set(r.resumed)).toEqual(new Set([all[1].id, all[2].id]));
+    expect(await pausedDomains()).toEqual([]);
+  });
+
+  it("a downgrade pauses the newest sites and an upgrade resumes them", async () => {
+    const all = await addSites(7);
+    await linkStore(all[0].id, "pro");
+    await enforceSiteLimit(db, "acct");
+    expect(await pausedDomains()).toEqual(["site5.com", "site6.com"]);
+
+    await setStorePlan("starter");
+    await enforceSiteLimit(db, "acct");
+    expect(await pausedDomains()).toEqual(all.slice(1).map((s) => s.domain));
+
+    await setStorePlan("agency");
+    const up = await enforceSiteLimit(db, "acct");
+    expect(new Set(up.resumed)).toEqual(new Set(all.slice(1).map((s) => s.id)));
+    expect(await pausedDomains()).toEqual([]);
+    expect(await db.select().from(sites)).toHaveLength(7);
+  });
+
+  it("losing the Shopify plan pauses nothing", async () => {
+    const all = await addSites(3);
+    await linkStore(all[0].id, "pro");
+    await setStorePlan(null);
     expect(await enforceSiteLimit(db, "acct")).toEqual({ paused: [], resumed: [] });
     expect(await pausedDomains()).toEqual([]);
   });
 
-  // Option A: the store's plan paid only for its own site, so the account stayed without a plan and
-  // the other site stayed paused. Since one plan per account (Task 4) the store's plan is the
-  // account's, so this no longer holds as written. (Its imports, refreshShopifyBilling and
-  // fakeShopify, were removed with it.)
-  it.todo("Task 5 rewrites: a site paused for the limit resumes when its store's plan becomes active");
+  it("an account billed by Shopify Agency makes no Stripe call, and stops at 10 sites", async () => {
+    const all = await addSites(12);
+    await linkStore(all[0].id, "agency");
+    await enforceSiteLimit(db, "acct");
+    expect(await pausedDomains()).toEqual(["site10.com", "site11.com"]);
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly");
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await sweepAgencyExtraSites(db, { stripe: f.stripe }, { now: () => T0 });
+    log.mockRestore();
+    expect(f.api.subscriptions.retrieve).not.toHaveBeenCalled();
+  });
+
+  it("Stripe Agency and Shopify Agency both live: no site pauses, and the store's site counts toward the extra-site quantity", async () => {
+    await setSub("agency");
+    const all = await addSites(12);
+    await linkStore(all[0].id, "agency");
+    expect(await enforceSiteLimit(db, "acct")).toEqual({ paused: [], resumed: [] });
+    const f = fakeStripeSubscription("sub_1", "hui_agency_monthly");
+    await syncAgencyExtraSites(db, "acct", { stripe: f.stripe });
+    expect(f.extraSites()).toBe(2);
+  });
 });

@@ -68,7 +68,7 @@ describe("addSite action", () => {
     state.user = { id: "acct", email: "payer@example.com", emailVerified: true };
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
     await db.insert(sites).values({ accountId: "acct", url: "https://a.com", domain: "a.com" });
-    expect(await addSite(form("b.com"))).toEqual({ notice: { reason: "site_limit", limit: 1 } });
+    expect(await addSite(form("b.com"))).toEqual({ notice: { reason: "site_limit", limit: 1, billedBy: "stripe" } });
   });
 
   it("Agency at 10 asks to confirm (echoing the url), then a confirmed submit adds the site and bills 1 extra", async () => {

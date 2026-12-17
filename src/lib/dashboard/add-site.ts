@@ -1,9 +1,9 @@
-import { and, count, eq, not, sql } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { runs, shopifyInstallations, sites } from "@/lib/db/schema";
 import { currentAccessSubscription, getAccountEntitlement } from "@/lib/billing/entitlement";
 import { PLANS } from "@/lib/billing/plans";
-import { shopifyLinkedSite, siteLockKey } from "@/lib/billing/site-limit";
+import { siteLockKey } from "@/lib/billing/site-limit";
 import { BETA_SAMPLE_SIZE, estimateAuditTokens } from "@/lib/audit/estimate";
 import { InvalidUrlError, normalizeInputUrl } from "@/lib/crawl/url";
 import { releaseSpend, reserveSpend, utcDay } from "@/lib/free-audit/spend";
@@ -19,13 +19,17 @@ export type AddSiteDecision =
   | { kind: "added"; siteId: string }
   | { kind: "queued"; siteId: string; runId: string }
   | { kind: "denied"; reason: "no_plan" | "email_unverified" | "invalid_url" | "already_added" | "confirm_extra_site"; siteId?: string }
-  /** `limit` is the plan's site count, for "Your plan includes N sites." */
-  | { kind: "denied"; reason: "site_limit"; limit: number };
+  /**
+   * `limit` is the plan's site count, for "Your plan includes N sites."; `billedBy` says who bills
+   * the plan (`shopify`: the account's plan is billed through Shopify; else `stripe`, beta included),
+   * so the form can name the Shopify Agency cap.
+   */
+  | { kind: "denied"; reason: "site_limit"; limit: number; billedBy: "shopify" | "stripe" };
 
 export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason"];
 
 /** A refused add, as the add-site form shows it. `url` is echoed back for confirm_extra_site. */
-export type AddSiteNotice = { reason: AddSiteReason; siteId?: string; limit?: number; url?: string };
+export type AddSiteNotice = { reason: AddSiteReason; siteId?: string; limit?: number; billedBy?: "shopify" | "stripe"; url?: string };
 
 /**
  * "Add a site": creates the site and its first audit run (mode 'beta', HUI's own key, until BYOK
@@ -33,24 +37,28 @@ export type AddSiteNotice = { reason: AddSiteReason; siteId?: string; limit?: nu
  * Over the cap the run is left queued for the hourly release. Enqueue happens after commit; if it
  * fails the reservation is given back and the run waits for the hourly release. No free-audit claim row.
  *
- * Access comes from the account's entitlement (subscription or beta). The plan's limit counts all
- * the account's sites, paused or not, except those linked to a Shopify store (billed by Shopify),
+ * Access comes from the account's entitlement (Stripe, Shopify or beta: one plan per account). The
+ * plan's limit counts every site of the account, paused or not, a Shopify-linked one included,
  * under the per-account lock enforceSiteLimit also takes:
  * enforceSiteLimit keeps the oldest N sites active (paused ones included), and a new site is the
  * newest, so it stays active only if the account has fewer than N sites. A site accepted here is
- * never paused by the next enforceSiteLimit run on the same plan. Agency has no cap but
- * each site past the 10 included is billed: the owner must confirm (`confirmExtraSite`), and after
- * commit `syncExtraSites` updates the Stripe quantity. A failed sync is logged and the site stays;
- * the nightly sweep repairs the quantity.
+ * never paused by the next enforceSiteLimit run on the same plan. Agency billed through Shopify
+ * stops at 10 (`site_limit`, `billedBy: "shopify"`). Stripe Agency has no cap but each site past
+ * the 10 included is billed: the owner must confirm (`confirmExtraSite`), and after commit
+ * `syncExtraSites` updates the Stripe quantity. That holds whenever a live Stripe Agency
+ * subscription sets the (unlimited) limit, including the tie with a Shopify Agency charge (source
+ * `shopify`, Stripe's limit, spec D2): the extra site is charged in Stripe, so it is confirmed. A
+ * failed sync is logged and the site stays; the nightly sweep repairs the quantity.
  *
  * `viaShopify`: the store's own domain, added from the Shopify link page. The caller has checked
  * the store pass; here the store must be installed and the address must be its primary domain or
  * its myshopify address (else `invalid_url`). The account needs no plan for it and the site is
- * outside the Stripe site count (it is billed by Shopify), so `no_plan`, `site_limit` and the
- * Agency extra-site charge don't apply; the duplicate check under the lock still does. It never
- * starts an audit on HUI's key, whatever the account's plan (`{ kind: "added" }`, no run, no spend
- * reserved): the store's own Shopify plan pays for this site, and its first audit comes once that
- * plan is active (`refreshShopifyBilling` starts it).
+ * always added, even over the limit (an install must not dead-end): `no_plan`, `site_limit` and the
+ * Agency extra-site charge don't apply; the duplicate check under the lock still does. The caller
+ * links it and runs `enforceSiteLimit`, which pauses it when the account is over its limit. It
+ * never starts an audit on HUI's key (`{ kind: "added" }`, no run, no spend reserved): its first
+ * audit comes when the link is added and the account has a plan (`afterShopifyLinkChange`), or
+ * once the store's plan is active (`refreshShopifyBilling`).
  */
 export async function addSite(args: {
   db: Db;
@@ -96,10 +104,11 @@ export async function addSite(args: {
     if (existing) return { denied: { kind: "denied", reason: "already_added", siteId: existing.id } };
     let billedExtra = false;
     if (!viaShopify) {
-      // Sites linked to a Shopify store are billed by Shopify: outside the Stripe count.
-      const [{ n }] = await tx.select({ n: count() }).from(sites).where(and(eq(sites.accountId, user.id), not(shopifyLinkedSite)));
+      // Every site counts, paused or Shopify-linked.
+      const [{ n }] = await tx.select({ n: count() }).from(sites).where(eq(sites.accountId, user.id));
       if (entitlement.siteLimit !== null && n >= entitlement.siteLimit) {
-        return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit } };
+        const billedBy = entitlement.source === "shopify" ? "shopify" : "stripe";
+        return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit, billedBy } };
       }
       // Extra sites are billed in Stripe: whenever a live Stripe Agency plan sets the (unlimited) limit,
       // including the tie with a Shopify Agency charge (source "shopify", Stripe's limit).

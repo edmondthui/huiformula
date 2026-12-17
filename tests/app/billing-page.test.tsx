@@ -64,7 +64,7 @@ describe("/dashboard/billing", () => {
     expect(screen.getByRole("button", { name: "Manage billing" })).toBeTruthy();
   });
 
-  it("sites billed through Shopify are listed as Billed by Shopify, outside the Stripe plan's site count", async () => {
+  it("sites linked to a Shopify store are listed, and count toward the plan's sites", async () => {
     vi.stubEnv("SHOPIFY_APP_HANDLE", "hui-seo");
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
     await addSites(2);
@@ -72,7 +72,7 @@ describe("/dashboard/billing", () => {
     await db.insert(shopifyInstallations).values({ shopDomain: "hui-dev-test.myshopify.com", appId: "fake", status: "active", installedAt: new Date(), billingStatus: "active", billingPlan: "starter" });
     await db.insert(connections).values({ siteId: store.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
     render(await BillingOverview());
-    expect(screen.getByText("2 of 5 sites")).toBeTruthy();
+    expect(screen.getByText("3 of 5 sites")).toBeTruthy();
     const shopify = screen.getByRole("region", { name: "Billed by Shopify" });
     expect(within(shopify).getByText("store.com")).toBeTruthy();
     expect(within(shopify).getByText("Billed by Shopify")).toBeTruthy();

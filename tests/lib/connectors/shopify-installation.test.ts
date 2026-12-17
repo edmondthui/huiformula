@@ -517,7 +517,7 @@ describe("installationWorks and refreshShopifyConnection", () => {
   });
 });
 
-describe("the Stripe site limit and the first audit follow the link", () => {
+describe("the site limit and the first audit follow the link", () => {
   const pausedIds = async () => (await db.select({ id: sites.id, pausedAt: sites.pausedAt }).from(sites)).filter((s) => s.pausedAt !== null).map((s) => s.id);
 
   beforeEach(async () => {
@@ -527,26 +527,29 @@ describe("the Stripe site limit and the first audit follow the link", () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acc1", status: "active", plan: "starter", interval: "month" });
   });
 
-  it("unlinking a store re-applies the Stripe site limit", async () => {
+  it("a linked store's site counts: linking applies the limit, and unlinking keeps it", async () => {
     expect(await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP })).toEqual({ ok: true });
-    // The store's site is outside the count: the other one fits the plan.
-    expect(await pausedIds()).toEqual([]);
+    // Starter covers one site: the store's (the oldest) stays, the newer one pauses.
+    expect(await pausedIds()).toEqual([otherSiteId]);
     await unlinkShopifyStore(db, siteId);
-    // Back in the count: the newest site is the one over the limit.
     expect(await pausedIds()).toEqual([otherSiteId]);
   });
 
-  it("an uninstall re-applies the Stripe site limit", async () => {
+  it("an uninstall re-applies the site limit: the store's plan no longer covers the account", async () => {
+    // The store pays Pro: the account's plan is Pro, both sites run.
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro" });
     await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
     expect(await pausedIds()).toEqual([]);
     await markUninstalled(db, SHOP, new Date(now.getTime() + DAY));
+    // Back on Stripe Starter: the newest site pauses.
     expect(await pausedIds()).toEqual([otherSiteId]);
   });
 
-  it("linking takes a paused site out of the Stripe count and resumes it", async () => {
+  it("linking applies the limit oldest first: a paused oldest site resumes and the newer one pauses", async () => {
     await db.update(sites).set({ pausedAt: new Date() }).where(eq(sites.id, siteId));
     await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
-    expect(await pausedIds()).toEqual([]);
+    // The store's site is the oldest, so the Starter limit keeps it and pauses the newer one.
+    expect(await pausedIds()).toEqual([otherSiteId]);
   });
 
   it("a store that chose its plan before linking gets its site's first audit at link time", async () => {

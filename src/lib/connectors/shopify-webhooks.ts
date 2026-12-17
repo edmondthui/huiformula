@@ -140,7 +140,7 @@ async function redactShop(db: Db, shop: string, deliveryId: string): Promise<boo
     return linked;
   });
   if (siteIds === null) return false;
-  // The connections were already disconnected by the uninstall, so the Stripe count shouldn't
+  // The connections were already disconnected by the uninstall, so the account's plan shouldn't
   // move; re-applying the site limit is one cheap, best-effort check per site.
   for (const siteId of siteIds) await afterShopifyLinkChange(db, siteId);
   return true;

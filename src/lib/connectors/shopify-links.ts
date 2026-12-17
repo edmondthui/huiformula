@@ -1,7 +1,7 @@
 /**
  * What a "live Shopify link" is, in one place: a site's Shopify connection row that isn't
- * `disconnected` (working or broken). A live link is what takes a site out of the Stripe count,
- * what a store's plan pays for, and what only one site may hold per store (`connections_shop_uq`).
+ * `disconnected` (working or broken). A live link is what makes a store's plan the account's
+ * (with an active charge), and what only one site may hold per store (`connections_shop_uq`).
  */
 import { and, asc, eq, ne, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";

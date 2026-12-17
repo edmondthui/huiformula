@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { eq, isNull } from "drizzle-orm";
+import { eq, isNotNull, isNull } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { connections, freeAuditClaims, platformSpendDaily, runs, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
+import { connections, freeAuditClaims, platformSpendDaily, runs, shopifyInstallations, sites, subscriptions, user as users } from "@/lib/db/schema";
 import { addSite, BETA_MAX_SITES, BETA_TOKEN_BUDGET } from "@/lib/dashboard/add-site";
 import type { PlanId } from "@/lib/billing/plans";
 import { enforceSiteLimit, syncAgencyExtraSites } from "@/lib/billing/site-limit";
@@ -10,7 +10,7 @@ import { fakeStripeSubscription } from "../../helpers/fake-stripe";
 import { releaseQueuedFreeAudits } from "@/lib/free-audit/release";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify } from "../../helpers/fake-shopify";
-import { markUninstalled, saveInstallation } from "@/lib/connectors/shopify-installation";
+import { linkShopifyStore, markUninstalled, saveInstallation } from "@/lib/connectors/shopify-installation";
 import type { ShopifyTokens } from "@/lib/connectors/shopify-oauth";
 
 const NOW = new Date("2026-12-12T10:00:00Z");
@@ -69,7 +69,7 @@ describe("addSite (beta)", () => {
   it("refuses the 11th site with no rows created", async () => {
     for (let i = 0; i < BETA_MAX_SITES; i++) expect((await add({ rawUrl: `site${i}.com` })).kind).toBe("started");
     enqueue.mockClear();
-    expect(await add({ rawUrl: "one-too-many.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: BETA_MAX_SITES });
+    expect(await add({ rawUrl: "one-too-many.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: BETA_MAX_SITES, billedBy: "stripe" });
     expect(await db.select().from(sites)).toHaveLength(BETA_MAX_SITES);
     expect(await db.select().from(runs)).toHaveLength(BETA_MAX_SITES);
     expect(enqueue).not.toHaveBeenCalled();
@@ -114,7 +114,7 @@ describe("addSite (paid plans)", () => {
   it("Pro with 5 sites adding a 6th is site_limit (limit 5), no rows", async () => {
     await subscribe("pro");
     await seed(5);
-    expect(await addAs()).toEqual({ kind: "denied", reason: "site_limit", limit: 5 });
+    expect(await addAs()).toEqual({ kind: "denied", reason: "site_limit", limit: 5, billedBy: "stripe" });
     expect(await siteCount()).toBe(5);
     expect(await db.select().from(runs)).toHaveLength(0);
   });
@@ -122,7 +122,7 @@ describe("addSite (paid plans)", () => {
   it("Starter with paused sites is at its limit: paused sites count, so the add is refused", async () => {
     await subscribe("starter");
     await seed(3, { pausedAt: new Date(), createdAt: new Date("2026-01-01T00:00:00Z") });
-    expect(await addAs()).toEqual({ kind: "denied", reason: "site_limit", limit: 1 });
+    expect(await addAs()).toEqual({ kind: "denied", reason: "site_limit", limit: 1, billedBy: "stripe" });
     expect(await siteCount()).toBe(3);
   });
 
@@ -136,7 +136,7 @@ describe("addSite (paid plans)", () => {
     const [site] = await db.select().from(sites).where(eq(sites.id, d.siteId));
     expect(site.pausedAt).toBeNull();
     // At the limit now: the refusal case, and enforcing again still changes nothing.
-    expect(await addAs({ rawUrl: "sixth.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 5 });
+    expect(await addAs({ rawUrl: "sixth.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 5, billedBy: "stripe" });
     expect(await enforceSiteLimit(db, payer.id)).toEqual({ paused: [], resumed: [] });
   });
 
@@ -148,7 +148,7 @@ describe("addSite (paid plans)", () => {
     expect(sync).not.toHaveBeenCalled();
   });
 
-  it("Agency at 10 without confirmation asks to confirm and creates nothing", async () => {
+  it("Stripe Agency still asks to confirm the eleventh site, and creates nothing until it is confirmed", async () => {
     await subscribe("agency");
     await seed(10);
     const sync = vi.fn(async () => {});
@@ -169,7 +169,7 @@ describe("addSite (paid plans)", () => {
     expect(f.extraSites()).toBe(1);
   });
 
-  it("Stripe Agency and Shopify Agency both live: the 11th site asks to confirm, and Stripe is synced only after confirmation", async () => {
+  it("Stripe Agency and Shopify Agency both live: the 12th site (the store's counts) asks to confirm, and Stripe is synced only after confirmation", async () => {
     await subscribe("agency");
     await seed(10);
     // A linked store whose Agency charge is active: the account is billed by Shopify (tie rule), the Stripe limit holds.
@@ -235,7 +235,7 @@ describe("addSite (paid plans)", () => {
 
   it("beta accounts at 10 get site_limit, never the paid confirmation", async () => {
     for (let i = 0; i < BETA_MAX_SITES; i++) await add({ rawUrl: `b${i}.com` });
-    expect(await add({ rawUrl: "b-extra.com", confirmExtraSite: true })).toEqual({ kind: "denied", reason: "site_limit", limit: BETA_MAX_SITES });
+    expect(await add({ rawUrl: "b-extra.com", confirmExtraSite: true })).toEqual({ kind: "denied", reason: "site_limit", limit: BETA_MAX_SITES, billedBy: "stripe" });
   });
 });
 
@@ -260,6 +260,11 @@ describe("addSite (via a Shopify store pass)", () => {
     };
     const r = await saveInstallation(db, { shop: SHOP, tokens, appId: shop.store.clientId }, shop.fetch);
     expect(r.ok).toBe(true);
+    // enforceSiteLimit reads the account from its row.
+    await db.insert(users).values([
+      { id: merchant.id, name: "M", email: merchant.email, emailVerified: true },
+      { id: "p1", name: "P", email: "payer@example.com", emailVerified: true },
+    ]);
   });
 
   it('"new" works for an account with no Stripe plan', async () => {
@@ -276,27 +281,76 @@ describe("addSite (via a Shopify store pass)", () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  it("a Shopify-added site is not counted against the Stripe limit", async () => {
+  it("a store's site is added even at the limit, with no audit on HUI's key; enforceSiteLimit then pauses it", async () => {
     const payer = { ...merchant, id: "p1", email: "payer@example.com" };
     await db.insert(subscriptions).values({ id: "sub_1", accountId: payer.id, status: "active", plan: "starter", interval: "month" });
-    await db.insert(sites).values({ accountId: payer.id, url: "https://s0.com", domain: "s0.com" });
-    expect(await add({ user: payer, rawUrl: "s1.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 1 });
+    await db.insert(sites).values({ accountId: payer.id, url: "https://s0.com", domain: "s0.com", createdAt: new Date("2026-01-01T00:00:00Z") });
+    expect(await add({ user: payer, rawUrl: "s1.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 1, billedBy: "stripe" });
     const d = await addVia({ user: payer });
-    expect(d.kind).toBe("added");
+    if (d.kind !== "added") throw new Error(d.kind);
     expect((await db.select().from(sites).where(eq(sites.accountId, payer.id))).length).toBe(2);
-    // Never an audit on HUI's key from the link page, whatever the account pays for.
     expect(await db.select().from(runs)).toHaveLength(0);
-    expect(await db.select().from(platformSpendDaily)).toHaveLength(0);
     expect(enqueue).not.toHaveBeenCalled();
+    expect(await enforceSiteLimit(db, payer.id)).toEqual({ paused: [d.siteId], resumed: [] });
   });
 
-  it("a site linked to a store leaves the Stripe plan's room for another site", async () => {
+  it("a site linked to a store counts toward the Stripe plan's limit", async () => {
     const payer = { ...merchant, id: "p1", email: "payer@example.com" };
     await db.insert(subscriptions).values({ id: "sub_1", accountId: payer.id, status: "active", plan: "starter", interval: "month" });
     const d = await addVia({ user: payer });
     if (d.kind !== "added") throw new Error(d.kind);
     await db.insert(connections).values({ siteId: d.siteId, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
-    expect(await add({ user: payer, rawUrl: "s1.com" })).toMatchObject({ kind: "started" });
+    expect(await add({ user: payer, rawUrl: "s1.com" })).toEqual({ kind: "denied", reason: "site_limit", limit: 1, billedBy: "stripe" });
+  });
+
+  describe("an account billed by Shopify", () => {
+    /** The merchant's store site, linked, with the store's HUI charge active at `plan`. */
+    async function billedByShopify(plan: PlanId): Promise<string> {
+      await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: plan, billingInterval: "month" }).where(eq(shopifyInstallations.shopDomain, SHOP));
+      const d = await addVia();
+      if (d.kind !== "added") throw new Error(d.kind);
+      await db.update(sites).set({ createdAt: new Date("2026-01-01T00:00:00Z") }).where(eq(sites.id, d.siteId));
+      expect(await linkShopifyStore(db, { accountId: merchant.id, siteId: d.siteId, shop: SHOP })).toEqual({ ok: true });
+      return d.siteId;
+    }
+    const seedMerchant = (n: number) =>
+      db.insert(sites).values(Array.from({ length: n }, (_, i) => ({ accountId: merchant.id, url: `https://m${i}.com`, domain: `m${i}.com`, createdAt: new Date(Date.UTC(2026, 1, 1, 0, i)) })));
+
+    it("Agency billed by Shopify refuses an eleventh site and never asks to confirm an extra site", async () => {
+      await billedByShopify("agency");
+      await seedMerchant(9);
+      const sync = vi.fn(async () => {});
+      const refused = { kind: "denied", reason: "site_limit", limit: 10, billedBy: "shopify" };
+      expect(await add({ user: merchant, rawUrl: "eleven.com", syncExtraSites: sync })).toEqual(refused);
+      expect(await add({ user: merchant, rawUrl: "eleven.com", confirmExtraSite: true, syncExtraSites: sync })).toEqual(refused);
+      expect((await db.select().from(sites).where(eq(sites.accountId, merchant.id))).length).toBe(10);
+      expect(sync).not.toHaveBeenCalled();
+    });
+
+    it("Pro billed by Shopify adds a WordPress site as its second site and queues its audit", async () => {
+      const storeSite = await billedByShopify("pro");
+      enqueue.mockClear();
+      const d = await add({ user: merchant, rawUrl: "wordpress-site.com" });
+      expect(d).toMatchObject({ kind: "started" });
+      if (d.kind !== "started") return;
+      const [run] = await db.select().from(runs).where(eq(runs.siteId, d.siteId));
+      expect(run).toMatchObject({ type: "audit", mode: "beta", status: "queued" });
+      expect(enqueue).toHaveBeenCalledWith(run.id);
+      expect((await db.select().from(sites).where(eq(sites.accountId, merchant.id))).map((s) => s.id)).toContain(storeSite);
+    });
+
+    it("an eleventh linked store is added paused", async () => {
+      await billedByShopify("agency");
+      await seedMerchant(9);
+      const SHOP_B = "hui-dev-test-b.myshopify.com";
+      await db.insert(shopifyInstallations).values({ shopDomain: SHOP_B, shopGid: "gid://shopify/Shop/2", appId: "fake", scopes: "", status: "active", installedAt: new Date(), shopPrimaryHost: "store-b.com" });
+      const d = await add({ user: merchant, rawUrl: "https://store-b.com", viaShopify: { shop: SHOP_B } });
+      if (d.kind !== "added") throw new Error(d.kind);
+      expect(await linkShopifyStore(db, { accountId: merchant.id, siteId: d.siteId, shop: SHOP_B })).toEqual({ ok: true });
+      const paused = await db.select({ id: sites.id }).from(sites).where(isNotNull(sites.pausedAt));
+      expect(paused.map((p) => p.id)).toEqual([d.siteId]);
+      expect((await db.select().from(sites).where(eq(sites.accountId, merchant.id))).length).toBe(11);
+    });
   });
 
   it("a beta account adding its store's domain gets no audit on HUI's key either", async () => {

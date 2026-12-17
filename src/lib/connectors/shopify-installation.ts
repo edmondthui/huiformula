@@ -288,15 +288,15 @@ export async function linkShopifyStore(
   }
   if (written.length === 0) return { ok: false, error: WORDPRESS_FIRST_MESSAGE };
   await keepAllowedAutoTypes(db, site.id);
-  // Committed: the site left the Stripe count, and a store already on a plan starts its first audit.
-  await afterShopifyLinkChange(db, site.id, { startAudit: opts.startAudit });
+  // Committed: the site limit applies again (a store over it is paused), and an account with a plan starts its first audits.
+  await afterShopifyLinkChange(db, site.id, { startAudit: opts.startAudit, added: true });
   return { ok: true };
 }
 
 /**
  * Disconnects a site from its store: no capabilities, automatic types cut. The installation and
  * its tokens stay (the app is still installed), and nothing in the store is touched. The owner's
- * Stripe site limit is then applied again (`afterShopifyLinkChange`). Not for use inside a
+ * site limit is then applied again (`afterShopifyLinkChange`); no audit starts. Not for use inside a
  * transaction: the follow-up must see the committed link.
  */
 export async function unlinkShopifyStore(db: Db, siteId: string, reason?: string): Promise<void> {
@@ -305,7 +305,7 @@ export async function unlinkShopifyStore(db: Db, siteId: string, reason?: string
     .set({ status: "disconnected", capabilities: [], lastError: reason ?? null })
     .where(and(eq(connections.siteId, siteId), eq(connections.platform, "shopify")));
   await keepAllowedAutoTypes(db, siteId);
-  // Committed: the site is back in the Stripe count, so the plan's site limit applies to it again.
+  // Committed: the account's plan may have changed with the link (a store's plan), so re-apply its site limit.
   await afterShopifyLinkChange(db, siteId);
 }
 
@@ -373,7 +373,7 @@ export async function markUninstalled(
     return { wiped: wipe, siteIds: linked.map((l) => l.siteId) };
   });
   if (!result) return false;
-  // Committed: each unlinked site is back in the Stripe count, so the plan's site limit applies again.
+  // Committed: the store's plan no longer counts for the account, so its site limit applies again.
   for (const siteId of result.siteIds) await afterShopifyLinkChange(db, siteId);
   return result.wiped || result.siteIds.length > 0;
 }

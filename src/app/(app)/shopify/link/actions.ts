@@ -7,16 +7,20 @@ import { CHOOSE_SITE_MESSAGE, NO_STORE_PASS_MESSAGE, storeFromPass } from "@/lib
 import { linkShopifyStore, STORE_TAKEN_MESSAGE } from "@/lib/connectors/shopify-installation";
 import { SHOPIFY_PASS_COOKIE } from "@/lib/connectors/shopify-oauth";
 import { passCookieOptions, SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
-import { shopifyWriteAllowed } from "@/lib/billing/entitlement";
-import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
+import { currentAccessSubscription, shopifyWriteAllowed } from "@/lib/billing/entitlement";
+import { enforceSiteLimit } from "@/lib/billing/site-limit";
 import { addSite, type AddSiteReason } from "@/lib/dashboard/add-site";
 import { db } from "@/lib/db/client";
 import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enqueue";
 
 export interface LinkShopifyState {
   error?: string;
-  /** Linked, and the store has no HUI plan yet: the last step is choosing one in Shopify. */
-  choosePlan?: { siteId: string; planUrl: string | null };
+  /**
+   * Linked, but HUI may not write to the store yet: the last step is choosing a plan in HUI's
+   * picker. `no_plan`: the account has none billed through Shopify; `move_from_stripe`: its plan
+   * is billed by card (Stripe) and has to move to Shopify first (spec D2).
+   */
+  choosePlan?: { siteId: string; reason: "no_plan" | "move_from_stripe" };
 }
 
 const ADD_REFUSED: Partial<Record<AddSiteReason, string>> = {
@@ -27,11 +31,13 @@ const ADD_REFUSED: Partial<Record<AddSiteReason, string>> = {
 /**
  * useActionState action of the link page. Session first; then the store pass, re-opened and
  * re-checked (the shop never comes from the form); `siteId` must be one of the sites the page
- * offered, or `"new"` when it offered to add the store's domain. On success the pass is cleared;
- * when HUI may write to the store (its plan is active, or the owner is on the beta list) the owner
- * goes to the site's Settings, else the page shows the last step: choosing a plan in Shopify. A
- * store already on a plan gets its site's first audit started at once. A paused site may be
- * linked: linking spends nothing, and a store's own plan is how a Shopify site is paid for.
+ * offered, or `"new"` when it offered to add the store's domain (always added, even over the
+ * limit: an install must not dead-end). After linking the account's site limit is applied, so a
+ * store over it is paused. On success the pass is cleared; when HUI may write to the store (the
+ * account's plan is billed through Shopify, or the owner is on the beta list) the owner goes to
+ * the site's Settings, else the page shows the last step: choosing a plan (`choosePlan`, no URL:
+ * the page links to HUI's picker). An account with a plan gets its never-audited sites' first
+ * audits started at once. A paused site may be linked: linking spends nothing.
  */
 export async function linkShopifyStoreAction(_prev: LinkShopifyState, formData: FormData): Promise<LinkShopifyState> {
   const user = await getSessionUser(await headers());
@@ -74,7 +80,17 @@ export async function linkShopifyStoreAction(_prev: LinkShopifyState, formData: 
     const linked = await linkShopifyStore(db, { accountId: user.id, siteId, shop }, { startAudit });
     if (!linked.ok) return { error: linked.error };
   }
+  // Every site counts: a store's site over the account's limit is paused (linkShopifyStore already
+  // did this for a new link; an already-linked or failed-to-follow-up site gets it here).
+  try {
+    await enforceSiteLimit(db, user.id);
+  } catch (err) {
+    console.error(`shopify link site limit failed: ${err instanceof Error ? err.name : "unknown error"} ${shop}`);
+  }
   jar.set(SHOPIFY_PASS_COOKIE, "", passCookieOptions(0));
-  if (!(await shopifyWriteAllowed(db, siteId))) return { choosePlan: { siteId, planUrl: shopifyPlanPageUrl(shop) } };
+  if (!(await shopifyWriteAllowed(db, siteId))) {
+    const reason = (await currentAccessSubscription(db, user.id)) ? "move_from_stripe" : "no_plan";
+    return { choosePlan: { siteId, reason } };
+  }
   redirect(`/sites/${siteId}/settings?shopify=connected`);
 }

@@ -7,6 +7,7 @@ import { useActionState, useState, type ReactNode } from "react";
 import { addSite, type AddSiteState } from "@/app/(app)/dashboard/actions";
 import { Button } from "@/components/ui/button";
 import { INPUT, PANEL } from "@/components/app/ui";
+import { PLANS } from "@/lib/billing/plans";
 import type { AddSiteNotice, AddSiteReason } from "@/lib/dashboard/add-site";
 
 export type { AddSiteNotice, AddSiteReason };
@@ -15,7 +16,34 @@ export const CONFIRM_EXTRA_SITE_COPY = "Adding this site costs $19/mo ($190/yr o
 
 const linkClass = "font-medium underline underline-offset-4";
 
-function notice({ reason, siteId, limit }: AddSiteNotice): ReactNode {
+const SUPPORT_EMAIL = "hello@huiformula.com";
+const AGENCY_SITES = PLANS.agency.includedSites;
+
+/**
+ * At the plan's site limit. Billed through Shopify, a limit of Agency's included sites can only be
+ * Agency (Starter and Pro are lower; Stripe Agency is unlimited even in the tie with Shopify), which
+ * has no larger plan to move to: pause, remove, or ask. Otherwise an upgrade, through HUI's plan
+ * picker for a Shopify-billed account.
+ */
+function siteLimitNotice(limit: number | undefined, billedBy: AddSiteNotice["billedBy"]): ReactNode {
+  if (billedBy === "shopify" && limit === AGENCY_SITES) {
+    return (
+      <>
+        Your Agency plan is billed through Shopify and covers {AGENCY_SITES} sites. Pause or remove a site to add another. Need more
+        than {AGENCY_SITES}? Email <a href={`mailto:${SUPPORT_EMAIL}`} className={linkClass}>{SUPPORT_EMAIL}</a>.
+      </>
+    );
+  }
+  const href = billedBy === "shopify" ? "/dashboard/billing/plan" : "/dashboard/billing";
+  return (
+    <>
+      {limit ? `Your plan includes ${limit} ${limit === 1 ? "site" : "sites"}. ` : "You've reached your plan's site limit. "}
+      <Link href={href} className={linkClass}>Upgrade to add more</Link>.
+    </>
+  );
+}
+
+function notice({ reason, siteId, limit, billedBy }: AddSiteNotice): ReactNode {
   switch (reason) {
     case "no_plan":
       return <>Adding sites needs a plan. <Link href="/dashboard/billing" className={linkClass}>Choose a plan</Link>.</>;
@@ -24,12 +52,7 @@ function notice({ reason, siteId, limit }: AddSiteNotice): ReactNode {
     case "invalid_url":
       return "That doesn't look like a website address. Try something like yourdomain.com.";
     case "site_limit":
-      return (
-        <>
-          {limit ? `Your plan includes ${limit} ${limit === 1 ? "site" : "sites"}. ` : "You've reached your plan's site limit. "}
-          <Link href="/dashboard/billing" className={linkClass}>Upgrade to add more</Link>.
-        </>
-      );
+      return siteLimitNotice(limit, billedBy);
     case "already_added":
       return siteId ? <>You already added this site. <Link href={`/sites/${siteId}`} className={linkClass}>Open it</Link>.</> : "You already added this site.";
     case "confirm_extra_site":

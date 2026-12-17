@@ -1,11 +1,10 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { and, count, eq, isNull, not, sql } from "drizzle-orm";
+import { and, count, eq, isNull, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
 import { billingCustomers, sites } from "@/lib/db/schema";
 import { ACCESS_STATUSES, currentAccessSubscription } from "@/lib/billing/entitlement";
 import { extraSitesFor, lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
-import { shopifyLinkedSite } from "@/lib/billing/site-limit";
 
 export const FOUNDING_COUPON_ID = "founding-agency";
 
@@ -64,12 +63,12 @@ export async function findCustomerId(db: Db, accountId: string): Promise<string 
   return row?.id ?? null;
 }
 
-/** Sites that count toward the plan (paused sites and sites linked to a Shopify store, billed by Shopify, do not). */
+/** Unpaused sites: every one counts toward the plan, a Shopify-linked one included. */
 export async function activeSiteCount(db: Db, accountId: string): Promise<number> {
   const [row] = await db
     .select({ n: count() })
     .from(sites)
-    .where(and(eq(sites.accountId, accountId), isNull(sites.pausedAt), not(shopifyLinkedSite)));
+    .where(and(eq(sites.accountId, accountId), isNull(sites.pausedAt)));
   return row?.n ?? 0;
 }
 

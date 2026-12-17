@@ -3,18 +3,24 @@
 import { useActionState } from "react";
 import { linkShopifyStoreAction, type LinkShopifyState } from "@/app/(app)/shopify/link/actions";
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
-import { ShopifyPlanLink, SHOPIFY_PLAN_LAST_STEP } from "./shopify-plan";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { SHOPIFY_PLAN_LAST_STEP } from "./shopify-plan";
 
 const initial: LinkShopifyState = {};
 
-/** Linked, but the store has no HUI plan yet: choose one in Shopify (it goes on the store's Shopify bill). */
-function ChoosePlanStep({ siteId, planUrl }: { siteId: string; planUrl: string | null }) {
+/** HUI's own plan picker: every plan link goes there (spec D10). */
+const PLAN_PICKER = "/dashboard/billing/plan";
+
+/**
+ * Linked, but HUI may not write to the store yet: choose a plan in HUI's picker (the charge is
+ * approved in Shopify). The copy per `reason` (no plan, or a card plan to move) is Task 12's.
+ */
+function ChoosePlanStep({ siteId }: { siteId: string; reason: "no_plan" | "move_from_stripe" }) {
   return (
     <div className="space-y-4">
       <p role="status" className="text-sm text-fog-100">{SHOPIFY_PLAN_LAST_STEP}</p>
       <div className="flex flex-wrap items-center gap-3">
-        <ShopifyPlanLink href={planUrl} active={false} variant="default" />
+        <Link href={PLAN_PICKER} className={buttonVariants({ variant: "default", size: "sm" })}>Choose a plan</Link>
         <Link href={`/sites/${siteId}/settings?shopify=connected`} className="text-sm font-medium text-accent-400 underline-offset-4 hover:underline">
           Go to the site&apos;s settings
         </Link>

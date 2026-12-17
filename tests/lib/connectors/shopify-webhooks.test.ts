@@ -119,8 +119,8 @@ afterEach(() => {
 
 describe("app/uninstalled", () => {
   it("uninstall wipes tokens and disconnects", async () => {
-    // The store's site is outside the Stripe count while linked: nothing is paused.
-    expect(await pausedIds()).toEqual([]);
+    // Every site counts: the Starter plan (Stripe and the store's, same tier) covers one site, so the newest is paused.
+    expect(await pausedIds()).toEqual([otherSiteId]);
     const triggeredAt = new Date(NOW.getTime() - 5 * MINUTE);
     expect(await handle(delivery({ triggeredAt }))).toBe("handled");
     expect(await installation()).toMatchObject({
@@ -134,7 +134,7 @@ describe("app/uninstalled", () => {
     });
     expect(await connectionOf(siteId)).toMatchObject({ status: "disconnected", capabilities: [], lastError: UNINSTALLED_MESSAGE });
     expect((await db.select().from(siteSettings).where(eq(siteSettings.siteId, siteId)))[0].autoTypes).toEqual([]);
-    // The store's site is back in the Stripe count: the Starter limit pauses the newest site.
+    // The site limit is applied again: still Starter (Stripe), still the newest site paused.
     expect(await pausedIds()).toEqual([otherSiteId]);
     // Nothing was sent to the store.
     expect(shop.calls).toEqual([]);

@@ -18,7 +18,7 @@ export interface AddSiteState {
  * useActionState action for "Add a site": runs the first audit on HUI's key. The session,
  * entitlement and verified email are re-checked here (the form is not trusted). Started/queued
  * open the audit inside the new site's workspace (sidebar stays); a denial comes back as state so
- * the form shows why next to the field (plus the plan's limit for site_limit, and the submitted
+ * the form shows why next to the field (plus the plan's limit and who bills it for site_limit, and the submitted
  * url for confirm_extra_site so the confirmation can resubmit it).
  * `confirmExtraSite=1` is the Agency owner accepting the extra-site charge.
  */
@@ -38,7 +38,7 @@ export async function addSite(_prev: AddSiteState, formData: FormData): Promise<
     syncExtraSites: (accountId) => syncAgencyExtraSites(db, accountId, { stripe: getStripe() }),
   });
   if (decision.kind === "denied") {
-    if (decision.reason === "site_limit") return { notice: { reason: "site_limit", limit: decision.limit } };
+    if (decision.reason === "site_limit") return { notice: { reason: "site_limit", limit: decision.limit, billedBy: decision.billedBy } };
     if (decision.reason === "confirm_extra_site") return { notice: { reason: "confirm_extra_site", url: rawUrl } };
     return { notice: { reason: decision.reason, siteId: decision.siteId } };
   }

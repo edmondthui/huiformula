@@ -59,8 +59,7 @@ let installedAt: Date;
 let siteId: string;
 
 const NO_PASS = "Open HUI from Apps in your Shopify admin to connect your store.";
-const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
-const choosePlan = (id: string) => ({ choosePlan: { siteId: id, planUrl: PLAN_URL } });
+const choosePlan = (id: string, reason: "no_plan" | "move_from_stripe" = "no_plan") => ({ choosePlan: { siteId: id, reason } });
 const givePlan = () => db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: new Date() });
 
 async function install(now = new Date()): Promise<Date> {
@@ -209,8 +208,8 @@ describe("/shopify/link page", () => {
     await content();
     fireEvent.click(screen.getByRole("button", { name: "Connect this store" }));
     expect(await screen.findByText("Last step: choose your HUI plan. Shopify adds it to your Shopify bill.")).toBeTruthy();
-    const link = screen.getByRole("link", { name: "Choose a plan in Shopify" });
-    expect(link.getAttribute("href")).toBe(PLAN_URL);
+    const link = screen.getByRole("link", { name: "Choose a plan" });
+    expect(link.getAttribute("href")).toBe("/dashboard/billing/plan");
     expect(link.getAttribute("target")).toBeNull();
     expect((await connectionOf(siteId)).status).toBe("active");
     // No price, no Stripe link.
@@ -303,7 +302,7 @@ describe("linkShopifyStoreAction", () => {
     await db.delete(sites).where(eq(sites.id, siteId));
     expect(await db.select().from(subscriptions)).toHaveLength(0);
     givePass();
-    expect(await submit({ siteId: "new" })).toMatchObject({ choosePlan: { planUrl: PLAN_URL } });
+    expect(await submit({ siteId: "new" })).toMatchObject({ choosePlan: { reason: "no_plan" } });
     expect(await db.select().from(sites)).toHaveLength(1);
     expect(await db.select().from(runs)).toHaveLength(0);
     expect(state.enqueue).not.toHaveBeenCalled();
@@ -323,6 +322,28 @@ describe("linkShopifyStoreAction", () => {
     const all = await db.select().from(runs).where(eq(runs.siteId, siteId));
     expect(all).toHaveLength(1);
     expect(state.enqueue).toHaveBeenCalledWith(all[0].id);
+  });
+
+  it("an account paying by card is asked to move its plan to Shopify", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
+    givePass();
+    expect(await submit({ siteId })).toEqual(choosePlan(siteId, "move_from_stripe"));
+    expect((await connectionOf(siteId)).status).toBe("active");
+  });
+
+  it('"new" over the account\'s site limit adds the store\'s site paused', async () => {
+    await db.delete(sites).where(eq(sites.id, siteId));
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    const older = await addSite("acct", "older.example");
+    await db.update(sites).set({ createdAt: new Date("2026-01-01T00:00:00Z") }).where(eq(sites.id, older));
+    givePass();
+    const result = await submit({ siteId: "new" });
+    const [store] = await db.select().from(sites).where(eq(sites.domain, "hui-dev-test.com"));
+    expect(result).toEqual(choosePlan(store.id, "move_from_stripe"));
+    expect(store.pausedAt).not.toBeNull();
+    expect((await db.select().from(sites).where(eq(sites.id, older)))[0].pausedAt).toBeNull();
+    // Paused: no first audit for it.
+    expect(await db.select().from(runs).where(eq(runs.siteId, store.id))).toHaveLength(0);
   });
 
   it("a store taken by another account is refused", async () => {

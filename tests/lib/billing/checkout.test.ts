@@ -208,15 +208,12 @@ describe("db helpers", () => {
     expect(await activeSiteCount(db, "acct_1")).toBe(2);
   });
 
-  it("activeSiteCount leaves out sites billed by Shopify", async () => {
+  it("activeSiteCount counts Shopify-linked sites", async () => {
     const [, b] = await db.insert(sites).values([
       { accountId: "acct_1", url: "https://a.com", domain: "a.com" },
       { accountId: "acct_1", url: "https://b.com", domain: "b.com" },
     ]).returning();
     await db.insert(connections).values({ siteId: b.id, platform: "shopify", status: "active", shopDomain: "hui-dev-test.myshopify.com", secretEnc: "", capabilities: [] });
-    expect(await activeSiteCount(db, "acct_1")).toBe(1);
-    // A cut link counts again.
-    await db.update(connections).set({ status: "disconnected" });
     expect(await activeSiteCount(db, "acct_1")).toBe(2);
   });
 

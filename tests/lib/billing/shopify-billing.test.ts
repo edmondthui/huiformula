@@ -19,6 +19,7 @@ import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, 
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeAppSubscription, type FakeShopify } from "../../helpers/fake-shopify";
 import { SHOPIFY_PENDING_HOLD_MS } from "@/lib/billing/shopify-charge";
+import { unlinkShopifyStore } from "@/lib/connectors/shopify-installation";
 
 const SHOP = "hui-dev-test.myshopify.com";
 const SHOP_B = "hui-dev-test-b.myshopify.com";
@@ -269,16 +270,14 @@ describe("refreshShopifyBilling reads the Admin API", () => {
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(0);
   });
 
-  it("a plan that ends re-applies the account's site limit, and the linked store's site stays outside the Stripe count", async () => {
+  it("a plan that ends re-applies the account's site limit to every site, the store's included", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
     const [other] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" }).returning();
     const [third] = await db.insert(sites).values({ accountId: "acct", url: "https://third.example/", domain: "third.example", createdAt: new Date(Date.now() + 60_000) }).returning();
     await setStored(paying("starter", "month", "gid://shopify/AppSubscription/1"));
     expect(await refresh()).toBe("none");
-    const paused = await pausedIds();
-    expect(paused).toEqual([third.id]);
-    expect(paused).not.toContain(other.id);
-    expect(paused).not.toContain(siteId);
+    // Stripe Starter covers one site: the oldest (the store's) stays, the two newer ones pause.
+    expect(new Set(await pausedIds())).toEqual(new Set([other.id, third.id]));
   });
 
   it("when the plan becomes active every never-audited site of the account gets its first audit once", async () => {
@@ -309,33 +308,60 @@ describe("refreshShopifyBilling reads the Admin API", () => {
     await otherStore(SHOP_B);
     const [second] = await db.insert(sites).values({ accountId: "acct", url: "https://second.example/", domain: "second.example" }).returning();
     await db.insert(connections).values({ siteId: second.id, platform: "shopify", status: "active", shopDomain: SHOP_B, secretEnc: "", capabilities: [] });
-    await afterShopifyLinkChange(db, second.id, { now: NOW });
+    await afterShopifyLinkChange(db, second.id, { now: NOW, added: true });
     expect(await db.select().from(runs).where(eq(runs.siteId, second.id))).toHaveLength(1);
     expect(await db.select().from(runs).where(eq(runs.siteId, siteId))).toHaveLength(1);
   });
 
   it("linking a store with no plan to an account without one starts nothing", async () => {
-    await afterShopifyLinkChange(db, siteId, { now: NOW });
+    await afterShopifyLinkChange(db, siteId, { now: NOW, added: true });
     expect(await db.select().from(runs)).toHaveLength(0);
   });
 
   it("a tier change with the same status runs the site-limit follow-up", async () => {
-    // A Stripe Starter account (one counted site) with two unlinked sites, neither paused yet.
+    // A Stripe Starter account (one site) with two more sites, neither paused yet.
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
-    await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" });
+    const [other] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" }).returning();
     const [newer] = await db.insert(sites).values({ accountId: "acct", url: "https://newer.example/", domain: "newer.example", createdAt: new Date(Date.now() + 60_000) }).returning();
     await setStored(paying("pro", "month", "gid://shopify/AppSubscription/1"));
     charge(fake, "starter", "month");
     expect(await refresh()).toBe("active");
     expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
-    expect(await pausedIds()).toEqual([newer.id]);
+    expect(new Set(await pausedIds())).toEqual(new Set([other.id, newer.id]));
   });
 
-  // Enabled in Task 8: until every site counts, the store's own site is outside the count, so a
-  // Shopify Starter account pauses only one of its two other sites. The case: no Stripe plan,
-  // three sites (the store's the oldest), stored `pro`, reply `starter` → stored `starter` and the
-  // two newest sites paused, the store's site never.
-  it.todo("a tier change with the same status re-applies the site limit");
+  it("a tier change with the same status re-applies the site limit", async () => {
+    // No Stripe plan; three sites, the store's the oldest; stored Pro, Shopify now says Starter.
+    const [older] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example", createdAt: new Date(Date.now() + 60_000) }).returning();
+    const [newer] = await db.insert(sites).values({ accountId: "acct", url: "https://newer.example/", domain: "newer.example", createdAt: new Date(Date.now() + 120_000) }).returning();
+    await setStored(paying("pro", "month", "gid://shopify/AppSubscription/1"));
+    charge(fake, "starter", "month");
+    expect(await refresh()).toBe("active");
+    expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
+    expect(new Set(await pausedIds())).toEqual(new Set([older.id, newer.id]));
+  });
+
+  it("a Stripe-paying account linking its first store gets that site's first audit once", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
+    const enqueue = vi.fn(async () => undefined);
+    const startAudit = { dailyTokenCap: 10_000_000, enqueue };
+    await afterShopifyLinkChange(db, siteId, { now: NOW, added: true, startAudit });
+    await afterShopifyLinkChange(db, siteId, { now: NOW, added: true, startAudit });
+    const started = await db.select().from(runs).where(eq(runs.siteId, siteId));
+    expect(started).toHaveLength(1);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledWith(started[0].id);
+  });
+
+  it("unlinking a store starts no audit", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
+    const [plain] = await db.insert(sites).values({ accountId: "acct", url: "https://plain.example/", domain: "plain.example" }).returning();
+    await unlinkShopifyStore(db, siteId);
+    expect(await db.select().from(runs)).toHaveLength(0);
+    // A direct call for an unlink (no `added`) is the same.
+    await afterShopifyLinkChange(db, plain.id, { now: NOW });
+    expect(await db.select().from(runs)).toHaveLength(0);
+  });
 
   it("an interval change alone does not touch sites", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });

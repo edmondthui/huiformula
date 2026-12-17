@@ -23,13 +23,13 @@ async function submit(state: AddSiteState, url = "example.com") {
 describe("AddSiteForm", () => {
   it("shows each refusal under the field and keeps the typed address", async () => {
     render(<AddSiteForm />);
-    await submit({ notice: { reason: "site_limit", limit: 10 } });
+    await submit({ notice: { reason: "site_limit", limit: 10, billedBy: "stripe" } });
     expect(screen.getByRole("alert").textContent).toBe("Your plan includes 10 sites. Upgrade to add more.");
     expect(screen.getByRole("link", { name: "Upgrade to add more" }).getAttribute("href")).toBe("/dashboard/billing");
     expect((screen.getByLabelText("Add a site") as HTMLInputElement).value).toBe("example.com");
     expect(addSite.mock.calls[0]![1].get("url")).toBe("example.com");
 
-    await submit({ notice: { reason: "site_limit", limit: 1 } });
+    await submit({ notice: { reason: "site_limit", limit: 1, billedBy: "stripe" } });
     expect(screen.getByRole("alert").textContent).toBe("Your plan includes 1 site. Upgrade to add more.");
     await submit({ notice: { reason: "no_plan" } });
     expect(screen.getByRole("alert").textContent).toBe("Adding sites needs a plan. Choose a plan.");
@@ -37,6 +37,25 @@ describe("AddSiteForm", () => {
     expect(screen.getByRole("alert").textContent).toBe("That doesn't look like a website address. Try something like yourdomain.com.");
     await submit({ notice: { reason: "already_added", siteId: "s9" } });
     expect(screen.getByRole("link", { name: "Open it" }).getAttribute("href")).toBe("/sites/s9");
+  });
+
+  it("shows the Shopify Agency limit message with the support address", async () => {
+    render(<AddSiteForm />);
+    await submit({ notice: { reason: "site_limit", limit: 10, billedBy: "shopify" } });
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Your Agency plan is billed through Shopify and covers 10 sites. Pause or remove a site to add another. Need more than 10? Email hello@huiformula.com.",
+    );
+    expect(screen.getByRole("link", { name: "hello@huiformula.com" }).getAttribute("href")).toBe("mailto:hello@huiformula.com");
+    expect(screen.queryByRole("link", { name: /upgrade/i })).toBeNull();
+  });
+
+  it("the upgrade link goes to the plan picker", async () => {
+    render(<AddSiteForm />);
+    await submit({ notice: { reason: "site_limit", limit: 5, billedBy: "shopify" } });
+    expect(screen.getByRole("alert").textContent).toBe("Your plan includes 5 sites. Upgrade to add more.");
+    expect(screen.getByRole("link", { name: "Upgrade to add more" }).getAttribute("href")).toBe("/dashboard/billing/plan");
+    await submit({ notice: { reason: "site_limit", limit: 1, billedBy: "shopify" } });
+    expect(screen.getByRole("alert").textContent).toBe("Your plan includes 1 site. Upgrade to add more.");
   });
 
   it("confirm_extra_site shows the price and a form that resubmits the url with confirmExtraSite=1", async () => {
