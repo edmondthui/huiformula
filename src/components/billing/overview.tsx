@@ -89,15 +89,24 @@ async function billingStoreRow(plan: ShopifyAccountPlan) {
 
 type Kept = { plan: PlanId; until: Date };
 
+/** The unexpired paid time of the billing store itself, whose live charge then waits for it to end; null when none. */
+function storeRemainder(plan: ShopifyAccountPlan): ShopifyPayingStore | null {
+  const shop = billingStoreOf(plan)?.shopDomain;
+  return [plan.billing, ...plan.others].find((s) => s.source === "remainder" && s.shopDomain === shop) ?? null;
+}
+
 /**
  * What the account keeps after "Cancel plan", by the action's own rules: the best of the paid time
- * it already has and what the billing store's stored charge would leave (`remainderFromStored`).
+ * it already has and what the billing store's stored charge would leave (`remainderFromStored`). The
+ * store's own paid time on that tier or above wins, as in `grantRemainder`: the charge waits for it
+ * to end, so its own period wasn't paid.
  * Null when HUI knows of nothing left.
  */
 function keptAfterCancel(plan: ShopifyAccountPlan, row: Awaited<ReturnType<typeof billingStoreRow>>): Kept | null {
   const kept: Kept[] = [plan.billing, ...plan.others].flatMap((s) => (s.source === "remainder" && s.endsAt ? [{ plan: s.plan, until: s.endsAt }] : []));
   const left = row && remainderFromStored(row, new Date());
-  if (left) kept.push({ plan: left.plan, until: left.endsAt });
+  const own = storeRemainder(plan);
+  if (left && !(own && PLAN_RANK[own.plan] >= PLAN_RANK[left.plan])) kept.push({ plan: left.plan, until: left.endsAt });
   kept.sort((a, b) => PLAN_RANK[b.plan] - PLAN_RANK[a.plan] || b.until.getTime() - a.until.getTime());
   return kept[0] ?? null;
 }
@@ -121,7 +130,10 @@ function renewalLine(plan: ShopifyAccountPlan, cycleEnd: Date | null): string | 
     return `Changes to ${PLANS[changesTo.plan].name} on ${formatDate(changesTo.on)}${interval}`;
   }
   if (billing.source === "remainder" && billing.endsAt) return `Paid through Shopify until ${formatDate(billing.endsAt)}`;
-  return cycleEnd ? `Renews ${formatDate(cycleEnd)}` : null;
+  // An undone downgrade: the charge's own period counts from its approval, the paid time is the store's remainder.
+  const own = storeRemainder(plan);
+  const end = own && own.plan === billing.plan ? own.endsAt : cycleEnd;
+  return end ? `Renews ${formatDate(end)}` : null;
 }
 
 /** Paid time left while the store still has HUI. HUI doesn't store why the charge ended (a cancel, or an uninstall and a reinstall), so it doesn't say. */

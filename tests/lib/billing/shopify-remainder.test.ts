@@ -69,15 +69,14 @@ describe("grantRemainder", () => {
     await grant("starter", at(30));
     expect(await rows()).toMatchObject([{ plan: "pro", endsAt: at(20) }]);
 
-    // A better (or equal) one replaces it.
+    // A better one replaces it.
     await grant("agency", at(25));
     expect(await rows()).toMatchObject([{ plan: "agency", endsAt: at(25) }]);
-    await grant("agency", at(40));
-    expect(await rows()).toMatchObject([{ plan: "agency", endsAt: at(40) }]);
-
-    // The same tier never loses time already paid for.
-    await grant("agency", at(30));
-    expect(await rows()).toMatchObject([{ plan: "agency", endsAt: at(40) }]);
+    // On the same tier the first one stands: the live charge waits for it, so nothing after it was paid.
+    for (const end of [at(40), at(24)]) {
+      await grant("agency", end);
+      expect(await rows()).toMatchObject([{ plan: "agency", endsAt: at(25) }]);
+    }
 
     // Once the better row has ended, a worse one replaces it.
     await grant("starter", at(60), at(41));

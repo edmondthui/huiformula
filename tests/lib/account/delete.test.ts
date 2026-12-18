@@ -252,17 +252,36 @@ describe("deleteAccount cancels the HUI charges of the account's Shopify stores"
     return sub;
   }
 
-  it("cancels each store's waiting change and active charge by id, without proration, before the tokens go", async () => {
+  it("cancels each store's active charge by id, without proration, before the tokens go; an unapproved change is left to expire", async () => {
     await seedUser("alice");
     const a = await store(shop);
     const pending = shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", status: "PENDING", currentPeriodEnd: null });
     await db.update(shopifyInstallations).set({ billingPendingSubscriptionId: pending.id, billingPendingCreatedAt: new Date() });
     const b = await store(shopB);
     expect((await remove()).deleted).toBe(true);
-    expect(cancels(shop)).toEqual([{ id: pending.id, prorate: false }, { id: a.id, prorate: false }]);
+    expect(cancels(shop)).toEqual([{ id: a.id, prorate: false }]);
     expect(cancels(shopB)).toEqual([{ id: b.id, prorate: false }]);
     expect(await db.select().from(shopifyInstallations)).toHaveLength(0);
     expect(await db.select().from(user)).toHaveLength(0);
+  });
+
+  it("a change approved since HUI last read the store is the one that bills: it is cancelled too", async () => {
+    await seedUser("alice");
+    await store(shop);
+    const pending = shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", status: "PENDING", currentPeriodEnd: null, replacementBehavior: "STANDARD" });
+    await db.update(shopifyInstallations).set({ billingPendingSubscriptionId: pending.id, billingPendingCreatedAt: new Date() });
+    shop.approveAppSubscription(pending.id);
+    expect((await remove()).deleted).toBe(true);
+    expect(shop.store.billing.subscriptions.map((s) => s.status)).toEqual(["CANCELLED", "CANCELLED"]);
+  });
+
+  it("an unapproved first charge never blocks the deletion, even when Shopify doesn't answer", async () => {
+    await seedUser("alice");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await store(shop, "alice", { billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null, billingSubscriptionId: null, billingPendingSubscriptionId: "gid://shopify/AppSubscription/9", billingPendingCreatedAt: new Date() });
+    shop.store.graphqlStatuses = [503, 503, 503];
+    expect((await remove()).deleted).toBe(true);
+    expect(cancels(shop)).toEqual([]);
   });
 
   it("a cancel Shopify doesn't confirm stops the deletion and names the store; trying again finishes it", async () => {

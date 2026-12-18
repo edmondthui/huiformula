@@ -5,13 +5,13 @@ import { choosePlan, type ChoosePlanResult } from "@/app/billing/actions";
 import { SELECT } from "@/components/app/ui";
 import { SHOPIFY_NO_STORE_INSTALLED, SHOPIFY_TEST_CHARGE, shopifyBilledThrough, shopifyNewPlanAfterRemainder, shopifyWillBillThrough } from "@/components/site/shopify-plan";
 import { usd } from "@/lib/billing/format";
-import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, PLANS, shopifyPlanMove, type Interval, type PickerPlan, type PlanId, type ShopifyPlanState } from "@/lib/billing/plans";
+import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, PLANS, shopifyPlanLockedMessage, shopifyPlanMove, type Interval, type PickerPlan, type PlanId, type ShopifyPlanState } from "@/lib/billing/plans";
 
 /**
- * A store's plan as `createShopifyCharge` compares a choice with it. `nextCharge`: when the paid time
- * left ends, as text; `test`: the active charge is a test charge.
+ * A store's plan as `createShopifyCharge` compares a choice with it. `keptUntil`: when the paid time
+ * left ends; `nextCharge`: when an undone downgrade is charged next (both as text); `test`: the active charge is a test charge.
  */
-export type StoreChange = ShopifyPlanState & { nextCharge: string | null; test: boolean };
+export type StoreChange = ShopifyPlanState & { keptUntil: string | null; nextCharge: string | null; test: boolean };
 
 /**
  * A store the plan can be billed through. `needsReinstall`: HUI's token there is broken, so no charge
@@ -103,6 +103,9 @@ export function PlanPicker(props: PlanPickerProps) {
   const blocked = shopify && usable.length === 0;
   const changes = shopify && plan !== null ? changeLine(change, { plan, interval }) : null;
   const confirmPause = shopify && !onTest && pauseWarning !== null && plan === "agency";
+  // Shopify would start these at the wrong time (`ShopifyPlanState.locked`): the server refuses them too.
+  const isLocked = (id: PlanId) => shopify && change !== null && shopifyPlanMove(change, { plan: id, interval }).when === "locked";
+  const anyLocked = plans.some((p) => isLocked(p.id));
   const button = shopify ? "Continue to Shopify" : current ? "Change plan" : "Continue to checkout";
 
   return (
@@ -114,7 +117,7 @@ export function PlanPicker(props: PlanPickerProps) {
         {plans.map((p) => (
           <label
             key={p.id}
-            className="flex cursor-pointer items-start gap-3 rounded-xl border border-ink-600 px-4 py-3 text-sm transition-colors duration-150 hover:border-ink-500 has-[:checked]:border-accent-500/50 has-[:checked]:bg-accent-500/[0.05]"
+            className="flex cursor-pointer items-start gap-3 rounded-xl border border-ink-600 px-4 py-3 text-sm transition-colors duration-150 hover:border-ink-500 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 has-[:checked]:border-accent-500/50 has-[:checked]:bg-accent-500/[0.05]"
           >
             <input
               type="radio"
@@ -123,6 +126,7 @@ export function PlanPicker(props: PlanPickerProps) {
               required
               checked={plan === p.id}
               onChange={() => setPlan(p.id)}
+              disabled={isLocked(p.id)}
               className="mt-1 accent-[var(--color-accent-500)]"
             />
             <span>
@@ -183,7 +187,11 @@ export function PlanPicker(props: PlanPickerProps) {
       ) : null}
 
       <div className="space-y-2">
-        {shopify && changesTo ? <p className={NOTE}>Your plan changes to {plans.find((p) => p.id === changesTo.plan)?.name} on {changesTo.date}. Choosing another plan replaces that change.</p> : null}
+        {anyLocked && change?.live && change.keptUntil ? (
+          <p className={NOTE}>{shopifyPlanLockedMessage(change.live.plan, change.keptUntil)}</p>
+        ) : shopify && changesTo ? (
+          <p className={NOTE}>Your plan changes to {PLANS[changesTo.plan].name} on {changesTo.date}. Choosing another plan replaces that change.</p>
+        ) : null}
         {shopify && remainderUntil && !remainderIn ? <p className={NOTE}>Your current plan runs until {remainderUntil}. A new plan starts, and is charged, today.</p> : null}
         {changes ? <p className={NOTE}>{changes}</p> : null}
         {shopify && move && !onTest ? <p className={NOTE}>Your card plan then ends at the end of its period.</p> : null}
@@ -203,7 +211,7 @@ export function PlanPicker(props: PlanPickerProps) {
       <div>
         <button
           type="submit"
-          disabled={pending || plan === null || blocked}
+          disabled={pending || plan === null || blocked || isLocked(plan)}
           className="inline-flex h-10 items-center rounded-full bg-fog-100 px-5 text-sm font-semibold text-ink-950 transition-colors duration-150 hover:bg-fog-200 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {button}

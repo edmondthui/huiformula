@@ -44,8 +44,10 @@ async function withInstallStatus(stores: { shopDomain: string; shopName: string 
 
 /** One store's plan as plain values for the picker. */
 async function storeChange(accountId: string, shopDomain: string): Promise<StoreChange> {
-  const { live, kept, keptCoversCycle, keptUntil, test } = await storePlanState(db, accountId, shopDomain);
-  return { live, kept, keptCoversCycle, nextCharge: keptUntil && formatDate(keptUntil), test };
+  const { live, kept, locked, keptUntil, liveUntil, test } = await storePlanState(db, accountId, shopDomain);
+  // An undo starts at the end of the live charge's own period, which Shopify counts from its approval.
+  const next = keptUntil && liveUntil && liveUntil > keptUntil ? liveUntil : keptUntil;
+  return { live, kept, locked, keptUntil: keptUntil && formatDate(keptUntil), nextCharge: next && formatDate(next), test };
 }
 
 /**

@@ -308,9 +308,10 @@ async function cancelNotConfirmed(shopDomain: string, otherwise: string): Promis
  *    by its id. Already over (an earlier cancel whose reply was lost): the row as stored is used.
  *    Still active, or replaced by another charge: the charge is read and stored again
  *    (`refreshShopifyBilling`) and that row is used. Frozen, or a failed read: stops here.
- * 2. Outside any transaction, by the ids of that row only: cancels a change still waiting for
- *    approval; then records the active charge's id (`markCancelRequested`) and cancels it without
- *    proration (during a waiting downgrade that is the lower charge, so it never bills). A charge
+ * 2. Outside any transaction, by the id of that row only: records the active charge's id
+ *    (`markCancelRequested`) and cancels it without proration (during a waiting downgrade that is the
+ *    lower charge, so it never bills). A change the merchant hasn't approved is left to expire, and
+ *    never stops this (Shopify can't cancel it, ruling R23). A charge
  *    counts as cancelled only when Shopify accepts the cancel or says that very charge is over
  *    (`cancelAndConfirm`); else nothing is granted and the page says so in fixed copy. The recorded
  *    id is cleared when Shopify refused and the charge is still active, and stays when the outcome
@@ -352,11 +353,7 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
   if (stored.billingStatus !== "active" || !chargeId) return failed();
 
   const pending = stored.billingPendingSubscriptionId;
-  const pendingOver =
-    !pending || pending === chargeId || (await cancelAndConfirm(db, shopDomain, pending, { prorate: false, pending: true })) === "over";
-  // With the charge already over, the paid time is written below even if the waiting change couldn't be cancelled.
   if (!alreadyOver) {
-    if (!pendingOver) return failed();
     if (!(await markCancelRequested(db, shopDomain, chargeId))) return failed();
     const cancelled = await cancelAndConfirm(db, shopDomain, chargeId, { prorate: false });
     if (cancelled === "refused") await clearCancelRequested(db, shopDomain, chargeId);
@@ -390,8 +387,8 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
         billingSubscriptionId: null,
         billingTest: false,
         billingCancelRequestedId: null,
-        // Only the pending change cancelled above: one created meanwhile is kept.
-        ...(pendingOver && row.billingPendingSubscriptionId === pending ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}),
+        // Forgotten, so it holds no other store back; one created meanwhile is kept. Approved later, it is read as a new charge.
+        ...(row.billingPendingSubscriptionId === pending ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}),
         // A read that started before the cancel must not store the old charge again (it would also clear the remainder).
         billingCheckedAt: new Date(),
         updatedAt: new Date(),
@@ -400,7 +397,7 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
     return false;
   });
   await enforceSiteLimit(db, user.id);
-  if (replaced || !pendingOver) redirect(CANCEL_FAILED);
+  if (replaced) redirect(CANCEL_FAILED);
   // A test charge beside the account's own plan: that plan is untouched, so never "has ended".
   if (stored.billingTest && hasPaidAccess(await getAccountEntitlement(db, user))) redirect(TEST_CANCELLED);
   redirect((await getShopifyAccountPlan(db, user.id)) ? "/dashboard/billing" : CANCELLED_NOW);

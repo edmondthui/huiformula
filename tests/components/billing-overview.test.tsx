@@ -342,6 +342,18 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     expect(container.textContent).not.toContain("\u2014");
   });
 
+  it("after an undone downgrade, the dates are the paid time's, not the new charge's own period", async () => {
+    const day = (n: number) => new Date(Date.now() + n * 86_400_000);
+    const text = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+    const paid = day(20);
+    await store(SHOP, { plan: "pro", periodEnd: day(29) });
+    await linked("store.com", SHOP);
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: paid });
+    render(await BillingOverview());
+    expect(row("Renewal")).toBe(`Renews ${text(paid)}`);
+    expect(within(openConfirm("Cancel plan")).getByText(`Cancel your plan? You keep Pro until ${text(paid)}.`)).toBeTruthy();
+  });
+
   it.each([
     ["missing", null],
     ["past", new Date("2020-01-01T00:00:00Z")],

@@ -324,7 +324,8 @@ describe("refreshShopifyBilling reads the Admin API", () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
     const [other] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" }).returning();
     const [newer] = await db.insert(sites).values({ accountId: "acct", url: "https://newer.example/", domain: "newer.example", createdAt: new Date(Date.now() + 60_000) }).returning();
-    await setStored(paying("pro", "month", "gid://shopify/AppSubscription/1"));
+    // No stored cycle end, so no paid time is kept above Starter.
+    await setStored(paying("pro", "month", "gid://shopify/AppSubscription/1", null));
     charge(fake, "starter", "month");
     expect(await refresh()).toBe("active");
     expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
@@ -335,7 +336,8 @@ describe("refreshShopifyBilling reads the Admin API", () => {
     // No Stripe plan; three sites, the store's the oldest; stored Pro, Shopify now says Starter.
     const [older] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example", createdAt: new Date(Date.now() + 60_000) }).returning();
     const [newer] = await db.insert(sites).values({ accountId: "acct", url: "https://newer.example/", domain: "newer.example", createdAt: new Date(Date.now() + 120_000) }).returning();
-    await setStored(paying("pro", "month", "gid://shopify/AppSubscription/1"));
+    // No stored cycle end, so no paid time is kept above Starter.
+    await setStored(paying("pro", "month", "gid://shopify/AppSubscription/1", null));
     charge(fake, "starter", "month");
     expect(await refresh()).toBe("active");
     expect(await stored()).toMatchObject({ billingStatus: "active", billingPlan: "starter" });
@@ -405,7 +407,8 @@ describe("an approved downgrade keeps the paid tier to the end of its cycle", ()
       billingStatus: "active",
       billingPlan: "starter",
       billingInterval: "month",
-      billingPeriodEnd: END,
+      // Shopify's answer: counted from the approval, not the old cycle's end.
+      billingPeriodEnd: new Date(NOW.getTime() + 30 * DAY),
       billingSubscriptionId: b.id,
       billingPendingSubscriptionId: null,
       billingPendingCreatedAt: null,
@@ -447,7 +450,7 @@ describe("an approved downgrade keeps the paid tier to the end of its cycle", ()
     expect(await remainders()).toEqual([]);
   });
 
-  it("an active charge HUI has no pending id for grants nothing; it clears the remainders below it and keeps paid time above it", async () => {
+  it("an active charge HUI has no pending id for keeps the paid time above it too, and clears the remainders below it", async () => {
     // Remainders left by uninstalled stores of the same account.
     const gone = { accountId: "acct", interval: "month" as const, endsAt: END };
     await db.insert(shopifyPlanRemainders).values([
@@ -459,7 +462,7 @@ describe("an approved downgrade keeps the paid tier to the end of its cycle", ()
     await setStored(paying("agency", "month", a.id));
     expect(await refresh()).toBe("active");
     expect(await stored()).toMatchObject({ billingPlan: "pro", billingSubscriptionId: c.id });
-    expect(await remainders()).toMatchObject([{ shopDomain: "gone-store.myshopify.com", plan: "agency" }]);
+    expect((await remainders()).map((r) => [r.shopDomain, r.plan]).sort()).toEqual([["gone-store.myshopify.com", "agency"], [SHOP, "agency"]]);
   });
 
   it("a new charge at the remainder's level keeps it; one above it clears it", async () => {
@@ -478,6 +481,22 @@ describe("an approved downgrade keeps the paid tier to the end of its cycle", ()
     expect(await remainders()).toEqual([]);
   });
 
+  it("the same plan bought again after a cancel covers the time left; one that replaces a live charge doesn't", async () => {
+    const left = { accountId: "acct", shopDomain: SHOP, shopName: null, plan: "pro" as const, interval: "month" as const, endsAt: new Date(NOW.getTime() + 10 * DAY) };
+    await db.insert(shopifyPlanRemainders).values(left);
+    const again = charge(fake, "pro", "month", { currentPeriodEnd: new Date(NOW.getTime() + 30 * DAY).toISOString() });
+    expect(await refresh()).toBe("active");
+    expect(await remainders()).toEqual([]);
+
+    // A waiting Starter undone: the new Pro charge waits for the paid time, which stays as it was.
+    again.status = "CANCELLED";
+    charge(fake, "pro", "month", { currentPeriodEnd: new Date(NOW.getTime() + 30 * DAY).toISOString() });
+    await db.insert(shopifyPlanRemainders).values(left);
+    await setStored(paying("starter", "month", "gid://shopify/AppSubscription/1"));
+    expect(await refresh(new Date(NOW.getTime() + HOUR))).toBe("active");
+    expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: left.endsAt }]);
+  });
+
   it("a frozen charge that resumes is not a new charge: it clears no paid time", async () => {
     const x = charge(fake, "pro", "month");
     await setStored(paying("pro", "month", x.id));
@@ -490,17 +509,20 @@ describe("an approved downgrade keeps the paid tier to the end of its cycle", ()
     expect(await remainders()).toHaveLength(1);
   });
 
-  it("a downgrade approved after the cycle renewed keeps the tier to the renewed cycle's end", async () => {
-    // HUI still has the old end; Shopify renewed the Pro charge, and the deferred one carries its end.
-    await approvedDowngrade();
-    await setStored({ billingPeriodEnd: new Date(NOW.getTime() - HOUR) });
+  it.each([
+    ["month", new Date(NOW.getTime() - HOUR), new Date(NOW.getTime() - HOUR + 30 * DAY)],
+    ["month", new Date(NOW.getTime() - 31 * DAY), new Date(NOW.getTime() + 29 * DAY)],
+    ["year", new Date("2026-12-10T08:00:00Z"), new Date("2027-12-10T08:00:00Z")],
+  ] as const)("a downgrade approved after a %s cycle ended %s unseen keeps the tier to the renewed cycle's end", async (interval, end, renewed) => {
+    await approvedDowngrade("starter", "month", "pro", interval);
+    await setStored({ billingPeriodEnd: end });
     expect(await refresh()).toBe("active");
-    expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: END }]);
+    expect(await remainders()).toMatchObject([{ plan: "pro", interval, endsAt: renewed }]);
   });
 
-  it("a renewed end more than 366 days ahead is not used", async () => {
-    await approvedDowngrade("starter", "month", "pro", "month", new Date(NOW.getTime() + 400 * DAY));
-    await setStored({ billingPeriodEnd: new Date(NOW.getTime() - HOUR) });
+  it("a cycle end that has passed on a charge with no interval is not rolled forward", async () => {
+    await approvedDowngrade();
+    await setStored({ billingPeriodEnd: new Date(NOW.getTime() - HOUR), billingInterval: null });
     await refresh();
     expect(await remainders()).toEqual([]);
   });
@@ -739,6 +761,14 @@ describe("a second store's charge while another store bills the account", () => 
 });
 
 describe("refreshEndedShopifyBilling", () => {
+  it("leaves a store alone while its paid time runs: a waiting charge's own period end means nothing then", async () => {
+    const sub = charge(fake, "starter", "month");
+    await setStored(paying("starter", "month", sub.id, new Date(NOW.getTime() - HOUR)));
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: null, plan: "pro", interval: "year", endsAt: new Date(NOW.getTime() + HOUR) });
+    expect(await refreshEndedShopifyBilling(db, NOW, fetch)).toEqual({ checked: 0, failed: 0 });
+    expect(await refreshEndedShopifyBilling(db, new Date(NOW.getTime() + 2 * HOUR), fetch)).toEqual({ checked: 1, failed: 0 });
+  });
+
   const PAST = new Date(NOW.getTime() - HOUR);
 
   it("re-reads only stores whose stored cycle end has passed, however fresh the answer", async () => {

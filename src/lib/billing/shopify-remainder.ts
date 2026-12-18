@@ -48,9 +48,29 @@ export function remainderFromStored(
 }
 
 /**
+ * When the cycle of a replaced charge ends: its stored end, rolled forward by its own interval (30
+ * days, or one calendar year) while that end has passed, because Shopify renewed it since HUI last
+ * read it (ruling R24). Null without a stored end or interval, or past `REMAINDER_MAX_MS`.
+ */
+export function rolledCycleEnd(end: Date | null, interval: Interval | null, now: Date): Date | null {
+  if (!end) return null;
+  let at = end;
+  for (let n = 1; at.getTime() <= now.getTime(); n += 1) {
+    if (interval === "month") at = new Date(end.getTime() + n * 30 * 86_400_000);
+    else if (interval === "year") {
+      at = new Date(end);
+      at.setUTCFullYear(end.getUTCFullYear() + n);
+    } else return null;
+  }
+  return cycleEndAhead(at, now) ? at : null;
+}
+
+/**
  * Grants the account a remainder for the store, keeping the better: an existing row for the same
- * account and store that has not ended is left as it is when it has a higher tier, or the same tier
- * to a later end; otherwise the row is written (inserted, or replaced). Call inside the transaction that decided it.
+ * account and store that has not ended is left as it is when it is on the same tier or a higher one;
+ * otherwise the row is written (inserted, or replaced). On the same tier the store's live charge is
+ * one that waits for this very remainder to end (a charge paid for on its own has replaced it, see
+ * `clearSupersededRemainder`), so nothing past it was paid. Call inside the transaction that decided it.
  */
 export async function grantRemainder(
   tx: Db,
@@ -65,8 +85,7 @@ export async function grantRemainder(
     .where(and(eq(shopifyPlanRemainders.accountId, args.accountId), eq(shopifyPlanRemainders.shopDomain, args.shopDomain)))
     .for("update");
   if (existing && existing.endsAt.getTime() > now.getTime()) {
-    const above = rankOf(existing.plan) - PLAN_RANK[args.plan];
-    if (above > 0 || (above === 0 && existing.endsAt.getTime() > args.endsAt.getTime())) return;
+    if (rankOf(existing.plan) >= PLAN_RANK[args.plan]) return;
   }
   const values = { plan: args.plan, interval: args.interval, endsAt: args.endsAt, shopName: args.shopName, createdAt: now };
   await tx
@@ -84,6 +103,27 @@ export async function clearRemaindersBelow(tx: Db, accountId: string, level: Pla
   const below = rows.filter((r) => isShopifyDowngrade(level, { plan: tierOrStarter(r.plan), interval: r.interval })).map((r) => r.id);
   if (below.length > 0) await tx.delete(shopifyPlanRemainders).where(inArray(shopifyPlanRemainders.id, below));
   return below.length > 0;
+}
+
+/**
+ * A charge that started, and was paid, with no active charge to wait for (a plan chosen again after
+ * a cancel) covers the store's remainder on its own tier that ends no later: that row is deleted, so
+ * a later cancel keeps the new charge's paid time. Returns whether one was.
+ */
+export async function clearSupersededRemainder(tx: Db, accountId: string, shopDomain: string, charge: { plan: PlanId; periodEnd: Date | null }): Promise<boolean> {
+  if (!charge.periodEnd) return false;
+  const gone = await tx
+    .delete(shopifyPlanRemainders)
+    .where(
+      and(
+        eq(shopifyPlanRemainders.accountId, accountId),
+        eq(shopifyPlanRemainders.shopDomain, shopDomain),
+        eq(shopifyPlanRemainders.plan, charge.plan),
+        lte(shopifyPlanRemainders.endsAt, charge.periodEnd),
+      ),
+    )
+    .returning({ id: shopifyPlanRemainders.id });
+  return gone.length > 0;
 }
 
 /**

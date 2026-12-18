@@ -17,7 +17,7 @@ import { isShopDomain } from "@/lib/connectors/shopify-oauth";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { shopifyStoreClient } from "@/lib/connectors/shopify-tokens";
 import type { ShopifyClient } from "@/lib/connectors/shopify-client";
-import { PLAN_RANK, PLANS, planFromShopifyCharge, shopifyChargeFor, shopifyPlanMove, type Interval, type PlanId } from "./plans";
+import { PLAN_RANK, PLANS, planFromShopifyCharge, shopifyChargeFor, shopifyPlanLockedMessage, shopifyPlanMove, type Interval, type PlanId } from "./plans";
 import { accountBillingStore, shopifyPayingStores, storePlanState } from "./shopify-account-plan";
 
 export type ShopifyChargeErrorCode = "not_linked" | "not_installed" | "other_store_billed" | "confirm_pause_required" | "refused" | "unavailable";
@@ -31,15 +31,20 @@ const MESSAGES: Record<ShopifyChargeErrorCode, string> = {
   unavailable: "Shopify isn't available right now. Try again in a minute.",
 };
 
+const formatDay = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+
 /** Choosing the plan and interval the store already pays for. */
 export const SHOPIFY_CURRENT_PLAN_MESSAGE = "This is already your plan.";
 
-/** Choosing the current plan while a change is waiting for approval: the change is withdrawn. */
-export const shopifyPlanKeptMessage = (plan: PlanId) => `Your plan stays ${PLANS[plan].name}.`;
+/** A change the merchant hasn't approved can't be withdrawn (Shopify refuses); it bills nothing and expires. */
+const UNAPPROVED_EXPIRES = "The change you didn't approve expires on its own.";
+
+/** Choosing the current plan while a change is waiting for approval. */
+export const shopifyPlanKeptMessage = (plan: PlanId) => `Your plan stays ${PLANS[plan].name}. ${UNAPPROVED_EXPIRES}`;
 
 /** Choosing the lower plan a waiting downgrade already moves to, on `date`. */
 export const shopifyChangeScheduledMessage = (plan: PlanId, date: Date) =>
-  `Your change to ${PLANS[plan].name} is already scheduled for ${date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" })}.`;
+  `Your change to ${PLANS[plan].name} is already scheduled for ${formatDay(date)}.`;
 
 /** Another store of the account has a first charge waiting for the merchant's approval. */
 export const shopifyPendingElsewhereMessage = (store: string) =>
@@ -300,10 +305,12 @@ type Outcome = { ok: true; result: ShopifyChargeResult } | { ok: false; error: u
  *
  * When the charge starts follows `shopifyPlanMove`: at or below what the store has paid for, at the
  * next billing cycle; above it, now. A development store's charge is a test charge.
- * Every created charge (a first one too) records its subscription id and creation time as pending; an
- * earlier pending one in the store is then cancelled, best effort, unless it is the active charge.
- * Choosing the plan the store is already charged for (the lower one of a waiting downgrade included)
- * withdraws a change not approved yet (`{ kept }`), or is refused when there is none. Nothing is granted.
+ * Every created charge (a first one too) records its subscription id and creation time as pending,
+ * over an earlier one. HUI never cancels an unapproved charge (Shopify refuses to, and it bills
+ * nothing and expires, ruling R23). Choosing the plan the store is already charged for (the lower one
+ * of a waiting downgrade included) changes nothing: `{ kept }` while a change waits for approval,
+ * else refused. A change at or below the paid plan is refused while Shopify would start it at the
+ * wrong time (`locked`, ruling R25). Nothing is granted.
  */
 export async function createShopifyCharge(
   db: Db,
@@ -380,28 +387,14 @@ export async function createShopifyCharge(
     if (!row || row.status !== "active") return fail(new ShopifyChargeError("not_installed"));
     const state = await storePlanState(t, accountId, shopDomain, now);
     const move = shopifyPlanMove(state, { plan, interval });
-    const earlier = row.billingPendingSubscriptionId && row.billingPendingSubscriptionId !== row.billingSubscriptionId ? row.billingPendingSubscriptionId : null;
-    const clearPending = () =>
-      t
-        .update(shopifyInstallations)
-        .set({ billingPendingSubscriptionId: null, billingPendingCreatedAt: null, updatedAt: new Date() })
-        .where(eq(shopifyInstallations.shopDomain, shopDomain));
+    const unapproved = row.billingPendingSubscriptionId !== null && row.billingPendingSubscriptionId !== row.billingSubscriptionId;
 
     if (move.when === "current" || move.when === "scheduled") {
       const scheduled = move.when === "scheduled" && state.keptUntil ? shopifyChangeScheduledMessage(plan, state.keptUntil) : null;
-      if (!earlier) {
-        // A leftover pending id that is the active charge itself: nothing to withdraw.
-        if (row.billingPendingSubscriptionId) await clearPending();
-        return fail(new ShopifyChargeError("refused", scheduled ?? SHOPIFY_CURRENT_PLAN_MESSAGE));
-      }
-      try {
-        await cancelById(shopifyStoreClient(t, shopDomain, deps), earlier, false);
-      } catch (err) {
-        return fail(err);
-      }
-      await clearPending();
-      return { ok: true, result: { kept: plan, message: scheduled ?? shopifyPlanKeptMessage(plan) } };
+      if (!unapproved) return fail(new ShopifyChargeError("refused", scheduled ?? SHOPIFY_CURRENT_PLAN_MESSAGE));
+      return { ok: true, result: { kept: plan, message: scheduled ? `${scheduled} ${UNAPPROVED_EXPIRES}` : shopifyPlanKeptMessage(plan) } };
     }
+    if (move.when === "locked") return fail(new ShopifyChargeError("refused", state.keptUntil ? shopifyPlanLockedMessage(move.to, formatDay(state.keptUntil)) : undefined));
 
     if (plan === "agency" && args.confirmPause !== true) {
       const [{ n }] = await t
@@ -441,13 +434,6 @@ export async function createShopifyCharge(
       return fail(err);
     }
 
-    if (earlier && earlier !== created.id) {
-      try {
-        await cancelById(client, earlier, false);
-      } catch (err) {
-        logFailure("cancel of an earlier pending change", err, shopDomain);
-      }
-    }
     await t
       .update(shopifyInstallations)
       .set({ billingPendingSubscriptionId: created.id, billingPendingCreatedAt: now, updatedAt: new Date() })
@@ -506,39 +492,31 @@ export async function shopifyChargeState(
 const isGone = (status: string | null) => status === null || SHOPIFY_CHARGE_GONE.has(status);
 
 /**
- * Cancels one charge and says what came of it. A failed cancel may still have been applied (a
- * timeout) or may be refused because the charge is already over, so after an error Shopify is asked
- * once about that very charge:
- * - `over`: Shopify accepted the cancel, or the charge is over (`shopifyChargeState`);
+ * Cancels one charge and says what came of it. Shopify accepts a cancel of a charge that is already
+ * cancelled, and a failed cancel may still have been applied (a timeout), so either way Shopify is
+ * asked once about that very charge:
+ * - `over`: Shopify accepted the cancel and no other charge is active, or the charge is over (`shopifyChargeState`);
  * - `refused`: Shopify refused and the charge is still active;
  * - `unknown`: anything else (the read failed, the charge is frozen, another one is active, or it
  *   is still active after a cancel that got no answer and may yet apply).
  *
- * `pending`: a change still waiting for approval, beside the active charge: its own status decides alone.
+ * Never for a charge the merchant hasn't approved: Shopify refuses (ruling R23).
  */
 export async function cancelAndConfirm(
   db: Db,
   shopDomain: string,
   subscriptionId: string,
-  opts: { prorate: boolean; pending?: boolean },
+  opts: { prorate: boolean },
   deps: { fetch?: FetchLike; now?: Date } = {},
 ): Promise<"over" | "refused" | "unknown"> {
   let refused: boolean;
   try {
     await cancelShopifyChargeById(db, shopDomain, subscriptionId, { prorate: opts.prorate }, deps);
-    return "over";
+    // Shopify also accepts this for a charge that was already cancelled, for example by one that replaced it.
+    return (await shopifyChargeState(db, shopDomain, subscriptionId, deps)) === "replaced" ? "unknown" : "over";
   } catch (err) {
     if (!(err instanceof ShopifyChargeError)) throw err;
     refused = err.code === "refused";
-  }
-  if (opts.pending) {
-    try {
-      const { subject } = await readShopifyCharge(db, shopDomain, { ...deps, statusOf: subscriptionId });
-      return subject && isGone(subject.status) ? "over" : "unknown";
-    } catch (err) {
-      if (!(err instanceof ShopifyChargeError)) throw err;
-      return "unknown";
-    }
   }
   const state = await shopifyChargeState(db, shopDomain, subscriptionId, deps);
   return state === "over" ? "over" : state === "active" && refused ? "refused" : "unknown";

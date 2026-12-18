@@ -105,7 +105,7 @@ export interface FakeAppSubscription {
   /** How the charge was created (`STANDARD`, `APPLY_ON_NEXT_BILLING_CYCLE`); null when set by hand. */
   replacementBehavior: string | null;
   returnUrl: string | null;
-  /** When Shopify first bills the charge (ISO): its approval, or the end of the replaced charge's cycle when it was deferred; null until approved. */
+  /** When Shopify first bills the charge (ISO): its approval, or the replaced charge's `currentPeriodEnd` when it was deferred; null until approved. */
   billsFrom: string | null;
 }
 
@@ -473,9 +473,10 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     appSubscription: (id: string) => store.billing.subscriptions.find((s) => s.id === id),
     /**
      * The merchant approves a charge: it becomes `ACTIVE` at once and any other active charge
-     * `CANCELLED`, deferred or not (seen live). A deferred charge (`deferred`) bills from the replaced
-     * charge's cycle end and reports that end as its own; any other starts a cycle of its own now,
-     * 30 days or 365.
+     * `CANCELLED`, deferred or not. Its `currentPeriodEnd` is always the approval plus 30 days (or
+     * 365), never the replaced charge's end. A deferred charge (`deferred`) is first billed at the
+     * replaced charge's own `currentPeriodEnd`, so behind a waiting downgrade that is the waiting
+     * charge's period end, not the paid cycle's (all seen live, 2026-12-18).
      */
     approveAppSubscription: (id: string, now = new Date()) => {
       const sub = store.billing.subscriptions.find((s) => s.id === id);
@@ -486,7 +487,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
       sub.status = "ACTIVE";
       const days = sub.interval === "ANNUAL" ? 365 : 30;
       sub.billsFrom = deferredTo ?? now.toISOString();
-      sub.currentPeriodEnd = deferredTo ?? new Date(now.getTime() + days * 24 * 60 * 60_000).toISOString();
+      sub.currentPeriodEnd = new Date(now.getTime() + days * 24 * 60 * 60_000).toISOString();
       return sub;
     },
     billingCalls: (operation?: string) =>
@@ -835,11 +836,10 @@ function registerBillingOperations(handlers: Map<string, FakeOperationHandler>):
   handlers.set("HuiAppSubscriptionCancel", ({ store, variables, userErrors }) => {
     if (userErrors.length > 0) return { appSubscriptionCancel: { appSubscription: null, userErrors } };
     const sub = store.billing.subscriptions.find((s) => s.id === variables.id);
-    if (!sub) return { appSubscriptionCancel: { appSubscription: null, userErrors: [{ field: ["id"], message: "Subscription not found" }] } };
-    // Shopify refuses to cancel a charge that is already over.
-    if (sub.status !== "ACTIVE" && sub.status !== "PENDING") {
-      return { appSubscriptionCancel: { appSubscription: null, userErrors: [{ field: ["id"], message: `Cannot cancel a subscription that is ${sub.status}` }] } };
-    }
+    const refuse = (message: string) => ({ appSubscriptionCancel: { appSubscription: null, userErrors: [{ field: ["id"], message }] } });
+    // Seen live, 2026-12-18: an unapproved or declined charge can't be cancelled; a cancelled one can, again.
+    if (!sub) return refuse("RecurringApplicationCharge::RecordNotFound");
+    if (sub.status !== "ACTIVE" && sub.status !== "CANCELLED") return refuse("RecurringApplicationCharge::InvalidTransitionError");
     sub.status = "CANCELLED";
     return { appSubscriptionCancel: { appSubscription: { id: sub.id, status: sub.status }, userErrors: [] } };
   });
