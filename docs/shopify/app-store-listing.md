@@ -270,7 +270,7 @@ Avoid in every image: the Snack Plushies store, its numbers, any ranking or traf
 
 1. Run Shopify's AI self-review (Shopify AI Toolkit: "Review my app against the Shopify App Store requirements") and add its findings to Part 1.
 2. The 1.2 fix is decided (plan-sync design D10, D12) and ships with plan 11b: do not submit before it is deployed.
-3. Set the app's pricing method to **Manual pricing (legacy)** (listing → Pricing details → Manage → Settings → Pricing method) and do not create Shopify App Pricing plans. Type the Pricing section above into the listing as display text; no free trial. Your own live stores stay on the beta list (no charge).
+3. (Pricing typed into the draft listing 2026-12-18; the additional-charges field allows 120 characters, so it holds a short version of the shared text.) Set the app's pricing method to **Manual pricing (legacy)** (listing → Pricing details → Manage → Settings → Pricing method) and do not create Shopify App Pricing plans. Type the Pricing section above into the listing as display text; no free trial. Your own live stores stay on the beta list (no charge).
 4. Create the test account (verified email, password sign-in, capped AI key); put the credentials only in the submission form; check it from a clean browser on submission day; note in the runbook that it must keep working after publication.
 5. Turn on IP allowlist enforcement after "Test against recent traffic" passes for all of HUI's addresses. **Deadline 2027-01-15:** the store admin says Shopify uninstalls the app on that day otherwise (seen 2026-12-18).
 6. Set the emergency developer contact and the app submission email; add `noreply@shopify.com` to allowed senders; confirm the registration fee is paid and public distribution is active.

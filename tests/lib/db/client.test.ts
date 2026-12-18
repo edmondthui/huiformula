@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const pools: EventEmitter[] = [];
 vi.mock("pg", () => ({
   Pool: class extends EventEmitter {
+    options = { idleTimeoutMillis: 10_000 };
+    connect() {}
     constructor(readonly opts: unknown) {
       super();
       pools.push(this);

@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { Pool } from "pg";
+import { keepAwakeForDatabase } from "./keep-awake";
 import * as schema from "./schema";
 
 /**
@@ -22,6 +23,7 @@ export function getDb(): Db {
     pool.on("error", (err) => {
       console.error(`Postgres pool error: ${err.message}`);
     });
+    keepAwakeForDatabase(pool);
     instance = drizzle(pool, { schema });
   }
   return instance;

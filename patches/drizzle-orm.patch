@@ -1,0 +1,36 @@
+diff --git a/errors.cjs b/errors.cjs
+index b593f0da263a7ad7904f44e89f1c0992c39c4aad..5175332c977bc2d246947effa0f771d4d8fba29d 100644
+--- a/errors.cjs
++++ b/errors.cjs
+@@ -34,10 +34,11 @@ class DrizzleError extends Error {
+ }
+ class DrizzleQueryError extends Error {
+   constructor(query, params, cause) {
++    // HUI: values stay out of the message and out of printed output; they can be session tokens or emails.
+     super(`Failed query: ${query}
+-params: ${params}`);
++params: ${params?.length ?? 0} hidden`);
+     this.query = query;
+-    this.params = params;
++    Object.defineProperty(this, "params", { value: params, enumerable: false, configurable: true, writable: true });
+     this.cause = cause;
+     Error.captureStackTrace(this, DrizzleQueryError);
+     if (cause) this.cause = cause;
+diff --git a/errors.js b/errors.js
+index 6db8b6365e30f239bf2738504937ed81733e82dd..4c131ef7047ba91fbd5acc4395895808652b1143 100644
+--- a/errors.js
++++ b/errors.js
+@@ -9,10 +9,11 @@ class DrizzleError extends Error {
+ }
+ class DrizzleQueryError extends Error {
+   constructor(query, params, cause) {
++    // HUI: values stay out of the message and out of printed output; they can be session tokens or emails.
+     super(`Failed query: ${query}
+-params: ${params}`);
++params: ${params?.length ?? 0} hidden`);
+     this.query = query;
+-    this.params = params;
++    Object.defineProperty(this, "params", { value: params, enumerable: false, configurable: true, writable: true });
+     this.cause = cause;
+     Error.captureStackTrace(this, DrizzleQueryError);
+     if (cause) this.cause = cause;
