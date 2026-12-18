@@ -92,7 +92,7 @@ One Shopify app, **public distribution, not embedded**, owned by the Partner org
 - **Scopes (minimum):** `write_products` (products and collections: SEO metafields, `descriptionHtml`), `write_content` (pages, blogs, articles), `write_files` (alt text of product media through `fileUpdate`). A `write_*` scope includes its read scope. Nothing else; reviewers may ask why each is needed (3.2).
 - **App URL:** `https://huiformula.com/api/shopify/install`. **Redirect URL:** `https://huiformula.com/api/shopify/callback`. **Webhooks** (API `2026-10`): `https://huiformula.com/api/shopify/webhooks` for `app/uninstalled`, `app_subscriptions/update` and the three privacy topics. **Privacy:** `https://huiformula.com/privacy`. **Terms:** `https://huiformula.com/terms`.
 - **Configuration in the repo:** `shopify/shopify.app.toml` mirrors the above (`embedded = false`) and is released with Shopify CLI. The IP allowlist, the listing and the pricing plans are **not** in that file: the allowlist lives in the Dev Dashboard, the listing and plans in the Partner Dashboard.
-- **Secrets** (web and worker): `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`, and for billing `SHOPIFY_PARTNER_API_TOKEN` (a Partner API client with the "Manage apps" permission). Plain settings: `SHOPIFY_APP_HANDLE`, `SHOPIFY_PARTNER_ORG_ID`, `SHOPIFY_PARTNER_APP_ID`, `SHOPIFY_APP_LISTING_URL` (empty until the listing exists).
+- **Secrets** (web and worker): `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`. Plain settings: `SHOPIFY_APP_HANDLE` (startup check only), `SHOPIFY_APP_LISTING_URL` (empty until the listing exists).
 - **A second app also named HUI** (custom distribution, app id `460675612673`) exists in the same organisation from the abandoned route. It is unused and holds no install. See Open decision 7.
 
 **Why standalone and not embedded.** HUI is a full dashboard at huiformula.com with its own accounts, and it serves WordPress and manual sites too. A standalone app reuses the OAuth work already designed, keeps HUI's session cookie first-party, and keeps the site-wide `frame-ancestors 'none'`. An embedded app would add App Bridge, session-token verification on every embedded request, token exchange, a per-store `frame-ancestors` header and a second sign-in path, for a page that would mostly say "Open HUI". Shopify's written requirements allow a standalone app; they do not allow asking for a store address or billing outside Shopify, and those two are what this revision fixes.
@@ -116,6 +116,8 @@ Install starts in Shopify: the App Store listing's Install button, or for a deve
 **Token refresh:** before a request, HUI refreshes when the access token has under 5 minutes left, under a row lock on the installation so two workers never refresh at once. A refresh Shopify rejects marks the installation and its connection broken ("Shopify stopped accepting HUI's access. Open HUI from Apps in your Shopify admin to reconnect.") with no retry loop. A daily job refreshes any installation whose refresh token is within 30 days of its 90-day expiry, so a quiet store is not dropped.
 
 ### 3. Billing
+
+> **Superseded 2026-12-18 by plan 11b** (`docs/superpowers/specs/2026-12-16-shopify-plan-sync-design.md`): HUI creates each charge through Shopify's Billing API from its own plan list. Shopify App Pricing, the Shopify-hosted plan page, welcome links, plan handles and the Partner API are not used. A plan paid through a store is the whole account's plan (D1-D12).
 
 A Shopify-connected store pays for HUI **through Shopify** (Shopify App Pricing), per store. HUI's Stripe plans keep covering WordPress and manual sites.
 
@@ -195,6 +197,8 @@ One endpoint, `POST /api/shopify/webhooks`. It reads the raw body, verifies the 
 
 ### 9. Data model
 
+> **Superseded 2026-12-18 by plan 11b** (`docs/superpowers/specs/2026-12-16-shopify-plan-sync-design.md`): migration 0023 adds the billing columns and the tables `shopify_plan_remainders` and `shopify_created_charges` (D7 and section 3 there).
+
 - New table `shopify_installations`, one row per store: store address (key), Shopify shop id, name, primary host, app client id, granted scopes, status (`active` / `error` / `uninstalled`), access token and refresh token (encrypted), both expiry times, installed and uninstalled times, last error, plan handle, plan active or not, when the plan was last checked.
 - `connections`: `platform` gains `"shopify"`; new nullable columns `shop_domain` and `connected_at`. A Shopify row holds no secret; it points at the installation by `shop_domain`. One live connection per shop (partial unique index).
 - `change_items.mode` gains `"shopify"`. Queue code that today says `mode === "wordpress"` asks "is this applied through a connector" instead, and an item is only ever applied by the platform it was proposed for.
@@ -206,6 +210,8 @@ One endpoint, `POST /api/shopify/webhooks`. It reads the raw body, verifies the 
 - Account deletion and site deletion cover the new columns and tables. Deleting an account cannot uninstall the app from the store; HUI wipes the store's tokens and tells the owner to remove the app in Shopify admin.
 
 ### 10. Settings UI
+
+> **Superseded 2026-12-18 by plan 11b** (`docs/superpowers/specs/2026-12-16-shopify-plan-sync-design.md`): plan links open HUI's plan picker, not a Shopify page (D10).
 
 The Connection card, for a site with no live connection, keeps the WordPress form and adds a Shopify block: one line of explanation and the button "Install HUI from the Shopify App Store" (a link to the listing; shown as "not available yet" until the listing exists). No store address field. For a connected store: store name and address, status, plan ("billed by Shopify", with "Change plan in Shopify"), what HUI can change in one click (the five types, grouped by Products / Collections / Pages / Blog posts), last check, Disconnect with the note that the app and its charge are removed in Shopify admin. Copy stays in the plain voice of the WordPress card. No token is ever sent to the client.
 
@@ -244,6 +250,8 @@ One plan (Plan 11), in this order: data model → platform-neutral queue and pub
 - Shopify's automated pre-submission checks pass and the app is submitted for review. After approval the same protocol passes on Snack Plushies.
 
 ## Open decisions (each with a recommended default)
+
+> **Superseded 2026-12-18 by plan 11b** (`docs/superpowers/specs/2026-12-16-shopify-plan-sync-design.md`): decisions 2 and 3 are settled there: website prices, no trial, one plan per account.
 
 1. **Standalone or embedded.** *Recommended:* standalone (not embedded), as the app is configured today. It meets the written App Store requirements with the least new code, and HUI's dashboard stays one product for every platform. *Cost of that choice:* no "Built for Shopify" badge, and a reviewer may still ask for an in-admin page; the fallback is the one-page embedded home described in Design §1, roughly one extra plan task. *Alternative:* build that page now.
 2. **Shopify plans and prices.** Shopify must bill a store that uses the app. *Recommended:* Shopify App Pricing with one public plan, "HUI for one store", at the Starter price (USD 49 per month, USD 490 per year), marked free for partners and developers, plus a private USD 0 plan for Edmond's own stores. *Trial:* HUI has no trial elsewhere (the free audit is the trial, with a 14-day money-back promise); on Shopify a refund is a manual credit, so *recommended* is a 14-day free trial on the Shopify plan in place of the money-back promise. *Alternatives:* mirror Starter / Pro / Agency in Shopify (a store's plan would then set limits for a whole HUI account, which Shopify's per-store billing does not model well); or the legacy Billing API (more code, no benefit).

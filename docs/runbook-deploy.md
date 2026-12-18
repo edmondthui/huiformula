@@ -325,7 +325,7 @@ later than main's 0019, so `pnpm db:migrate` applies them in order.
 | --- | --- | --- | --- |
 | `SHOPIFY_CLIENT_ID` | required | required (in `WORKER_ENV`) | Dev Dashboard → the HUI app → Settings → Client ID. The worker refreshes store tokens with it. |
 | `SHOPIFY_CLIENT_SECRET` | required | required (in `WORKER_ENV`) | Same page, Client secret. Verifies install, callback and webhook HMACs (web) and refreshes tokens (worker). Never logged. |
-| `SHOPIFY_APP_HANDLE` | required | required (in `WORKER_ENV`) | The app's handle (`handle` in `shopify/shopify.app.toml`, also in the app's admin URL). Without it a linked store has no "Choose your plan" button. |
+| `SHOPIFY_APP_HANDLE` | required | required (in `WORKER_ENV`) | The app's handle (`handle` in `shopify/shopify.app.toml`, also in the app's admin URL). Kept in the startup check only: since plan 11b no plan link uses it. |
 | `SHOPIFY_APP_LISTING_URL` | set after App Store approval | not used | The public App Store listing URL. Empty until approval: the Connection card then says HUI isn't in the App Store yet. |
 
 Set none of them and HUI simply has no Shopify app. Set some but not all the required three and the
@@ -341,3 +341,27 @@ Order:
 3. Push to main (Vercel). Check the startup log has no `shopify env incomplete` line.
 
 Task 15 adds the app configuration release, the IP allowlist and the development-store protocol.
+
+### Plan 11b (Shopify plan sync, migration 0023)
+
+Migration `drizzle/0023_shopify_plan_sync.sql` adds the tables `shopify_plan_remainders` and
+`shopify_created_charges` and the billing columns on `shopify_installations`. Additive only, so it is
+safe while the old code runs. No new environment variable. `SHOPIFY_PARTNER_API_TOKEN`,
+`SHOPIFY_PARTNER_ORG_ID` and `SHOPIFY_PARTNER_APP_ID` are no longer read.
+
+Before the migration, against production (read only):
+
+- `0023` is not in the applied migrations.
+- List `shopify_installations` rows with `billing_status = 'active'`. They were written by the old
+  code; expect none but the development store.
+- List Stripe Agency accounts whose sites, with their linked stores, pass 10.
+
+Order: `pnpm db:migrate`, then the worker, then push to main (Vercel) straight after. Don't leave the
+old worker running beside the new web app: its plan read doesn't see Billing API charges and can
+store "no plan" for a paying store.
+
+The app's pricing method in the Partner Dashboard must be **Manual pricing (legacy)**.
+
+Afterwards, watch the logs for `shopify charge check of earlier charges failed`: if it repeats for a
+store, its new plan is waiting for that read. Check the first real (non-test) charge by hand: the
+amount, the plan HUI shows and the period end.

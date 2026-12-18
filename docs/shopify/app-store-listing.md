@@ -8,7 +8,7 @@ Configuration: `shopify/shopify.app.toml` (non-embedded, scopes `write_products,
 webhooks API version `2026-10`).
 
 Markers: **[confirm]** = depends on a decision or design not settled yet (mostly the plan-sync design
-`docs/superpowers/specs/2026-12-16-shopify-plan-sync-design.md`, second revision: HUI defines the plans and
+`docs/superpowers/specs/2026-12-16-shopify-plan-sync-design.md`, now built: HUI defines the plans and
 creates each Shopify charge through the Billing API; nothing is configured as Shopify App Pricing).
 **[Edmond]** = a choice or a step only Edmond can take.
 
@@ -44,9 +44,9 @@ Legend: **PASS** / **FIX** (code change needed, file:line) / **RISK** (no rule b
 | 1.1.12 Web-based | PASS | Web app only. |
 | 1.1.13 Product information | PASS | HUI edits only the store's own products, collections, pages and blog posts. |
 | 1.1.14 No agency or developer matching | PASS in app, RISK on site | The app does not match merchants with agencies. The public `/pricing` page shows the done-for-you service (`src/components/pricing/plan-grid.tsx:150`); a merchant reaches it only through the Stripe links in the 1.2 row. Keep agencies and done-for-you out of the listing (done in Part 2). |
-| 1.2 / 1.2.1 Bill through Shopify | **FIX** (plan 11b) | Decided 2026-12-16: store billing goes through Shopify's **Billing API** (1.2.1 allows "Shopify App Pricing or the Shopify Billing API"): HUI creates the charge from its own plan list and the merchant approves it on Shopify's page. Today's code still reads a Shopify App Pricing plan and links to Shopify's hosted plan page; plan 11b replaces both. Meanwhile a merchant who arrived from Shopify can still reach Stripe checkout: <br>• `src/components/billing/overview.tsx:113` "Choose a plan" → `/pricing` (Stripe Checkout), reached from the sidebar "Billing" link `src/components/app/app-sidebar.tsx:74`; <br>• `src/components/dashboard/add-site-form.tsx:21` "Choose a plan" and `:30` "Upgrade to add more" → `/dashboard/billing`; <br>• `src/components/report/report-view.tsx:163` "See what is coming" → `/pricing` (an unpaid site's audit report, `audit-content.tsx:30` passes `fixesHref = null`); <br>• `src/components/audit-progress.tsx:201` "See plans" → `/pricing` on a skipped audit. <br>Under the new rule (a store plan is the account's plan), an account whose plan comes from Shopify, or that has a Shopify-linked site and no Stripe plan, is sent to HUI's own plan picker, which creates a Shopify charge and never opens Stripe Checkout (plan-sync design D10, plan 11b Tasks 9 and 14). |
-| 1.2.2 Implement billing correctly | FIX (plan 11b) / EDMOND | After plan 11b: plan state is read from the Admin API with the store's token, never from a URL or payload. Edmond confirms on the dev store: accept, decline, and a new approval after reinstall. |
-| 1.2.3 Plan changes without support | FIX (plan 11b) | "Change plan" and "Cancel plan" on HUI's Billing page; each change is a new charge the merchant approves in Shopify. No support contact, no reinstall. |
+| 1.2 / 1.2.1 Bill through Shopify | PASS once plan 11b is deployed | Store billing goes through Shopify's **Billing API** (1.2.1 allows "Shopify App Pricing or the Shopify Billing API"): HUI creates the charge from its own plan list and the merchant approves it on Shopify's page. An account whose plan comes from Shopify, or that has a Shopify-linked site and no Stripe plan, is always sent to HUI's own plan picker and never to Stripe Checkout (plan-sync design D10). |
+| 1.2.2 Implement billing correctly | PASS once plan 11b is deployed / EDMOND | Plan state is read from the Admin API with the store's token, never from a URL or payload. Accept, decline and change were tried with test charges on the development store on 2026-12-18. Edmond confirms in HUI after the deploy: accept, decline, and a new approval after reinstall. |
+| 1.2.3 Plan changes without support | PASS once plan 11b is deployed | "Change plan" and "Cancel plan" on HUI's Billing page; each change is a new charge the merchant approves in Shopify. No support contact, no reinstall. While a downgrade waits for its date, only a higher plan or Cancel is offered. |
 | 1.3 Reviews | PASS | HUI never asks for reviews. |
 
 ### Section 2. Functionality, installation
@@ -180,7 +180,7 @@ Shared text for every plan (the "additional charges" field):
 Notes for Edmond, not for the listing:
 - **Free trial:** none (Edmond, 2026-12-16). Same terms as the website: no trial; a refund within 14 days is issued by hand from the Partner Dashboard. Do not word it as a guarantee in the listing. HUI sends no trial days with the charge.
 - **Agency capped at 10 sites through Shopify:** on Stripe, Agency has no ceiling (+USD 19 per extra site). Through Shopify it is 10, with no usage charge (plan-sync design D6). Do not mention the extra-site price in the listing.
-- **"Sites of any kind":** true once plan 11b ships (one plan per account). Do not submit the listing with this line before then.
+- **"Sites of any kind":** true with plan 11b (one plan per account). Submit only after plan 11b is deployed.
 - **Plan name "Agency" [Edmond]:** a plan name is not agency matching (1.1.14), but a reviewer reading "Agency" next to the website's done-for-you offer may ask. Keep it to match the website, or rename on Shopify only.
 - **House model wording:** `src/lib/ai/credentials.ts:197-230`: an account with no key of its own and a paid plan (Stripe, beta, or any store with an active Shopify plan) runs on HUI's free Google model, capped per account per month (`HUI_HOUSE_MONTHLY_TOKEN_CAP`, default 1,000,000 tokens). The listing gives no number because the cap is a setting. In-app copy: "Your AI work is running on HUI's free AI model. For best results, add your own AI key…" (`src/components/app/house-key-notice.tsx`).
 
@@ -272,7 +272,7 @@ Avoid in every image: the Snack Plushies store, its numbers, any ranking or traf
 2. The 1.2 fix is decided (plan-sync design D10, D12) and ships with plan 11b: do not submit before it is deployed.
 3. Set the app's pricing method to **Manual pricing (legacy)** (listing → Pricing details → Manage → Settings → Pricing method) and do not create Shopify App Pricing plans. Type the Pricing section above into the listing as display text; no free trial. Your own live stores stay on the beta list (no charge).
 4. Create the test account (verified email, password sign-in, capped AI key); put the credentials only in the submission form; check it from a clean browser on submission day; note in the runbook that it must keep working after publication.
-5. Turn on IP allowlist enforcement and re-test against recent traffic.
+5. Turn on IP allowlist enforcement after "Test against recent traffic" passes for all of HUI's addresses. **Deadline 2027-01-15:** the store admin says Shopify uninstalls the app on that day otherwise (seen 2026-12-18).
 6. Set the emergency developer contact and the app submission email; add `noreply@shopify.com` to allowed senders; confirm the registration fee is paid and public distribution is active.
 7. Tick "Merchant must have online store".
 8. Pick the listing name (and whether to rename the configuration to match), the subtitle, and the integrations to name.
