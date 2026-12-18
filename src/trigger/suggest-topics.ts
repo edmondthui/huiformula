@@ -47,9 +47,9 @@ async function claimRun(p: SuggestTopicsPayload, triggerRunId: string): Promise<
 }
 
 /** The owner's default model, on their own key (never HUI's). Null when none can be loaded. */
-async function ownerModel(accountId: string): Promise<ReturnType<typeof getModel> | null> {
+async function ownerModel(accountId: string, siteId: string): Promise<ReturnType<typeof getModel> | null> {
   try {
-    const cfg = await loadProviderConfig(db, accountId, "default");
+    const cfg = await loadProviderConfig(db, accountId, "default", siteId);
     return cfg ? getModel(cfg) : null;
   } catch (err) {
     // Never the message: it could carry key material.
@@ -102,7 +102,7 @@ export const suggestTopicsTask = task({
         runId,
         // What an earlier attempt spent counts.
         budget: new TokenBudget(run.tokenBudget, run.tokensUsed),
-        model: await ownerModel(site.accountId),
+        model: await ownerModel(site.accountId, payload.siteId),
       });
       const finishedAt = new Date();
       if (outcome === "ran") {

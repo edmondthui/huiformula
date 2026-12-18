@@ -18,7 +18,7 @@ import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { shopifyStoreClient } from "@/lib/connectors/shopify-tokens";
 import type { ShopifyClient } from "@/lib/connectors/shopify-client";
 import { PLAN_RANK, PLANS, planFromShopifyCharge, shopifyChargeFor, shopifyPlanMove, type Interval, type PlanId } from "./plans";
-import { accountBillingStore, storePlanState } from "./shopify-account-plan";
+import { accountBillingStore, shopifyPayingStores, storePlanState } from "./shopify-account-plan";
 
 export type ShopifyChargeErrorCode = "not_linked" | "not_installed" | "other_store_billed" | "confirm_pause_required" | "refused" | "unavailable";
 
@@ -271,6 +271,20 @@ async function cancelById(client: ShopifyClient, id: string, prorate: boolean): 
 
 export type ShopifyChargeResult = { confirmationUrl: string } | { kept: PlanId; message: string };
 
+/**
+ * Whether the charge waiting for approval in a store is a test charge, from what Shopify says about the
+ * store now (HUI stores no kind for an unapproved charge). Null when Shopify can't be asked: the
+ * caller then holds, as for a charge of its own kind.
+ */
+async function waitingKind(db: Db, shopDomain: string, deps: { fetch?: FetchLike; now?: Date }): Promise<boolean | null> {
+  try {
+    return partnerDevelopment(await shopifyStoreClient(db, shopDomain, deps).query<unknown>(SHOP_PLAN));
+  } catch (err) {
+    logFailure("check of a store with a waiting charge", err, shopDomain);
+    return null;
+  }
+}
+
 type Outcome = { ok: true; result: ShopifyChargeResult } | { ok: false; error: unknown };
 
 /**
@@ -278,8 +292,9 @@ type Outcome = { ok: true; result: ShopifyChargeResult } | { ok: false; error: u
  * Refuses (`ShopifyChargeError`): a store not live-linked to a site of the account (`not_linked`)
  * or not installed (`not_installed`); then, under the account's charge lock, a store that isn't the
  * account's billing store while another one pays, or while another one has a charge HUI created
- * less than 48 hours ago that waits for approval (`other_store_billed`), Agency for an account with
- * more unpaused sites than Agency includes without `confirmPause` (`confirm_pause_required`), the
+ * less than 48 hours ago that waits for approval (`other_store_billed`; real charges and test
+ * charges never block each other, ruling R22: Shopify is asked which kind each store takes), Agency for an account with
+ * more unpaused sites than Agency includes without `confirmPause` (`confirm_pause_required`; never for a test charge), the
  * plan the store already pays for, a `userErrors` reply or an approval page HUI doesn't recognise
  * (`refused`), and any Admin API failure (`unavailable`).
  *
@@ -323,27 +338,43 @@ export async function createShopifyCharge(
     const t = tx as unknown as Db;
     const fail = (error: unknown): Outcome => ({ ok: false, error });
 
-    // The billing store is the best live store; a remainder (paid time left) bills nothing and blocks no store.
-    const billingStore = await accountBillingStore(t, accountId, now);
-    if (billingStore && billingStore.shopDomain !== shopDomain) return fail(new ShopifyChargeError("other_store_billed"));
-    if (!billingStore) {
-      const [waiting] = await t
-        .select({ shopDomain: shopifyInstallations.shopDomain, shopName: shopifyInstallations.shopName })
-        .from(sites)
-        .innerJoin(connections, eq(connections.siteId, sites.id))
-        .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
-        .where(
-          and(
-            eq(sites.accountId, accountId),
-            liveShopifyLink(),
-            ne(shopifyInstallations.shopDomain, shopDomain),
-            ne(shopifyInstallations.status, "uninstalled"),
-            isNotNull(shopifyInstallations.billingPendingSubscriptionId),
-            gt(shopifyInstallations.billingPendingCreatedAt, new Date(now.getTime() - SHOPIFY_PENDING_HOLD_MS)),
-          ),
-        )
-        .limit(1);
-      if (waiting) return fail(new ShopifyChargeError("other_store_billed", shopifyPendingElsewhereMessage(waiting.shopName || waiting.shopDomain)));
+    const client = shopifyStoreClient(t, shopDomain, deps);
+    // Asked once: a development store takes a test charge, any other store a real one.
+    let asked: Promise<boolean> | null = null;
+    const takesTest = () => (asked ??= client.query<unknown>(SHOP_PLAN).then(partnerDevelopment));
+
+    // The billing store is the best live store with a charge of the same kind; a remainder (paid time left) bills nothing and blocks no store.
+    const elsewhere = (await shopifyPayingStores(t, accountId, now)).some((s) => s.source === "store" && s.shopDomain !== shopDomain);
+    const waiting = await t
+      .select({ shopDomain: shopifyInstallations.shopDomain, shopName: shopifyInstallations.shopName })
+      .from(sites)
+      .innerJoin(connections, eq(connections.siteId, sites.id))
+      .innerJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
+      .where(
+        and(
+          eq(sites.accountId, accountId),
+          liveShopifyLink(),
+          ne(shopifyInstallations.shopDomain, shopDomain),
+          ne(shopifyInstallations.status, "uninstalled"),
+          isNotNull(shopifyInstallations.billingPendingSubscriptionId),
+          gt(shopifyInstallations.billingPendingCreatedAt, new Date(now.getTime() - SHOPIFY_PENDING_HOLD_MS)),
+        ),
+      );
+    if (elsewhere || waiting.length > 0) {
+      let test: boolean;
+      try {
+        test = await takesTest();
+      } catch (err) {
+        return fail(err);
+      }
+      const billingStore = await accountBillingStore(t, accountId, { test }, now);
+      if (billingStore && billingStore.shopDomain !== shopDomain) return fail(new ShopifyChargeError("other_store_billed"));
+      if (!billingStore) {
+        for (const other of waiting) {
+          if ((await waitingKind(t, other.shopDomain, deps)) === !test) continue;
+          return fail(new ShopifyChargeError("other_store_billed", shopifyPendingElsewhereMessage(other.shopName || other.shopDomain)));
+        }
+      }
     }
     const [row] = await t.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain));
     if (!row || row.status !== "active") return fail(new ShopifyChargeError("not_installed"));
@@ -377,13 +408,19 @@ export async function createShopifyCharge(
         .select({ n: count() })
         .from(sites)
         .where(and(eq(sites.accountId, accountId), isNull(sites.pausedAt)));
-      if (n > PLANS.agency.includedSites) return fail(new ShopifyChargeError("confirm_pause_required"));
+      if (n > PLANS.agency.includedSites) {
+        // A test charge sets no limit of ten: there is nothing to confirm.
+        try {
+          if (!(await takesTest())) return fail(new ShopifyChargeError("confirm_pause_required"));
+        } catch (err) {
+          return fail(err);
+        }
+      }
     }
 
-    const client = shopifyStoreClient(t, shopDomain, deps);
     let created: { id: string; confirmationUrl: string };
     try {
-      const test = partnerDevelopment(await client.query<unknown>(SHOP_PLAN));
+      const test = await takesTest();
       const charge = shopifyChargeFor(plan, interval);
       const data = await client.query<unknown>(CREATE, {
         name: charge.name,

@@ -11,7 +11,7 @@ import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, siteSettings, sites } from "@/lib/db/schema";
 import { currentAccessSubscription, shopifyWriteBlock } from "@/lib/billing/entitlement";
 import type { Interval, PlanId } from "@/lib/billing/plans";
-import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
+import { getShopifyAccountPlan, shopifyTestStores } from "@/lib/billing/shopify-account-plan";
 import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
 import { connectionStoppedMessage, type WritePlatform } from "./platform-copy";
 import { isUuid } from "./shopify-links";
@@ -74,7 +74,8 @@ export interface WordPressSummary {
  * account's plan through Shopify), `covered` (another store does: `billingShopName`), `move_from_stripe`
  * (the plan is billed by card and must move to Shopify before HUI writes to the store; `tier` and
  * `interval` are the card plan's), `not_needed` (no Shopify plan, yet HUI may write to the store: a beta
- * owner, who is never asked to choose or move a plan) or `none`. `test`: the billing charge is a test charge.
+ * owner, who is never asked to choose or move a plan) or `none`. `test`: the billing charge is a test charge,
+ * which covers this store only: a store is never `covered` by another store's test charge.
  */
 export interface ShopifyStorePlan {
   state: "billing" | "covered" | "move_from_stripe" | "not_needed" | "none";
@@ -84,6 +85,12 @@ export interface ShopifyStorePlan {
   test: boolean;
   /** On a `billing` store: true when it has only paid time left (a cancel) and no live charge of its own, so disconnecting it doesn't end the plan. */
   paidTimeOnly?: boolean;
+  /**
+   * On a development store with its own test charge (`billing`, `test`) that is not the account's
+   * plan: whether the account's own plan is billed through another Shopify store, or not through
+   * Shopify (a card plan, the beta list).
+   */
+  besidePlan?: "shopify" | "other";
   /** On a `billing` store whose downgrade waits for the end of the cycle: when the paid `tier` ends. It runs until then even if the store is disconnected. */
   paidUntil?: Date;
 }
@@ -442,10 +449,16 @@ async function storePlan(db: Db, siteId: string, shopDomain: string): Promise<Sh
   const none: ShopifyStorePlan = { state: "none", tier: null, interval: null, billingShopName: null, test: false };
   const [site] = await db.select({ accountId: sites.accountId }).from(sites).where(eq(sites.id, siteId));
   if (!site) return none;
-  const shopify = await getShopifyAccountPlan(db, site.accountId);
-  if (shopify) {
+  const [shopify, tests] = await Promise.all([getShopifyAccountPlan(db, site.accountId), shopifyTestStores(db, site.accountId)]);
+  const own = shopify !== null && shopDomain !== "" && shopify.billing.shopDomain === shopDomain;
+  const test = own ? undefined : tests.find((s) => s.siteId === siteId);
+  if (test) {
+    // A second test charge of an account whose plan is another store's has no plan of its own beside it.
+    const beside = shopify ? (shopify.billing.test ? null : "shopify") : "other";
+    return { state: "billing", tier: test.plan, interval: test.interval, billingShopName: test.shopName || test.shopDomain, test: true, ...(beside ? { besidePlan: beside } : {}) };
+  }
+  if (shopify && (own || !shopify.billing.test)) {
     const { billing } = shopify;
-    const own = shopDomain !== "" && billing.shopDomain === shopDomain;
     return {
       state: own ? "billing" : "covered",
       tier: billing.plan,

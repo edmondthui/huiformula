@@ -84,7 +84,7 @@ export async function topicsAfterRun(
     const eligible = row.type === "daily" || (row.type === "audit" && (row.mode === "beta" || row.mode === "paid"));
     if (!eligible || !hasPaidAccess(await getSiteEntitlementById(database, row.accountId, row.siteId))) return false;
     // The owner's own key, or HUI's free key for a paying owner with none (getActiveKey).
-    if (!(await getActiveKey(database, row.accountId))) return false;
+    if (!(await getActiveKey(database, row.accountId, row.siteId))) return false;
     const [blocking] = await database
       .select({ id: runs.id })
       .from(runs)

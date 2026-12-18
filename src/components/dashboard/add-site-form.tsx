@@ -19,14 +19,17 @@ const linkClass = "font-medium underline underline-offset-4";
 
 const SUPPORT_EMAIL = "hello@huiformula.com";
 const AGENCY_SITES = PLANS.agency.includedSites;
+const TEST_CHARGE_SITE_LIMIT = "Your plan is a test charge on a development store, so it covers that store only. Choose a paid plan to add other sites.";
 
 /**
  * At the plan's site limit. Billed through Shopify, a limit of Agency's included sites can only be
  * Agency (Starter and Pro are lower; Stripe Agency is unlimited even in the tie with Shopify), which
  * has no larger plan to move to: pause, remove, or ask. Otherwise an upgrade: HUI's plan picker on
- * the Shopify route, else the Billing page (a card plan is changed there).
+ * the Shopify route, else the Billing page (a card plan is changed there). A test charge has no
+ * larger plan either: every tier of it covers its own store only.
  */
-function siteLimitNotice({ limit, billedBy, destination }: Exclude<AddSiteNotice, { reason: "no_plan" }>): ReactNode {
+function siteLimitNotice({ limit, billedBy, testCharge, destination }: Exclude<AddSiteNotice, { reason: "no_plan" }>): ReactNode {
+  if (testCharge) return TEST_CHARGE_SITE_LIMIT;
   if (billedBy === "shopify" && limit === AGENCY_SITES) {
     return (
       <>

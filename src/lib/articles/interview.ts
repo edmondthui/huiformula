@@ -122,7 +122,7 @@ export async function prepareTurn(
   if (row.pausedAt) return refuse("paused");
   if (message !== null && (message.length === 0 || message.length > OWNER_MESSAGE_MAX)) return refuse("too_long");
 
-  const cred = await getActiveKey(db, accountId);
+  const cred = await getActiveKey(db, accountId, siteId);
   if (!cred) return refuse("no_key");
 
   const transcript = await db

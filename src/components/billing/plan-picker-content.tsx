@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AppPageHeader, PANEL, TEXT_LINK } from "@/components/app/ui";
-import { PlanPicker, type PickerStore, type PlanPickerProps } from "@/components/billing/plan-picker";
+import { PlanPicker, type PickerStore, type PlanPickerProps, type StoreChange } from "@/components/billing/plan-picker";
 import { getSessionUser } from "@/lib/auth/auth";
 import { activeSiteCount } from "@/lib/billing/checkout";
 import { currentAccessSubscription } from "@/lib/billing/entitlement";
@@ -12,7 +12,7 @@ import { linkStoreFirst } from "@/lib/billing/plan-destination";
 import { PLAN_PICKER_PATH, PRICING_PATH } from "@/lib/billing/plan-links";
 import { planRoute } from "@/lib/billing/plan-route";
 import { PLANS, pickerPlans, type Interval, type PlanId } from "@/lib/billing/plans";
-import { getShopifyAccountPlan, storePlanState } from "@/lib/billing/shopify-account-plan";
+import { getShopifyAccountPlan, shopifyTestStores, storePlanState } from "@/lib/billing/shopify-account-plan";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
 import { db } from "@/lib/db/client";
@@ -40,6 +40,12 @@ async function withInstallStatus(stores: { shopDomain: string; shopName: string 
     .where(inArray(shopifyInstallations.shopDomain, stores.map((s) => s.shopDomain)));
   const status = new Map(rows.map((r) => [r.shopDomain, r.status]));
   return stores.map((s) => ({ shopDomain: s.shopDomain, shopName: s.shopName, needsReinstall: status.get(s.shopDomain) !== "active" }));
+}
+
+/** One store's plan as plain values for the picker. */
+async function storeChange(accountId: string, shopDomain: string): Promise<StoreChange> {
+  const { live, kept, keptCoversCycle, keptUntil, test } = await storePlanState(db, accountId, shopDomain);
+  return { live, kept, keptCoversCycle, nextCharge: keptUntil && formatDate(keptUntil), test };
 }
 
 /**
@@ -91,19 +97,25 @@ export async function PlanPickerContent({ searchParams }: { searchParams: Promis
     const cardEnd = sub ? (sub.cancelAt ?? sub.currentPeriodEnd) : null;
     // The store the choice is made in, when it is known: what it pays for now decides what a choice does.
     const shopDomain = route.billingShop ?? (route.stores.length === 1 ? route.stores[0]!.shopDomain : null);
-    const state = shopDomain ? await storePlanState(db, user.id, shopDomain) : null;
+    const change = shopDomain ? await storeChange(user.id, shopDomain) : null;
+    // The owner picks among several stores: a development store on a test charge shows its own plan.
+    const tests = shopDomain ? [] : (await shopifyTestStores(db, user.id)).map((s) => s.shopDomain);
+    const offered = await withInstallStatus(billingStore.length > 0 ? billingStore : route.stores);
+    const stores = await Promise.all(offered.map(async (s) => (tests.includes(s.shopDomain) ? { ...s, change: await storeChange(user.id, s.shopDomain) } : s)));
+    // A test charge is the current plan of its own store only, never of another store picked here.
+    const accountPlan = billing?.test ? null : billing;
     props = {
       route: "shopify",
       plans: pickerPlans(),
-      current: billing ? { plan: billing.plan, interval: billing.interval } : sub ? { plan: sub.plan, interval: sub.interval } : null,
-      stores: await withInstallStatus(billingStore.length > 0 ? billingStore : route.stores),
+      current: accountPlan ? { plan: accountPlan.plan, interval: accountPlan.interval } : sub ? { plan: sub.plan, interval: sub.interval } : null,
+      stores,
       billingShopName: billingStore[0] ? billingStore[0].shopName || billingStore[0].shopDomain : null,
       pauseWarning: overAgency > 0 ? { count: overAgency, date: cardEnd ? formatDate(cardEnd) : null } : null,
       preselect: preselection(query),
       changesTo: shopifyPlan?.changesTo ? { plan: shopifyPlan.changesTo.plan, date: formatDate(shopifyPlan.changesTo.on) } : null,
       remainderUntil: billing?.source === "remainder" && !shopifyPlan?.changesTo && billing.endsAt ? formatDate(billing.endsAt) : null,
       move: moving ? { founding } : null,
-      change: state && { live: state.live, kept: state.kept, keptCoversCycle: state.keptCoversCycle, nextCharge: state.keptUntil && formatDate(state.keptUntil), test: state.test },
+      change,
     };
   }
 
@@ -111,7 +123,7 @@ export async function PlanPickerContent({ searchParams }: { searchParams: Promis
     <div className="space-y-6">
       <AppPageHeader
         title="Choose a plan"
-        description={route.via === "shopify" ? "Your HUI plan is billed through Shopify. One plan covers every site in your account." : "One plan covers every site in your account."}
+        description={props.change?.test ? "A test charge covers its development store only." : route.via === "shopify" ? "Your HUI plan is billed through Shopify. One plan covers every site in your account." : "One plan covers every site in your account."}
         actions={
           <Link href="/dashboard/billing" className={`text-sm ${TEXT_LINK}`}>
             Back to billing

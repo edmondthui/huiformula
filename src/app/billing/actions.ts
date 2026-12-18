@@ -16,13 +16,13 @@ import {
   hasAccessSubscription,
   isCouponRejected,
 } from "@/lib/billing/checkout";
-import { currentAccessSubscription } from "@/lib/billing/entitlement";
+import { currentAccessSubscription, getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { changeSubscriptionPlan, planChangeLookupKeys } from "@/lib/billing/plan-change";
 import { linkStoreFirst } from "@/lib/billing/plan-destination";
 import { PLAN_PICKER_PATH, PRICING_PATH } from "@/lib/billing/plan-links";
 import { planRoute } from "@/lib/billing/plan-route";
 import { lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
-import { accountBillingStore, duplicateStores, getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
+import { accountBillingStore, duplicateStores, getShopifyAccountPlan, shopifyTestStores } from "@/lib/billing/shopify-account-plan";
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import {
   cancelAndConfirm,
@@ -283,6 +283,8 @@ const DUPLICATE_CANCEL_FAILED = "/dashboard/billing?plan=duplicate_cancel_failed
 const CANCEL_RECONNECT = "/dashboard/billing?plan=cancel_reconnect";
 /** The plan was cancelled with no paid time left to keep. */
 const CANCELLED_NOW = "/dashboard/billing?plan=cancelled_now";
+/** A development store's test charge was cancelled and the account still has its own plan. */
+const TEST_CANCELLED = "/dashboard/billing?plan=test_cancelled";
 
 const installationOf = async (shopDomain: string) =>
   (await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain)))[0];
@@ -299,7 +301,7 @@ async function cancelNotConfirmed(shopDomain: string, otherwise: string): Promis
 /**
  * "Cancel plan" on /dashboard/billing (spec D4, rulings R10, R11, R13 and R14): the posted `shop`
  * must be the signed-in account's billing store (its best live store with an active charge, found
- * from the session).
+ * from the session), or one of its development stores on a test charge.
  *
  * 1. Reads the stored row. When it can't be trusted for this (a change waits for approval and may
  *    already be approved, or the cycle end is missing or past), asks Shopify about the stored charge
@@ -324,8 +326,9 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
   if (!user) redirect("/sign-in?next=/dashboard/billing");
   const posted = formData.get("shop");
   const now = new Date();
-  const billing = await accountBillingStore(db, user.id, now);
-  if (!billing || typeof posted !== "string" || posted !== billing.shopDomain) redirect("/dashboard/billing");
+  const [real, tests] = await Promise.all([accountBillingStore(db, user.id, { test: false }, now), shopifyTestStores(db, user.id, now)]);
+  const billing = [...(real ? [real] : []), ...tests].find((s) => s.shopDomain === posted);
+  if (!billing) redirect("/dashboard/billing");
   const shopDomain = billing.shopDomain;
   const failed = () => cancelNotConfirmed(shopDomain, CANCEL_FAILED);
   const before = await installationOf(shopDomain);
@@ -398,6 +401,8 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
   });
   await enforceSiteLimit(db, user.id);
   if (replaced || !pendingOver) redirect(CANCEL_FAILED);
+  // A test charge beside the account's own plan: that plan is untouched, so never "has ended".
+  if (stored.billingTest && hasPaidAccess(await getAccountEntitlement(db, user))) redirect(TEST_CANCELLED);
   redirect((await getShopifyAccountPlan(db, user.id)) ? "/dashboard/billing" : CANCELLED_NOW);
 }
 

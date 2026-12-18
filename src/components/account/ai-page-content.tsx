@@ -24,7 +24,7 @@ export async function AiPageContent({ searchParams }: { searchParams: Promise<{ 
     getCredentialSummary(db, user.id),
     monthlyTokensUsed(db, user.id, new Date()),
     recentKeyRuns(db, user.id, 10),
-    getActiveKey(db, user.id),
+    getActiveKey(db, user.id, null),
   ]);
   return (
     <div className="space-y-6">

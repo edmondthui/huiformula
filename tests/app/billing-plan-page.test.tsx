@@ -54,7 +54,7 @@ async function site(domain: string): Promise<string> {
   const [row] = await db.insert(sites).values({ accountId: "acct", url: `https://${domain}/`, domain }).returning();
   return row.id;
 }
-async function store(shopDomain: string, opts: { billingStatus?: "active" | "none"; status?: "active" | "error"; plan?: "starter" | "pro" | "agency"; shopName?: string | null } = {}) {
+async function store(shopDomain: string, opts: { billingStatus?: "active" | "none"; status?: "active" | "error"; plan?: "starter" | "pro" | "agency"; shopName?: string | null; test?: boolean } = {}) {
   await db.insert(shopifyInstallations).values({
     shopDomain,
     shopName: opts.shopName === undefined ? "Dev Test" : opts.shopName,
@@ -68,6 +68,7 @@ async function store(shopDomain: string, opts: { billingStatus?: "active" | "non
     billingInterval: "month",
     billingPeriodEnd: END,
     billingSubscriptionId: "gid://shopify/AppSubscription/9",
+    billingTest: opts.test ?? false,
   });
 }
 /** Links get increasing times, so "linked first" never ties within a millisecond. */
@@ -172,5 +173,26 @@ describe("/dashboard/billing/plan", () => {
     expect(p.route).toBe("shopify");
     expect(p.move).toEqual({ founding: false });
     expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
+  });
+
+  it("a test charge is the current plan of its own store only, and a real store can still be picked", async () => {
+    await store(SHOP, { plan: "pro", test: true });
+    await linked("store.com", SHOP);
+    const alone = await render();
+    expect(alone).toMatchObject({ billingShopName: "Dev Test", change: { live: { plan: "pro" }, test: true } });
+    await store("real.myshopify.com", { billingStatus: "none", shopName: "Real" });
+    await linked("real.com", "real.myshopify.com");
+    const p = await render();
+    expect(p).toMatchObject({ current: null, billingShopName: null, change: null });
+    expect(p.stores.map((s) => [s.shopName, s.change?.live?.plan ?? null, s.change?.test ?? null])).toEqual([["Dev Test", "pro", true], ["Real", null, null]]);
+    expectNoSecrets(p);
+  });
+
+  it("a card plan beside a test charge: the card plan's picker, and the test store's with ?move=1", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    await store(SHOP, { plan: "agency", test: true });
+    await linked("store.com", SHOP);
+    expect((await render()).route).toBe("stripe");
+    expect(await render({ move: "1" })).toMatchObject({ route: "shopify", change: { live: { plan: "agency" }, test: true } });
   });
 });

@@ -23,7 +23,7 @@ import { auditReports, connections, dailyReadouts, runs, shopifyInstallations, s
 import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { sendEmail as defaultSendEmail } from "@/lib/email/send";
 import { shopifyApp } from "@/lib/connectors/shopify-oauth";
-import { getAccountEntitlementById, hasPaidAccess } from "./entitlement";
+import { getSiteEntitlementById, hasPaidAccess } from "./entitlement";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
@@ -96,13 +96,14 @@ type Duplicate = { accountId: string; billingShop: string; subscriptionId: strin
  * the store's live link. The id is cleared then, and when a different charge is active. A charge
  * that is only frozen leaves nothing.
  *
- * A newly active charge in a store while another store is the account's billing store
- * (`accountBillingStore`, from the answers stored before this write), and that HUI did not create
+ * A newly active charge in a store while another store is the account's billing store for charges
+ * of the same kind (`accountBillingStore`, from the answers stored before this write; a real charge and
+ * a test charge are never duplicates of each other, ruling R22), and that HUI did not create
  * here (it is not the store's pending id), is a duplicate: it is stored as none, cancelled with a prorated credit, and the
  * operator is alerted once.
  *
- * When the status or the store's effective tier (its charge, or its own unexpired remainder if
- * higher) changed, or the account's remainders were cleared, `enforceSiteLimit` runs for the account
+ * When the status, the test flag or the store's effective tier (its charge, or its own unexpired
+ * remainder if higher) changed, or the account's remainders were cleared, `enforceSiteLimit` runs for the account
  * and, when the account has paid access, the first audit of each never-audited site starts
  * (handed off with `startAudit`, or left queued for the hourly release). A charge HUI doesn't
  * recognise is stored as Starter and logged (shop only).
@@ -198,12 +199,13 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
     if (charge && accountId && (newlyActive || row.billingStatus !== "active")) {
       // The account's billing store as it stood before this write (this store's old charge included).
       // A charge HUI itself created here under this lock (the pending id) is never a duplicate.
-      const billing = await accountBillingStore(t, accountId, now);
+      const billing = await accountBillingStore(t, accountId, { test: charge.test }, now);
       if (billing && billing.shopDomain !== shopDomain && pendingId !== charge.id) {
         duplicate = { accountId, billingShop: billing.shopDomain, subscriptionId: charge.id, alertMarker: await claimDuplicateAlert(t, charge.id, now) };
         charge = null;
       } else if (newlyActive) {
-        remaindersCleared = await clearRemaindersBelow(t, accountId, charge);
+        // A test charge replaces no paid time.
+        remaindersCleared = charge.test ? false : await clearRemaindersBelow(t, accountId, charge);
         const kept = pendingId === charge.id ? leftByDowngrade(row, charge, now) : null;
         if (kept) await grantRemainder(t, { accountId, shopDomain, shopName: row.shopName, ...kept }, now);
       }
@@ -227,7 +229,7 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
       status,
       unknownCharge: charge !== null && !charge.known,
       duplicate,
-      changed: row.billingStatus !== status || effectiveBefore !== effectiveAfter || remaindersCleared,
+      changed: row.billingStatus !== status || row.billingTest !== next.billingTest || effectiveBefore !== effectiveAfter || remaindersCleared,
     } as const;
   });
   if (outcome === null) return read.charge ? "active" : "none";
@@ -325,14 +327,15 @@ async function afterBillingChange(db: Db, shopDomain: string, now: Date, startAu
 }
 
 /**
- * When the account has paid access (Stripe, Shopify or beta), starts the first audit of each of its
- * sites that never had a page-reading run (`startFirstAuditOnce` skips paused and audited sites).
+ * When the account has paid access (Stripe, Shopify or beta), starts the first audit of each site the
+ * plan covers (`getSiteEntitlementById`) that never had a page-reading run (`startFirstAuditOnce` skips paused and audited sites).
  * Covers a store linked before its plan was chosen, and a store linked to an already-paying account.
  */
 async function startFirstAuditsIfPaid(db: Db, accountId: string, now: Date, startAudit: StartAudit | undefined): Promise<void> {
-  if (!hasPaidAccess(await getAccountEntitlementById(db, accountId))) return;
   const owned = await db.select({ id: sites.id }).from(sites).where(eq(sites.accountId, accountId)).orderBy(asc(sites.createdAt), asc(sites.id));
-  for (const site of owned) await startFirstAuditOnce(db, site.id, accountId, now, startAudit);
+  for (const site of owned) {
+    if (hasPaidAccess(await getSiteEntitlementById(db, accountId, site.id))) await startFirstAuditOnce(db, site.id, accountId, now, startAudit);
+  }
 }
 
 async function enforceSiteLimitLogged(db: Db, accountId: string): Promise<void> {

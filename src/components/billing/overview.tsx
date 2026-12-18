@@ -10,7 +10,7 @@ import { extraSitesFor, PLAN_RANK, PLANS, type Interval, type PlanId } from "@/l
 import { PLAN_LINK_LABEL, signedInPlanDestination } from "@/lib/billing/plan-destination";
 import { PLAN_PICKER_PATH } from "@/lib/billing/plan-links";
 import { planRoute } from "@/lib/billing/plan-route";
-import { billingStoreOf, duplicateStores, getShopifyAccountPlan, realChargeOf, remainderStoreRemoved } from "@/lib/billing/shopify-account-plan";
+import { billingStoreOf, duplicateStores, getShopifyAccountPlan, realChargeOf, remainderStoreRemoved, shopifyTestStores, type ShopifyPayingStore } from "@/lib/billing/shopify-account-plan";
 import { remainderFromStored } from "@/lib/billing/shopify-remainder";
 import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
@@ -18,7 +18,7 @@ import { db } from "@/lib/db/client";
 import { shopifyInstallations } from "@/lib/db/schema";
 import { ConfirmForm } from "@/components/billing/confirm-form";
 import { ChangePlanForm } from "@/components/billing/change-plan-form";
-import { shopifyBilledThrough, SHOPIFY_NO_STORE_INSTALLED, SHOPIFY_TEST_CHARGE } from "@/components/site/shopify-plan";
+import { movePlanHref, shopifyBilledThrough, SHOPIFY_NO_STORE_INSTALLED, SHOPIFY_TEST_CHARGE } from "@/components/site/shopify-plan";
 
 const CTA = "inline-flex h-10 items-center rounded-full bg-fog-100 px-5 text-sm font-semibold text-ink-950 transition-colors duration-150 hover:bg-fog-200";
 const CARD = "rounded-2xl border border-ink-700 bg-ink-900 px-5 py-6 sm:px-6";
@@ -270,11 +270,43 @@ function DuplicateCharges({ plan }: { plan: ShopifyAccountPlan }) {
 }
 
 /**
+ * Development stores on a test charge beside the account's own plan (ruling R22): each covers its
+ * own store only and changes nothing about that plan. Change plan is left out when another Shopify
+ * store bills the account: the picker then changes that store's charge.
+ */
+function TestCharges({ stores, changeable }: { stores: ShopifyPayingStore[]; changeable: boolean }) {
+  return stores.map((s) => (
+    <section key={s.shopDomain} aria-label={`Test charge in ${storeName(s)}`} className={CARD}>
+      <h2 className={CARD_TITLE}>Development store: {storeName(s)}</h2>
+      <p className="mt-2 text-sm text-amber-300">{SHOPIFY_TEST_CHARGE}</p>
+      <dl className="mt-5 divide-y divide-ink-700/80 border-y border-ink-700/80">
+        <Row label="Test plan">{PLANS[s.plan].name}</Row>
+      </dl>
+      <div className="mt-4 flex flex-wrap items-center gap-5">
+        {changeable ? (
+          <Link href={movePlanHref(s.plan, s.interval ?? "month")} className="text-sm font-medium text-accent-400 underline-offset-4 hover:underline">
+            Change test plan
+          </Link>
+        ) : null}
+        <ConfirmForm
+          action={cancelShopifyPlan}
+          shopDomain={s.shopDomain}
+          label="Cancel test charge"
+          question={`Cancel the test charge in ${storeName(s)}? Your own plan doesn't change.`}
+          keepLabel="Keep test charge"
+          className="text-sm font-medium text-fog-300 underline-offset-4 hover:text-fog-100 hover:underline"
+        />
+      </div>
+    </section>
+  ));
+}
+
+/**
  * A card plan still live beside a Shopify plan (after a move, spec D2): what it is and when it
  * ends, without Stripe controls (the account is billed by Shopify, ruling R8). HUI sets a card
  * plan on the Shopify charge's tier or below to end at its period end (`settleBillingOverlap`, the same
  * charge: live and not a test); a higher one stays, and the owner is told to cancel the Shopify charge.
- * With no such charge (a test charge, or only paid time left) nothing ends the card plan.
+ * With no such charge (only paid time left) nothing ends the card plan.
  */
 function CardPlanAlongside({ sub, shopify, sites }: { sub: SubscriptionRow; shopify: ShopifyAccountPlan; sites: string | null }) {
   const ending = sub.cancelAtPeriodEnd || sub.cancelAt != null;
@@ -318,6 +350,7 @@ const PLAN_NOTICE: Record<string, string> = {
   duplicate_cancel_failed: CANCEL_NOT_CONFIRMED,
   cancel_reconnect: "HUI lost access to your Shopify store, so it couldn't cancel. Open HUI from Apps in your Shopify admin, or install it again, then cancel here.",
   cancelled_now: "Your Shopify plan is cancelled and has ended.",
+  test_cancelled: "The test charge is cancelled. Your own plan hasn't changed.",
 };
 
 /**
@@ -327,14 +360,26 @@ const PLAN_NOTICE: Record<string, string> = {
 export async function BillingOverview({ searchParams }: { searchParams?: Promise<{ plan?: string }> } = {}) {
   const user = await getSessionUser(await headers());
   if (!user) redirect("/sign-in?next=/dashboard/billing");
-  const [entitlement, shopifyPlan, sub, activeSites, params] = await Promise.all([
+  const [entitlement, shopifyPlan, testStores, sub, activeSites, params] = await Promise.all([
     getAccountEntitlement(db, user),
     getShopifyAccountPlan(db, user.id),
+    shopifyTestStores(db, user.id),
     currentAccessSubscription(db, user.id),
     activeSiteCount(db, user.id),
     searchParams ?? Promise.resolve({ plan: undefined }),
   ]);
   const notice = params.plan ? PLAN_NOTICE[params.plan] : undefined;
+  // A test charge that is itself the account's plan has the plan card; any other gets its own.
+  const beside = shopifyPlan?.billing.test ? [] : testStores;
+  const withTestCharges = (page: React.ReactElement) =>
+    beside.length === 0 ? (
+      page
+    ) : (
+      <div className="space-y-6">
+        {page}
+        <TestCharges stores={beside} changeable={shopifyPlan === null} />
+      </div>
+    );
 
   // Billed through Shopify (a charge or paid time left): HUI's own controls, never Stripe's (spec D3).
   if (shopifyPlan) {
@@ -351,7 +396,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
     const shopifyCard = (
       <ShopifyPlanCard plan={shopifyPlan} cycleEnd={billing.source === "store" ? (storeRow?.billingPeriodEnd ?? null) : null} keeps={keptAfterCancel(shopifyPlan, storeRow)} sites={entitlement.source === "shopify" ? sites(shopifyPlan.billing.plan) : null} storeInstalled={storeInstalled} removed={removed} />
     );
-    return (
+    return withTestCharges(
       <div className="space-y-6">
         <div>
           <h1 className={TITLE}>Billing</h1>
@@ -360,16 +405,17 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
         {entitlement.source === "subscription" ? card : shopifyCard}
         {entitlement.source === "subscription" ? shopifyCard : card}
         <DuplicateCharges plan={shopifyPlan} />
-      </div>
+      </div>,
     );
   }
 
   if (entitlement.source === "beta") {
-    return (
+    return withTestCharges(
       <section className={CARD}>
         <h1 className={TITLE}>Billing</h1>
+        <Notice text={notice} />
         <p className="mt-2 text-sm text-fog-400">You&apos;re in the HUI beta. No billing needed.</p>
-      </section>
+      </section>,
     );
   }
 
@@ -394,7 +440,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
   const paymentFailed = params.plan === "payment_failed";
   // A scheduled cancellation can end before the period does.
   const endsOn = sub.cancelAt ?? sub.currentPeriodEnd;
-  return (
+  return withTestCharges(
     <section className={CARD}>
       <h1 className={TITLE}>Billing</h1>
       {notice ? (
@@ -431,6 +477,6 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
         </button>
       </form>
       {canChange ? <ChangePlanForm plan={sub.plan} interval={sub.interval} founding={founding} /> : null}
-    </section>
+    </section>,
   );
 }

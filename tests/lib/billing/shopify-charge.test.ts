@@ -283,12 +283,13 @@ describe("createShopifyCharge", () => {
   });
 
   it("refuses a second store while another store of the account has an active charge", async () => {
+    shopB.store.billing.partnerDevelopment = false;
     await install(shop, paying("pro", "month"));
     await install(shopB);
     await link(await site("acct", "a.example"), SHOP);
     await link(await site("acct", "b.example"), SHOP_B);
     expect((await refusal(create({ shopDomain: SHOP_B, plan: "agency" }))).code).toBe("other_store_billed");
-    expect(shopB.calls).toEqual([]);
+    expect(createVars(shopB)).toEqual([]);
   });
 
   it("allows a new charge in the billing store itself (a change of plan)", async () => {
@@ -317,6 +318,8 @@ describe("createShopifyCharge", () => {
   });
 
   it("a pending first charge in another store blocks a charge here, naming that store", async () => {
+    shop.store.billing.partnerDevelopment = false;
+    shopB.store.billing.partnerDevelopment = false;
     await install(shop, { shopName: "Dev Test A" });
     await install(shopB);
     await link(await site("acct", "a.example"), SHOP);
@@ -328,7 +331,7 @@ describe("createShopifyCharge", () => {
     expect(err.message).toBe(
       "A plan was started in Dev Test A and is waiting for approval there. Approve it in that store, or wait up to two days for it to expire.",
     );
-    expect(shopB.calls).toEqual([]);
+    expect(createVars(shopB)).toEqual([]);
   });
 
   it("a pending first charge older than 48 hours no longer blocks another store", async () => {
@@ -350,13 +353,14 @@ describe("createShopifyCharge", () => {
   });
 
   it("Agency for an account with 12 active sites needs the confirmation", async () => {
+    shop.store.billing.partnerDevelopment = false;
     await install(shop);
     const first = await site("acct", "a.example");
     await link(first, SHOP);
     for (let i = 2; i <= 12; i++) await site("acct", `s${i}.example`);
     await site("acct", "paused.example", NOW);
     expect((await refusal(create({ plan: "agency" }))).code).toBe("confirm_pause_required");
-    expect(shop.calls).toEqual([]);
+    expect(createVars()).toEqual([]);
     await create({ plan: "agency", confirmPause: true });
     expect(createVars()).toHaveLength(1);
   });

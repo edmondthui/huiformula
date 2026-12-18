@@ -147,7 +147,7 @@ export async function loadTopicsView(db: Db, siteId: string, filters: TopicFilte
     })),
     hasMore: topics.length > limit,
     latestRun: latest ? { status: latest.status, error: latest.error } : null,
-    hasKey: site ? (await getActiveKey(db, site.accountId)) !== null : false,
+    hasKey: site ? (await getActiveKey(db, site.accountId, siteId)) !== null : false,
     gscConnected: Boolean(gsc),
     counts,
   };

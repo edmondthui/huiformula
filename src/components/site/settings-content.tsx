@@ -187,7 +187,7 @@ export async function SettingsContent({
         getConnectionSummary(db, siteId),
         getCredentialSummary(db, user.id),
         db.select({ autoTypes: siteSettings.autoTypes }).from(siteSettings).where(eq(siteSettings.siteId, siteId)),
-        getActiveKey(db, user.id),
+        getActiveKey(db, user.id, siteId),
       ])
     : [null, null, [], null];
   const [writing] = paid

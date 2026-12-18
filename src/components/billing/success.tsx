@@ -20,7 +20,7 @@ export async function BillingSuccessContent() {
   if (!user) redirect("/sign-in?next=/billing/success");
   const sub = await currentAccessSubscription(db, user.id);
   if (!sub) return <ConfirmingPayment />;
-  const key = await getActiveKey(db, user.id);
+  const key = await getActiveKey(db, user.id, null);
   return (
     <div>
       <h1 className="font-heading text-2xl font-semibold">You&apos;re on {PLANS[sub.plan].name}.</h1>

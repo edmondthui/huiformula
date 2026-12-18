@@ -5,7 +5,7 @@ import { BASE_URL_BLOCKED, BASE_URL_PROVIDERS, getFreeTierConfig, validateCreden
 import { defaultModel } from "@/lib/ai/model-options";
 import { modelTiers } from "@/lib/ai/model-tiers";
 import { isTestedModel } from "@/lib/ai/tested-models";
-import { getAccountEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getAccountEntitlementById, getSiteEntitlementById, hasPaidAccess } from "@/lib/billing/entitlement";
 import { decryptAndUpgrade, decryptSecret, encryptSecret, maskSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { aiCredentials, runSteps, runs, sites, type RunType } from "@/lib/db/schema";
@@ -198,11 +198,13 @@ export function houseMonthlyTokenCap(env: Record<string, string | undefined> = p
 
 /**
  * A paying account with no key of its own runs on HUI's key, when one is configured: any paid
- * access (Stripe, a plan billed by Shopify, or the beta list; the monthly cap is the same).
+ * access (Stripe, a plan billed by Shopify, or the beta list; the monthly cap is the same). For
+ * work on a site, the site's own access: a development store's test charge opens HUI's key for that
+ * store's site only. `siteId` null: the account itself, for pages about no one site.
  */
-async function usesHouseKey(db: Db, accountId: string): Promise<boolean> {
+async function usesHouseKey(db: Db, accountId: string, siteId: string | null): Promise<boolean> {
   if (!houseConfig()) return false;
-  return hasPaidAccess(await getAccountEntitlementById(db, accountId));
+  return hasPaidAccess(siteId === null ? await getAccountEntitlementById(db, accountId) : await getSiteEntitlementById(db, accountId, siteId));
 }
 
 /**
@@ -217,28 +219,30 @@ export interface ActiveKey {
   cap: number | null;
 }
 
-export async function getActiveKey(db: Db, accountId: string): Promise<ActiveKey | null> {
+/** The key work on `siteId` runs on; null `siteId` only for a page about no one site (see `usesHouseKey`). */
+export async function getActiveKey(db: Db, accountId: string, siteId: string | null): Promise<ActiveKey | null> {
   const row = await findRow(db, accountId);
   if (row) {
     const { model, writerModel } = ownModels(row);
     return { source: "own", model, writerModel, cap: row.monthlyTokenCap };
   }
-  if (!(await usesHouseKey(db, accountId))) return null;
+  if (!(await usesHouseKey(db, accountId, siteId))) return null;
   const house = houseConfig();
   return house ? { source: "house", model: house.model, writerModel: null, cap: houseMonthlyTokenCap() } : null;
 }
 
 /**
  * The provider config for an account's AI work: its own key, else HUI's key for a paying account
- * (see `getActiveKey`), else null. Throws when a stored key can't be decrypted.
+ * (see `getActiveKey`; `siteId` is the site the work is for), else null. Throws when a stored key can't be decrypted.
  */
 export async function loadProviderConfig(
   db: Db,
   accountId: string,
   purpose: "default" | "writer",
+  siteId: string | null,
 ): Promise<ProviderConfig | null> {
   const row = await findRow(db, accountId);
-  if (!row) return (await usesHouseKey(db, accountId)) ? houseConfig() : null;
+  if (!row) return (await usesHouseKey(db, accountId, siteId)) ? houseConfig() : null;
   const models = ownModels(row);
   const { plain: apiKey, upgraded } = decryptAndUpgrade(row.keyEnc, SECRET_CONTEXT.aiKey(accountId));
   if (upgraded) {

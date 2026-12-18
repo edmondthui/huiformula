@@ -602,6 +602,21 @@ describe("a Shopify connection", () => {
     expect((await planOf()).plan).toMatchObject({ state: "billing", tier: "starter", test: true });
   });
 
+  it("another store's test charge never covers this one; its own beside a card plan is shown as beside it", async () => {
+    const OTHER = "hui-dev-b.myshopify.com";
+    const [other] = await db.insert(sites).values({ accountId: "acc1", url: "https://devb.example/", domain: "devb.example" }).returning();
+    await db.insert(shopifyInstallations).values({
+      shopDomain: OTHER, appId: "app", status: "active", installedAt: new Date("2026-01-01T00:00:00Z"), shopName: "Dev B",
+      billingStatus: "active", billingPlan: "agency", billingInterval: "month", billingTest: true,
+    });
+    await db.insert(connections).values({ siteId: other.id, platform: "shopify", status: "active", shopDomain: OTHER, secretEnc: "", capabilities: [] });
+    expect((await planOf()).plan).toMatchObject({ state: "none", tier: null });
+    await db.insert(subscriptions).values({ id: "sub_t", accountId: "acc1", status: "active", plan: "starter", interval: "month" });
+    expect((await planOf()).plan).toMatchObject({ state: "move_from_stripe", tier: "starter" });
+    const dev = (await getConnectionSummary(db, other.id)) as ShopifySummary;
+    expect(dev.plan).toMatchObject({ state: "billing", tier: "agency", test: true, besidePlan: "other" });
+  });
+
   it("a covered store names the store that bills the plan", async () => {
     const OTHER = "hui-other.myshopify.com";
     const [other] = await db.insert(sites).values({ accountId: "acc1", url: "https://other.example/", domain: "other.example" }).returning();

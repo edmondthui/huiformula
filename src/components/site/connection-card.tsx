@@ -50,9 +50,13 @@ export const shopifyWaitingDisconnectNote = (tier: PlanId, until: Date) =>
   `This store carries your HUI plan. If you disconnect it, your ${PLANS[tier].name} plan still runs until ${formatDay(until)}. After that your other sites have no plan from this store until you connect it again. To stop paying, cancel the plan on the Billing page. If you remove HUI from the store in Shopify, your plan stays until the end of the cycle you paid for.`;
 const formatDay = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
 
+/** A development store whose test charge is the account's plan: it covers this store only and no time of it was paid for. */
+export const SHOPIFY_TEST_DISCONNECT_NOTE = "Your HUI plan is this store's test charge. If you disconnect the store or remove HUI from it, the plan ends.";
+
 /** The Disconnect note that is true for this store's part in the account's plan. */
 function shopifyDisconnectNote(plan: ShopifySummary["plan"]): string {
-  if (plan.state !== "billing" || plan.paidTimeOnly) return SHOPIFY_DISCONNECT_NOTE;
+  if (plan.state !== "billing" || plan.paidTimeOnly || plan.besidePlan) return SHOPIFY_DISCONNECT_NOTE;
+  if (plan.test) return SHOPIFY_TEST_DISCONNECT_NOTE;
   return plan.paidUntil && plan.tier ? shopifyWaitingDisconnectNote(plan.tier, plan.paidUntil) : SHOPIFY_BILLING_DISCONNECT_NOTE;
 }
 /** What a Shopify connection's one-click types apply to, as the card groups them. */
@@ -161,7 +165,8 @@ function ShopifyPlanBlock({ plan }: { plan: ShopifySummary["plan"] }) {
       <div className="flex flex-wrap items-center gap-3">
         <p className="text-sm text-fog-200">{shopifyPlanBilling(plan.tier)}</p>
         {testNote}
-        {button(PLAN_PICKER_PATH, "Change plan")}
+        {/* Beside another Shopify store's plan the picker changes that store's charge, not this one. */}
+        {plan.besidePlan === "shopify" ? null : button(plan.besidePlan && plan.interval ? movePlanHref(plan.tier, plan.interval) : PLAN_PICKER_PATH, "Change plan")}
       </div>
     );
   }

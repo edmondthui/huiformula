@@ -58,7 +58,7 @@ describe("saveCredential", () => {
     const res = await saveCredential(db, "acc1", { ...input, apiKey: undefined, model: "other/model" }, validate);
     expect(res).toEqual({ ok: true });
     expect(validate.mock.calls[0][0]).toMatchObject({ apiKey: KEY, model: "other/model" });
-    const cfg = await loadProviderConfig(db, "acc1", "default");
+    const cfg = await loadProviderConfig(db, "acc1", "default", null);
     expect(cfg).toMatchObject({ apiKey: KEY, model: "other/model" });
   });
 
@@ -104,7 +104,7 @@ describe("saveCredential safety", () => {
     const [after] = await db.select().from(aiCredentials);
     expect(after.keyLast4).toBe(before.keyLast4);
     expect(after.model).toBe("other/model");
-    expect((await loadProviderConfig(db, "acc1", "default"))?.apiKey).toBe(KEY);
+    expect((await loadProviderConfig(db, "acc1", "default", null))?.apiKey).toBe(KEY);
   });
 
   it.each([
@@ -152,13 +152,13 @@ describe("saveCredential safety", () => {
     const validate = vi.fn(ok);
     await saveCredential(db, "acc1", input, validate);
     expect(validate.mock.calls[0][0]).toMatchObject({ baseUrl: input.baseUrl, guardBaseUrl: true });
-    expect(await loadProviderConfig(db, "acc1", "default")).toMatchObject({ baseUrl: input.baseUrl, guardBaseUrl: true });
+    expect(await loadProviderConfig(db, "acc1", "default", null)).toMatchObject({ baseUrl: input.baseUrl, guardBaseUrl: true });
   });
 
   it("an address stored for a provider that takes none (an older row) is never used", async () => {
     await saveCredential(db, "acc1", { ...input, provider: "anthropic", baseUrl: undefined }, ok);
     await db.update(aiCredentials).set({ baseUrl: "http://169.254.169.254/" });
-    const cfg = await loadProviderConfig(db, "acc1", "default");
+    const cfg = await loadProviderConfig(db, "acc1", "default", null);
     expect(cfg).toMatchObject({ provider: "anthropic", guardBaseUrl: true });
     expect(cfg).not.toHaveProperty("baseUrl");
   });
@@ -197,11 +197,11 @@ describe("summary / load / delete", () => {
 
   it("writer falls back to model; default uses model", async () => {
     await saveCredential(db, "acc1", input, ok);
-    expect((await loadProviderConfig(db, "acc1", "writer"))?.model).toBe(input.model);
+    expect((await loadProviderConfig(db, "acc1", "writer", null))?.model).toBe(input.model);
     await saveCredential(db, "acc1", { ...input, writerModel: "w/m" }, ok);
-    expect((await loadProviderConfig(db, "acc1", "writer"))?.model).toBe("w/m");
-    expect((await loadProviderConfig(db, "acc1", "default"))?.model).toBe(input.model);
-    expect(await loadProviderConfig(db, "nobody", "default")).toBeNull();
+    expect((await loadProviderConfig(db, "acc1", "writer", null))?.model).toBe("w/m");
+    expect((await loadProviderConfig(db, "acc1", "default", null))?.model).toBe(input.model);
+    expect(await loadProviderConfig(db, "nobody", "default", null)).toBeNull();
   });
 
   it("deletes", async () => {
@@ -319,14 +319,14 @@ describe("HUI's key for a paying account with no key of its own", () => {
   it("a paying account with no key runs on HUI's key, at HUI's monthly limit", async () => {
     stubHouse();
     await addPayer();
-    expect(await loadProviderConfig(db, "acc1", "writer")).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
-    expect(await getActiveKey(db, "acc1")).toEqual({ source: "house", model: "gemini-free", writerModel: null, cap: DEFAULT_HOUSE_MONTHLY_TOKEN_CAP });
+    expect(await loadProviderConfig(db, "acc1", "writer", null)).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
+    expect(await getActiveKey(db, "acc1", null)).toEqual({ source: "house", model: "gemini-free", writerModel: null, cap: DEFAULT_HOUSE_MONTHLY_TOKEN_CAP });
   });
 
   it("never exposes or stores HUI's key: not in the active-key view, the summary or ai_credentials", async () => {
     stubHouse();
     await addPayer();
-    expect(JSON.stringify(await getActiveKey(db, "acc1"))).not.toContain("AIza-house-key");
+    expect(JSON.stringify(await getActiveKey(db, "acc1", null))).not.toContain("AIza-house-key");
     expect(await getCredentialSummary(db, "acc1")).toBeNull();
     expect(await db.select().from(aiCredentials)).toHaveLength(0);
     // Saving without a key never borrows HUI's key.
@@ -337,23 +337,23 @@ describe("HUI's key for a paying account with no key of its own", () => {
     stubHouse();
     vi.stubEnv("HUI_HOUSE_MONTHLY_TOKEN_CAP", "250000");
     await addPayer();
-    expect((await getActiveKey(db, "acc1"))?.cap).toBe(250_000);
+    expect((await getActiveKey(db, "acc1", null))?.cap).toBe(250_000);
   });
 
   it("the owner's own key always wins", async () => {
     stubHouse();
     await addPayer();
     await saveCredential(db, "acc1", { ...input, monthlyTokenCap: 5000 }, ok);
-    expect(await loadProviderConfig(db, "acc1", "default")).toMatchObject({ apiKey: KEY, provider: "openai_compatible" });
-    expect(await getActiveKey(db, "acc1")).toMatchObject({ source: "own", cap: 5000 });
+    expect(await loadProviderConfig(db, "acc1", "default", null)).toMatchObject({ apiKey: KEY, provider: "openai_compatible" });
+    expect(await getActiveKey(db, "acc1", null)).toMatchObject({ source: "own", cap: 5000 });
   });
 
   it("an account that doesn't pay gets no key", async () => {
     stubHouse();
     vi.stubEnv("HUI_BETA_EMAILS", "");
     await db.insert(user).values({ id: "acc1", name: "Free", email: "free@example.com", emailVerified: true });
-    expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
-    expect(await getActiveKey(db, "acc1")).toBeNull();
+    expect(await loadProviderConfig(db, "acc1", "default", null)).toBeNull();
+    expect(await getActiveKey(db, "acc1", null)).toBeNull();
   });
 
   describe("an account paid only through Shopify", () => {
@@ -371,14 +371,14 @@ describe("HUI's key for a paying account with no key of its own", () => {
       stubHouse();
       vi.stubEnv("HUI_HOUSE_MONTHLY_TOKEN_CAP", "250000");
       await addShopifyMerchant("active");
-      expect(await getActiveKey(db, "acc1")).toEqual({ source: "house", model: "gemini-free", writerModel: null, cap: 250_000 });
-      expect(await loadProviderConfig(db, "acc1", "writer")).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
+      expect(await getActiveKey(db, "acc1", null)).toEqual({ source: "house", model: "gemini-free", writerModel: null, cap: 250_000 });
+      expect(await loadProviderConfig(db, "acc1", "writer", null)).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
     });
 
     it("a store still in error (token rejected, plan active) keeps HUI's key", async () => {
       stubHouse();
       await addShopifyMerchant("active", "error");
-      expect((await getActiveKey(db, "acc1"))?.source).toBe("house");
+      expect((await getActiveKey(db, "acc1", null))?.source).toBe("house");
     });
 
     it("an account billed by Shopify with no key of its own gets the house key", async () => {
@@ -386,22 +386,22 @@ describe("HUI's key for a paying account with no key of its own", () => {
       await addShopifyMerchant("active");
       // A second, plain site of the same account runs on the same key.
       await mkSite("acc1", "other.example");
-      expect(await getActiveKey(db, "acc1")).toMatchObject({ source: "house", model: "gemini-free", writerModel: null });
-      expect(await loadProviderConfig(db, "acc1", "default")).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
+      expect(await getActiveKey(db, "acc1", null)).toMatchObject({ source: "house", model: "gemini-free", writerModel: null });
+      expect(await loadProviderConfig(db, "acc1", "default", null)).toEqual({ provider: "google", model: "gemini-free", apiKey: "AIza-house-key" });
     });
 
     it("an account with a linked store and no plan gets no key", async () => {
       stubHouse();
       await addShopifyMerchant("none");
-      expect(await getActiveKey(db, "acc1")).toBeNull();
-      expect(await loadProviderConfig(db, "acc1", "writer")).toBeNull();
+      expect(await getActiveKey(db, "acc1", null)).toBeNull();
+      expect(await loadProviderConfig(db, "acc1", "writer", null)).toBeNull();
     });
 
     it("an uninstalled store's plan gives no key", async () => {
       stubHouse();
       await addShopifyMerchant("active");
       await db.update(shopifyInstallations).set({ status: "uninstalled" });
-      expect(await getActiveKey(db, "acc1")).toBeNull();
+      expect(await getActiveKey(db, "acc1", null)).toBeNull();
     });
 
     it.each([
@@ -410,16 +410,16 @@ describe("HUI's key for a paying account with no key of its own", () => {
     ] as const)("%s gets no key", async (_label, billing, link) => {
       stubHouse();
       await addShopifyMerchant(billing, link);
-      expect(await getActiveKey(db, "acc1")).toBeNull();
-      expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
+      expect(await getActiveKey(db, "acc1", null)).toBeNull();
+      expect(await loadProviderConfig(db, "acc1", "default", null)).toBeNull();
     });
   });
 
   it("without HUI's key configured, a paying account has no key", async () => {
     vi.stubEnv("HUI_FREE_PROVIDER", "");
     await addPayer();
-    expect(await loadProviderConfig(db, "acc1", "default")).toBeNull();
-    expect(await getActiveKey(db, "acc1")).toBeNull();
+    expect(await loadProviderConfig(db, "acc1", "default", null)).toBeNull();
+    expect(await getActiveKey(db, "acc1", null)).toBeNull();
   });
 });
 
@@ -430,10 +430,10 @@ describe("automatic models", () => {
     const validate = vi.fn(ok);
     expect(await saveCredential(db, "acc1", anthropic, validate)).toEqual({ ok: true });
     expect(validate.mock.calls.map((c) => c[0]?.model)).toEqual(["claude-haiku-5-5", "claude-opus-5-5"]);
-    expect(await loadProviderConfig(db, "acc1", "default")).toMatchObject({ model: "claude-haiku-5-5" });
-    expect(await loadProviderConfig(db, "acc1", "writer")).toMatchObject({ model: "claude-opus-5-5" });
+    expect(await loadProviderConfig(db, "acc1", "default", null)).toMatchObject({ model: "claude-haiku-5-5" });
+    expect(await loadProviderConfig(db, "acc1", "writer", null)).toMatchObject({ model: "claude-opus-5-5" });
     expect(await getCredentialSummary(db, "acc1")).toMatchObject({ autoModels: true, model: "claude-haiku-5-5", writerModel: "claude-opus-5-5" });
-    expect(await getActiveKey(db, "acc1")).toMatchObject({ source: "own", model: "claude-haiku-5-5", writerModel: "claude-opus-5-5" });
+    expect(await getActiveKey(db, "acc1", null)).toMatchObject({ source: "own", model: "claude-haiku-5-5", writerModel: "claude-opus-5-5" });
   });
 
   it("a key that can't reach the stronger model is not saved, and says which model", async () => {

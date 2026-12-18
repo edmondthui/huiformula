@@ -80,6 +80,8 @@ describe("addSite action", () => {
     expect(await addSite(form("b.com"))).toEqual({ notice: { reason: "no_plan", destination } });
     await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingInterval: "month" });
     expect(await addSite(form("b.com"))).toEqual({ notice: { reason: "site_limit", limit: 1, billedBy: "shopify", destination } });
+    await db.update(shopifyInstallations).set({ billingPlan: "agency", billingTest: true });
+    expect(await addSite(form("b.com"))).toEqual({ notice: { reason: "site_limit", limit: 1, billedBy: "shopify", testCharge: true, destination } });
   });
 
   it("Agency at 10 asks to confirm (echoing the url), then a confirmed submit adds the site and bills 1 extra", async () => {

@@ -4,11 +4,17 @@
  * plan remainders that have not ended (time already paid for: after an uninstall, after Cancel
  * plan, and the higher tier kept while an approved downgrade waits for the end of the cycle).
  * Plans never add up; any other paying store is a duplicate subscription.
+ *
+ * A test charge (Shopify bills it to nobody; development stores only) covers its own store's site
+ * and nothing else (ruling R22). Beside anything that really pays, or the beta list, it adds nothing
+ * to the account's plan. With nothing else it is the account's plan, for that one site: whoever
+ * reads `getShopifyAccountPlan` finds `billing.test` true then, and only then.
  */
 import { and, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, shopifyPlanRemainders, sites } from "@/lib/db/schema";
-import { isShopifyDowngrade, PLAN_RANK, tierOrStarter, type Interval, type PlanId, type ShopifyPlanState } from "@/lib/billing/plans";
+import { isBetaUser } from "@/lib/beta";
+import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
+import { ACCESS_STATUSES, isShopifyDowngrade, PLAN_RANK, tierOrStarter, type Interval, type PlanId, type ShopifyPlanState } from "@/lib/billing/plans";
 import { LIVE_SHOPIFY_LINK_C, liveShopifyLink } from "@/lib/connectors/shopify-links";
 
 export interface ShopifyPayingStore {
@@ -109,27 +115,59 @@ export async function shopifyPayingStores(db: Db, accountId: string, now: Date =
 }
 
 /**
- * The account's billing store: the best live store (linked, installed, charge active in Shopify,
- * as last stored); null when none. A remainder (paid time left) bills nothing, so it is never the
- * billing store. Used by `createShopifyCharge` and by the duplicate-charge check of a read.
+ * The account's billing store among its real charges (`test: false`) or among its test charges
+ * (`test: true`): the best live store (linked, installed, charge active in Shopify, as last stored);
+ * null when none. The two kinds never count against each other (ruling R22): one real charge per
+ * account, and one test charge per account. A remainder (paid time left) bills nothing, so it is
+ * never the billing store. Used by `createShopifyCharge` and by the duplicate-charge check of a read.
  */
-export async function accountBillingStore(db: Db, accountId: string, now: Date = new Date()): Promise<ShopifyPayingStore | null> {
-  return (await shopifyPayingStores(db, accountId, now)).find((s) => s.source === "store") ?? null;
+export async function accountBillingStore(db: Db, accountId: string, kind: { test: boolean }, now: Date = new Date()): Promise<ShopifyPayingStore | null> {
+  return (await shopifyPayingStores(db, accountId, now)).find((s) => s.source === "store" && s.test === kind.test) ?? null;
+}
+
+/** The account's live stores on a test charge, best first, whatever else pays for the account. */
+export async function shopifyTestStores(db: Db, accountId: string, now: Date = new Date()): Promise<ShopifyPayingStore[]> {
+  return (await shopifyPayingStores(db, accountId, now)).filter((s) => s.test);
+}
+
+/**
+ * Whether a plan through Shopify covers writes to the store of this site: a real charge or a
+ * remainder covers every site of the account, a test charge only its own store's site.
+ */
+export async function shopifyPlanCoversSite(db: Db, accountId: string, siteId: string): Promise<boolean> {
+  return (await shopifyPayingStores(db, accountId)).some((s) => !s.test || s.siteId === siteId);
+}
+
+/** Whether the account has a plan without Shopify: a card plan, or the verified beta list. */
+async function plannedWithoutShopify(db: Db, accountId: string): Promise<boolean> {
+  const [[sub], [owner]] = await Promise.all([
+    db
+      .select({ id: subscriptions.id })
+      .from(subscriptions)
+      .where(and(eq(subscriptions.accountId, accountId), inArray(subscriptions.status, [...ACCESS_STATUSES])))
+      .limit(1),
+    db.select({ email: user.email, emailVerified: user.emailVerified }).from(user).where(eq(user.id, accountId)),
+  ]);
+  return sub !== undefined || (owner !== undefined && owner.emailVerified && isBetaUser(owner.email));
 }
 
 /**
  * The entry whose plan is the account's (best first), the rest (duplicate subscriptions and
  * remainders below it), and `changesTo` when the best entry is a remainder kept above a downgrade
  * of the same store's live charge (the tier and interval of that charge, on the remainder's end);
- * null when nothing pays.
+ * null when nothing pays. Test charges are left out beside anything that really pays; a test charge
+ * is the plan (`billing.test`) only of an account with nothing else, a card plan and the beta list
+ * included, and then covers `billing.siteId` only.
  */
 export async function getShopifyAccountPlan(
   db: Db,
   accountId: string,
   now: Date = new Date(),
 ): Promise<{ billing: ShopifyPayingStore; others: ShopifyPayingStore[]; changesTo: ShopifyPlanChange | null } | null> {
-  const [billing, ...others] = await shopifyPayingStores(db, accountId, now);
-  if (!billing) return null;
+  const paying = await shopifyPayingStores(db, accountId, now);
+  const real = paying.filter((s) => !s.test);
+  const [billing, ...others] = real.length > 0 ? real : paying;
+  if (!billing || (billing.test && (await plannedWithoutShopify(db, accountId)))) return null;
   return { billing, others, changesTo: pendingChange(billing, others) };
 }
 
@@ -178,17 +216,18 @@ export async function storePlanState(db: Db, accountId: string, shopDomain: stri
 /**
  * True (as SQL) when the account owning the row's site (`"sites"."account_id"`, so the query must
  * select from `sites`) has any site with a live Shopify link to an installed store whose HUI charge
- * in Shopify is active, or a plan remainder that has not ended. For use inside other queries.
+ * in Shopify is active, or a plan remainder that has not ended. A test charge counts for its own
+ * store's site row only. For use inside other queries.
  */
 export function accountShopifyPaidSql(): SQL {
   // Qualified by hand: in a single-table select Drizzle renders columns bare, which would bind inside the subquery.
   return sql`(exists (select 1 from "sites" s2 inner join "connections" c on c.site_id = s2.id inner join "shopify_installations" i on i.shop_domain = c.shop_domain where s2.account_id = "sites"."account_id" and ${LIVE_SHOPIFY_LINK_C} and i.status in (${sql.join(
     PAYING_INSTALL_STATUSES.map((s) => sql`${s}`),
     sql`, `,
-  )}) and i.billing_status = 'active') or exists (select 1 from "shopify_plan_remainders" r where r.account_id = "sites"."account_id" and r.ends_at > now()))`;
+  )}) and i.billing_status = 'active' and (not i.billing_test or s2.id = "sites"."id")) or exists (select 1 from "shopify_plan_remainders" r where r.account_id = "sites"."account_id" and r.ends_at > now()))`;
 }
 
-/** The account's billing store in a plan already read: the same rule as `accountBillingStore` (the best live store). */
+/** The store whose charge is behind a plan already read: its best live store. */
 export function billingStoreOf(plan: { billing: ShopifyPayingStore; others: ShopifyPayingStore[] }): ShopifyPayingStore | null {
   return [plan.billing, ...plan.others].find((s) => s.source === "store") ?? null;
 }

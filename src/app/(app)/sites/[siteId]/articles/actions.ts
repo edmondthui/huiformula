@@ -144,7 +144,7 @@ export async function addTopic(siteId: string, formData: FormData): Promise<void
 export async function suggestMore(siteId: string, filters?: ArticleFilters): Promise<void> {
   const { userId } = await requirePaidOwner(siteId);
   // A direct request without a key would enqueue a run that ends `no_key` and still use a daily slot.
-  if (!(await getActiveKey(db, userId))) back(siteId, filters, "no_key");
+  if (!(await getActiveKey(db, userId, siteId))) back(siteId, filters, "no_key");
   const runs = await topicsRunsSince(db, siteId, new Date(Date.now() - DAY_MS));
   if (runs.count >= SUGGEST_LIMIT) back(siteId, filters, "limit");
   // The tab shows "suggesting" from this time until a topics run reserved after it has finished.

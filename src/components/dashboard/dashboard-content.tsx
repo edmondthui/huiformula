@@ -137,6 +137,6 @@ export async function DashboardContent() {
   if (!user) redirect(`/sign-in?next=${encodeURIComponent("/dashboard")}`);
   const { paid, inactive } = await getPaidState(db, user);
   const reactivateHref = inactive ? billingHref(await signedInPlanDestination(db, user.id)) : undefined;
-  const [cards, key] = await Promise.all([listSiteCards(db, user.id, new Date(), paid), paid ? getActiveKey(db, user.id) : null]);
+  const [cards, key] = await Promise.all([listSiteCards(db, user.id, new Date(), paid), paid ? getActiveKey(db, user.id, null) : null]);
   return <DashboardView cards={cards} paid={paid} inactive={inactive} houseKey={key?.source === "house"} reactivateHref={reactivateHref} />;
 }

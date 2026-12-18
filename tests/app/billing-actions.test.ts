@@ -821,6 +821,7 @@ describe("choosing a plan routes to Stripe or to a Shopify charge", () => {
   });
 
   it("Agency over 10 sites returns confirm_pause_required until confirmPause is posted", async () => {
+    shop.store.billing.partnerDevelopment = false;
     forbidStripe();
     await install(shop);
     await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
@@ -968,6 +969,18 @@ describe("Cancel plan and a duplicate charge's cancel (spec D4, D1)", () => {
     expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancelled_now");
     expect(shop.billingCalls().map((c) => c.operation)).toEqual(["HuiAppSubscriptionCancel"]);
     expect(await remainders()).toEqual([]);
+  });
+
+  it("Cancel plan of a test charge beside a card plan leaves that plan and its Stripe controls", async () => {
+    const sub = await paying(shop, "pro", { billingTest: true });
+    sub.test = true;
+    await linkedSite("a.example", SHOP);
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_1" });
+    await expect(openBillingPortal()).rejects.toThrow("REDIRECT:https://billing.stripe.com");
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=test_cancelled");
+    expect(cancels(shop)).toEqual([{ id: sub.id, prorate: false }]);
+    expect(await getAccountEntitlementById(db, "acct")).toMatchObject({ source: "subscription", plan: "starter" });
   });
 
   it("a read that lands around the cancel neither loses the remainder nor brings the charge back", async () => {

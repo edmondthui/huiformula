@@ -49,6 +49,13 @@ describe("AddSiteForm", () => {
     expect(screen.queryByRole("link", { name: /upgrade/i })).toBeNull();
   });
 
+  it("a plan that is only a test charge says it covers that store only, with no upgrade link", async () => {
+    render(<AddSiteForm />);
+    await submit({ notice: { reason: "site_limit", limit: 1, billedBy: "shopify", testCharge: true, destination: { route: "shopify", href: "/dashboard/billing/plan" } } });
+    expect(screen.getByRole("alert").textContent).toBe("Your plan is a test charge on a development store, so it covers that store only. Choose a paid plan to add other sites.");
+    expect(screen.queryByRole("link", { name: /upgrade/i })).toBeNull();
+  });
+
   it("the upgrade link goes to the plan picker", async () => {
     render(<AddSiteForm />);
     await submit({ notice: { reason: "site_limit", limit: 5, billedBy: "shopify", destination: { route: "shopify", href: "/dashboard/billing/plan" } } });

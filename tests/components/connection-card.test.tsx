@@ -215,7 +215,7 @@ describe("ConnectionCard (Shopify)", () => {
     expect(link.getAttribute("href")).toBe(PICKER);
     expect(link.getAttribute("target")).toBeNull();
     expect(planLinks()).toHaveLength(1);
-    expect(screen.queryByText("Test charge: this development store is not billed.")).toBeNull();
+    expect(screen.queryByText("Test charge: this development store is not billed. It covers this store only.")).toBeNull();
     // No price, no Stripe or /pricing link, no Shopify-hosted plan page.
     expect(container.textContent).not.toMatch(/\$\d/);
     for (const a of screen.getAllByRole("link")) expect(a.getAttribute("href")).not.toMatch(/stripe|^\/pricing|admin\.shopify\.com/);
@@ -224,7 +224,24 @@ describe("ConnectionCard (Shopify)", () => {
   it("a test charge shows the test marker beside the plan line", () => {
     card(store({ plan: { ...BILLING, test: true } }));
     expect(screen.getByText("Pro plan, billed through Shopify")).toBeTruthy();
-    expect(screen.getByText("Test charge: this development store is not billed.")).toBeTruthy();
+    expect(screen.getByText("Test charge: this development store is not billed. It covers this store only.")).toBeTruthy();
+  });
+
+  it("a test charge beside the account's own plan: changed through the picker only when no other Shopify store bills the account", () => {
+    const note = "Disconnecting this store stops HUI from applying fixes to it. Your plan is not affected.";
+    const { unmount } = card(store({ plan: { ...BILLING, test: true, besidePlan: "other" } }));
+    expect(screen.getByRole("link", { name: "Change plan" }).getAttribute("href")).toMatch(/\?move=1&plan=pro&interval=/);
+    expect(screen.getByText(note)).toBeTruthy();
+    unmount();
+    card(store({ plan: { ...BILLING, test: true, besidePlan: "shopify" } }));
+    expect(planLinks()).toEqual([]);
+    expect(screen.getByText(note)).toBeTruthy();
+  });
+
+  it("a test charge that is the whole plan: the disconnect note says the plan ends, with no paid time", () => {
+    card(store({ plan: { ...BILLING, test: true } }));
+    expect(screen.getByText("Your HUI plan is this store's test charge. If you disconnect the store or remove HUI from it, the plan ends.")).toBeTruthy();
+    expect(screen.queryByText(BILLING_NOTE)).toBeNull();
   });
 
   it("a covered store shows which store bills the plan and no button", () => {
@@ -282,7 +299,7 @@ describe("ConnectionCard (Shopify)", () => {
       expect(screen.queryByText(/stop its Shopify charge/)).toBeNull();
       expect(screen.queryByText(BILLING_NOTE)).toBeNull();
       // The test-charge marker is the billing store's only.
-      expect(screen.queryByText("Test charge: this development store is not billed.")).toBeNull();
+      expect(screen.queryByText("Test charge: this development store is not billed. It covers this store only.")).toBeNull();
       unmount();
     }
   });

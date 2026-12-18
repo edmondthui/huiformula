@@ -36,6 +36,8 @@ async function linkedStores(db: Db, accountId: string): Promise<{ shopDomain: st
  * Stripe. `stores` are the installed, linked stores (the one linked first first); `billingShop` is
  * the account's billing store (the best live store with an active charge), else the store of the
  * account's remainder (paid time left after a cancel) while it is still installed and linked, else null.
+ * A test charge ties the account to nothing (ruling R22): its store is `billingShop` only when the
+ * test charge is the account's plan and no other store is linked; with others the owner picks one.
  */
 export async function planRoute(db: Db, accountId: string, opts: { move?: boolean } = {}): Promise<PlanRoute> {
   const [shopifyPlan, stores, stripeSub] = await Promise.all([
@@ -48,7 +50,7 @@ export async function planRoute(db: Db, accountId: string, opts: { move?: boolea
   if (!shopify) return { via: "stripe" };
   const entries = shopifyPlan ? [shopifyPlan.billing, ...shopifyPlan.others] : [];
   // The best live store; else, for an account on paid time left, that remainder's store while it is still installed and linked.
-  const live = entries.find((s) => s.source === "store")?.shopDomain;
+  const live = entries.find((s) => s.source === "store" && (!s.test || stores.length === 1))?.shopDomain;
   const kept = shopifyPlan?.billing.source === "remainder" ? shopifyPlan.billing.shopDomain : null;
   const billingShop = live ?? (kept && stores.some((s) => s.shopDomain === kept) ? kept : null);
   return { via: "shopify", stores, billingShop, hasStripe };

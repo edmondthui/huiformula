@@ -349,7 +349,7 @@ export async function rebuildVoice(siteId: string): Promise<void> {
     .where(and(eq(runs.siteId, siteId), eq(runs.type, "voice"), inArray(runs.status, ["queued", "running"])))
     .limit(1);
   if (busy.length > 0) redirect(`${settingsPath(siteId)}?voice=busy`);
-  if (!(await getActiveKey(db, id))) redirect(`${settingsPath(siteId)}?voice=no_key`);
+  if (!(await getActiveKey(db, id, siteId))) redirect(`${settingsPath(siteId)}?voice=no_key`);
   // The key names the rebuild cycle: it changes only once a voice run has started and ended, so
   // repeats before the task's run row exists collapse into one run (the task inserts the row late).
   const [latest] = await db

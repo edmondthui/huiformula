@@ -256,4 +256,33 @@ describe("PlanPicker", () => {
     const { container } = render(<PlanPicker {...p} />);
     expect(container.innerHTML).not.toMatch(/shpat_|gid:\/\/|charges\//);
   });
+
+  describe("a development store on a test charge", () => {
+    const LINE = "Test charge: this development store is not billed. It covers this store only.";
+    const dev = { shopDomain: "dev-test.myshopify.com", shopName: "Dev Test", needsReinstall: false };
+    const real = { shopDomain: "real.myshopify.com", shopName: "Real", needsReinstall: false };
+
+    it("says what the test charge covers", () => {
+      render(<PlanPicker {...props({ billingShopName: "Dev Test", change: change({ test: true }) })} />);
+      expect(screen.getByText(LINE)).toBeTruthy();
+    });
+
+    it("beside a card plan: the store's test plan is current, and the card plan is never said to end", async () => {
+      render(<PlanPicker {...props({ current: { plan: "starter", interval: "month" }, move: { founding: true }, pauseWarning: { count: 2, date: null }, change: change({ live: { plan: "agency", interval: "month" }, test: true }) })} />);
+      expect(screen.getByRole("radio", { name: /Agency/ }).closest("label")!.textContent).toContain("Current");
+      expect(screen.getByText("Billed through Shopify in Dev Test")).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/card plan then ends|founding discount|will pause/);
+      choosePlan.mockResolvedValue({ kept: "agency", message: "ok" });
+      expect((await submit()).get("move")).toBe("on");
+    });
+
+    it("with another store to bill, its line and plan show only while it is the store picked", () => {
+      render(<PlanPicker {...props({ stores: [real, { ...dev, change: change({ live: { plan: "pro", interval: "month" }, test: true }) }] })} />);
+      expect(screen.queryByText(LINE)).toBeNull();
+      expect(screen.queryByText("Current")).toBeNull();
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: dev.shopDomain } });
+      expect(screen.getByText(LINE)).toBeTruthy();
+      expect(screen.getByRole("radio", { name: /Pro/ }).closest("label")!.textContent).toContain("Current");
+    });
+  });
 });

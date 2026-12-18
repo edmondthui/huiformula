@@ -104,6 +104,9 @@ export function isShopifyDowngrade(from: PlanLevel, to: PlanLevel): boolean {
   return from.interval === "year" && to.interval === "month";
 }
 
+/** Subscription statuses that grant paid access (`past_due` = Stripe is still retrying the card). */
+export const ACCESS_STATUSES = ["active", "trialing", "past_due"] as const;
+
 /** One store's plan as a change of plan is compared with it (`storePlanState`). */
 export type ShopifyPlanState = {
   /** The store's active charge, as last stored. */

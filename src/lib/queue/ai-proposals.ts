@@ -505,7 +505,7 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
       const none = (outcome: AiOutcome) => ({ drafts: [] as AiDraft[], outcome });
       const model = opts.model;
       if (!model || ctx.accountId !== opts.accountId) return none("no_key");
-      const cred = await getActiveKey(db, opts.accountId);
+      const cred = await getActiveKey(db, opts.accountId, ctx.siteId);
       if (!cred) return none("no_key");
 
       // What already has an item (deterministic drafts of this run included) is not written again.

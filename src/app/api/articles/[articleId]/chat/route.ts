@@ -32,9 +32,9 @@ const REFUSAL_STATUS: Record<TurnRefusal, number> = {
 const error = (code: string, status: number) => Response.json({ error: code }, { status });
 
 /** The owner's writer model: their own key, or HUI's free key when a paying owner has none. Null when none can be loaded. */
-async function ownerWriterModel(accountId: string): Promise<LanguageModel | null> {
+async function ownerWriterModel(accountId: string, siteId: string): Promise<LanguageModel | null> {
   try {
-    const cfg = await loadProviderConfig(db, accountId, "writer");
+    const cfg = await loadProviderConfig(db, accountId, "writer", siteId);
     return cfg ? getModel(cfg) : null;
   } catch (err) {
     // Never the message: it could carry key material.
@@ -82,7 +82,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/articles/[artic
 
   const body = await readMessage(req);
   if (!body) return error("invalid", 400);
-  const model = await ownerWriterModel(user.id);
+  const model = await ownerWriterModel(user.id, owned.siteId);
   if (!model) return error("no_key", 403);
 
   const turn = await prepareTurn(db, { articleId, siteId: owned.siteId, accountId: user.id, userId: user.id, message: body.message, now: new Date() });

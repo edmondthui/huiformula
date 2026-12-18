@@ -47,16 +47,16 @@ export async function auditInProgress(db: Db, siteId: string): Promise<{ runId: 
  * key, so the page shows the no-key copy instead of starting a run that fails. The key itself
  * never leaves this function.
  */
-async function credentialOf(db: Db, accountId: string): Promise<{ model: string; cap: number | null; house: boolean } | null> {
+async function credentialOf(db: Db, accountId: string, siteId: string): Promise<{ model: string; cap: number | null; house: boolean } | null> {
   let model: string;
   try {
-    const cfg = await loadProviderConfig(db, accountId, "default");
+    const cfg = await loadProviderConfig(db, accountId, "default", siteId);
     if (!cfg) return null;
     model = cfg.model;
   } catch {
     return null;
   }
-  const key = await getActiveKey(db, accountId);
+  const key = await getActiveKey(db, accountId, siteId);
   return key ? { model, cap: key.cap, house: key.source === "house" } : null;
 }
 
@@ -68,7 +68,7 @@ async function overCap(db: Db, accountId: string, cap: number | null, now: Date)
 export async function buildFullAuditState(db: Db, siteId: string, now: Date): Promise<FullAuditState> {
   const [site] = await db.select({ accountId: sites.accountId }).from(sites).where(eq(sites.id, siteId));
   if (!site) throw new Error("site not found");
-  const [cred, inProgress] = await Promise.all([credentialOf(db, site.accountId), auditInProgress(db, siteId)]);
+  const [cred, inProgress] = await Promise.all([credentialOf(db, site.accountId, siteId), auditInProgress(db, siteId)]);
   const split = estimateAuditTokenSplit(BETA_SAMPLE_SIZE);
   return {
     hasKey: cred !== null,
@@ -91,7 +91,7 @@ export async function startPaidAudit(db: Db, args: { siteId: string; accountId: 
   return db.transaction(async (tx): Promise<StartFullAudit> => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`paid-audit:${accountId}`}))`);
     const t = tx as unknown as Db;
-    const cred = await credentialOf(t, accountId);
+    const cred = await credentialOf(t, accountId, siteId);
     if (!cred) return { kind: "no_key" };
     if (await auditInProgress(t, siteId)) return { kind: "in_progress" };
     if (await overCap(t, accountId, cred.cap, now)) return { kind: "over_cap" };

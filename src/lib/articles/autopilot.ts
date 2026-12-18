@@ -73,7 +73,7 @@ async function decide(
   const entitlement = await getSiteEntitlementById(db, accountId, siteId);
   if (row.pausedAt !== null || !hasPaidAccess(entitlement)) return skipped("inactive");
 
-  const cred = await getActiveKey(db, accountId);
+  const cred = await getActiveKey(db, accountId, siteId);
   if (!cred) return skipped("no_key");
   if (cred.cap !== null && (await monthlyTokensCommitted(db, accountId, now, { excludeRunId: runId })) + ARTICLE_TOKEN_BUDGET > cred.cap) {
     return skipped("token_cap");

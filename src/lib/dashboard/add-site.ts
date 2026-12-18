@@ -23,9 +23,10 @@ export type AddSiteDecision =
   /**
    * `limit` is the plan's site count, for "Your plan includes N sites."; `billedBy` says who bills
    * the plan (`shopify`: the account's plan is billed through Shopify; else `stripe`, beta included),
-   * so the form can name the Shopify Agency cap.
+   * so the form can name the Shopify Agency cap. `testCharge`: the plan is only a development
+   * store's test charge, which covers that store and no other site.
    */
-  | { kind: "denied"; reason: "site_limit"; limit: number; billedBy: "shopify" | "stripe" };
+  | { kind: "denied"; reason: "site_limit"; limit: number; billedBy: "shopify" | "stripe"; testCharge?: true };
 
 export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason"];
 
@@ -35,7 +36,7 @@ export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason
  */
 export type AddSiteNotice =
   | { reason: "no_plan"; destination: PlanDestination }
-  | { reason: Exclude<AddSiteReason, "no_plan">; siteId?: string; limit?: number; billedBy?: "shopify" | "stripe"; url?: string; destination?: PlanDestination };
+  | { reason: Exclude<AddSiteReason, "no_plan">; siteId?: string; limit?: number; billedBy?: "shopify" | "stripe"; testCharge?: true; url?: string; destination?: PlanDestination };
 
 /**
  * "Add a site": creates the site and its first audit run (mode 'beta', HUI's own key, until BYOK
@@ -49,7 +50,8 @@ export type AddSiteNotice =
  * enforceSiteLimit keeps the oldest N sites active (paused ones included), and a new site is the
  * newest, so it stays active only if the account has fewer than N sites. A site accepted here is
  * never paused by the next enforceSiteLimit run on the same plan. Agency billed through Shopify
- * stops at 10 (`site_limit`, `billedBy: "shopify"`). Stripe Agency has no cap but each site past
+ * stops at 10 (`site_limit`, `billedBy: "shopify"`). A plan that is only a test charge has a limit of 1,
+ * its own store's site (`testCharge`). Stripe Agency has no cap but each site past
  * the 10 included is billed: the owner must confirm (`confirmExtraSite`), and after commit
  * `syncExtraSites` updates the Stripe quantity. That holds whenever a live Stripe Agency
  * subscription sets the (unlimited) limit, including the tie with a Shopify Agency charge (source
@@ -112,7 +114,7 @@ export async function addSite(args: {
     const [{ n }] = await tx.select({ n: count() }).from(sites).where(eq(sites.accountId, user.id));
     if (!viaShopify && entitlement.siteLimit !== null && n >= entitlement.siteLimit) {
       const billedBy = entitlement.source === "shopify" ? "shopify" : "stripe";
-      return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit, billedBy } };
+      return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit, billedBy, ...(entitlement.onlySiteId ? { testCharge: true as const } : {}) } };
     }
     // Extra sites are billed in Stripe: whenever a live Stripe Agency plan sets the (unlimited) limit,
     // including the tie with a Shopify Agency charge (source "shopify", Stripe's limit).

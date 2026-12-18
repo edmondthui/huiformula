@@ -25,7 +25,8 @@ const errName = (err: unknown): string => (err instanceof Error ? err.name : "un
  *
  * Every site counts, a site linked to a Shopify store included: one plan per account, whoever
  * bills it. Agency billed through Shopify has a limit of 10 (`shopifySiteLimit`), so an eleventh
- * site (an eleventh linked store too) is paused, never refused at install.
+ * site (an eleventh linked store too) is paused, never refused at install. When the whole plan is a
+ * development store's test charge, its limit of 1 goes to that store's own site, whatever its age.
  *
  * Makes no Stripe calls. The webhook mirror calls it inside its transaction (passed as `db`);
  * it opens its own (nested) transaction to hold the per-account site lock. `paused_at` is the
@@ -47,6 +48,8 @@ export async function enforceSiteLimit(db: Db, accountId: string): Promise<{ pau
     const e = await getAccountEntitlementById(t, accountId);
     if (e.source !== "none") {
       const limit = e.siteLimit ?? owned.length;
+      // Only a test charge: its own store's site first (a stable sort keeps the rest oldest first).
+      if (e.onlySiteId) owned.sort((a, b) => Number(b.id === e.onlySiteId) - Number(a.id === e.onlySiteId));
       resumed.push(...owned.slice(0, limit).filter((s) => s.pausedAt !== null).map((s) => s.id));
       paused.push(...owned.slice(limit).filter((s) => s.pausedAt === null).map((s) => s.id));
     }

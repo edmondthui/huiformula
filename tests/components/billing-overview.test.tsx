@@ -66,7 +66,8 @@ const UNCONFIRMED = "We couldn't confirm the cancellation with Shopify. Check yo
 /** Opens a control's inline confirm and returns its group. */
 function openConfirm(label: string): HTMLElement {
   fireEvent.click(screen.getByRole("button", { name: label }));
-  return screen.getByRole("group");
+  // The confirm form, not the card plan's own radio group.
+  return screen.getAllByRole("group").find((g) => g.tagName === "FORM")!;
 }
 const postedShop = (group: HTMLElement, label: string) =>
   (within(group).getByRole("button", { name: label }).closest("form")!.querySelector("input[name=shop]") as HTMLInputElement).value;
@@ -111,7 +112,7 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     await store(SHOP, { test: true });
     await linked("store.com", SHOP);
     render(await BillingOverview());
-    expect(screen.getByText("Test charge: this development store is not billed.")).toBeTruthy();
+    expect(screen.getByText("Test charge: this development store is not billed. It covers this store only.")).toBeTruthy();
   });
 
   it("a waiting downgrade shows Changes to Starter on the cycle end date, keeps Pro as the plan and still counts sites against Pro", async () => {
@@ -243,9 +244,51 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     expectNoStripeControls();
   });
 
-  it("a card plan beside a test charge or paid time left stays, and is never said to end", async () => {
+  it("a test charge as the whole plan covers one site, its own store's, on any tier", async () => {
+    await store(SHOP, { plan: "agency", test: true });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(row("Sites")).toBe("1 of 1 site");
+    expect(screen.queryByRole("region", { name: /^Test charge in/ })).toBeNull();
+    expect(screen.getByRole("link", { name: "Change plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
+  });
+
+  it("a card plan beside a test charge keeps its Stripe controls; the test charge has its own card", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month", currentPeriodEnd: new Date("2099-03-05T12:00:00Z") });
+    await store(SHOP, { plan: "agency", test: true });
+    await linked("store.com", SHOP);
+    const { container } = render(await BillingOverview());
+    expect(row("Plan")).toBe("Starter");
+    expect(row("Sites")).toBe("1 of 1 site");
+    expect(screen.getByRole("button", { name: "Manage billing" })).toBeTruthy();
+    const card = within(screen.getByRole("region", { name: "Test charge in Dev Test" }));
+    expect(card.getByText("Test charge: this development store is not billed. It covers this store only.")).toBeTruthy();
+    expect(card.getByText("Agency")).toBeTruthy();
+    expect(card.getByRole("link", { name: "Change test plan" }).getAttribute("href")).toBe("/dashboard/billing/plan?move=1&plan=agency&interval=month");
+    const group = openConfirm("Cancel test charge");
+    expect(group.textContent).toContain("Cancel the test charge in Dev Test? Your own plan doesn't change.");
+    expect(postedShop(group, "Cancel test charge")).toBe(SHOP);
+    expect(container.innerHTML).not.toMatch(/shpat_|gid:\/\/|\u2014/);
+  });
+
+  it("a real store's plan beside a test charge: the plan is the real one, and no duplicate is announced", async () => {
+    await store("real.myshopify.com", { plan: "starter", shopName: "Real" });
+    await store(SHOP, { plan: "agency", test: true });
+    await linked("real.com", "real.myshopify.com");
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(row("Plan")).toBe("Starter");
+    expect(screen.getByText("Billed through Shopify in Real")).toBeTruthy();
+    expect(screen.queryByText(/paying for HUI in more than one store/)).toBeNull();
+    const card = within(screen.getByRole("region", { name: "Test charge in Dev Test" }));
+    expect(card.queryByRole("link")).toBeNull();
+    expect(card.getByRole("button", { name: "Cancel test charge" })).toBeTruthy();
+  });
+
+  it("a card plan beside paid time left stays, and is never said to end", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month", currentPeriodEnd: new Date("2099-03-05T12:00:00Z") });
-    await store(SHOP, { plan: "pro", test: true });
+    await store(SHOP, { billingStatus: "none" });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: END });
     await linked("store.com", SHOP);
     render(await BillingOverview());
     expect(screen.getByText("Your card plan stays, because no Shopify store is charged for your plan now.")).toBeTruthy();

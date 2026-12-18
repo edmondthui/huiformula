@@ -15,8 +15,8 @@ export const shopifyWillBillThrough = (store: string) => `You'll be billed throu
 export const shopifyNewPlanAfterRemainder = (date: string, store: string) => `Your plan runs until ${date}. A new plan in ${store} starts, and is charged, today.`;
 /** The account is on the Shopify route but HUI is installed in none of its linked stores, so no charge can be made. */
 export const SHOPIFY_NO_STORE_INSTALLED = "Install HUI in a Shopify store to choose a plan.";
-/** A development store's charge is a test charge: Shopify never bills it. */
-export const SHOPIFY_TEST_CHARGE = "Test charge: this development store is not billed.";
+/** A development store's charge is a test charge: Shopify never bills it, and it covers that store's site only. */
+export const SHOPIFY_TEST_CHARGE = "Test charge: this development store is not billed. It covers this store only.";
 /** The picker with the card plan's tier and interval preselected, to move the plan to Shopify (spec D2). */
 export const movePlanHref = (tier: PlanId, interval: Interval) => `${PLAN_PICKER_PATH}?move=1&plan=${tier}&interval=${interval}`;
 export const MOVE_PLAN_LABEL = "Move your plan to Shopify";

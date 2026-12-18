@@ -410,7 +410,7 @@ export async function suggestTopics(db: Db, opts: SuggestTopicsOptions): Promise
   const now = opts.now ?? (() => new Date());
   const model = opts.model;
   if (!model) return none("no_key");
-  const cred = await getActiveKey(db, opts.accountId);
+  const cred = await getActiveKey(db, opts.accountId, opts.siteId);
   if (!cred) return none("no_key");
   // Other queued/running paid runs' unspent budgets count too (not this run's own: TOPICS_TOKEN_BUDGET stands for it).
   if (cred.cap !== null && (await monthlyTokensCommitted(db, opts.accountId, now(), { excludeRunId: opts.runId })) + TOPICS_TOKEN_BUDGET > cred.cap) {

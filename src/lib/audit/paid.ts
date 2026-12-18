@@ -36,12 +36,12 @@ export async function resolveAuditProvider(
     if (!site) return { ok: false, message: MISCONFIGURED_MESSAGE };
     let cfg: ProviderConfig | null;
     try {
-      cfg = await loadProviderConfig(db, site.accountId, "default");
+      cfg = await loadProviderConfig(db, site.accountId, "default", run.siteId);
     } catch {
       cfg = null; // a key that can't be decrypted is no usable key; its error text is never kept
     }
     if (!cfg) return { ok: false, message: NO_KEY_AUDIT_MESSAGE };
-    const cred = await getActiveKey(db, site.accountId);
+    const cred = await getActiveKey(db, site.accountId, run.siteId);
     if (cred?.cap != null) {
       const committed = await monthlyTokensCommitted(db, site.accountId, now, { excludeRunId: run.id });
       if (committed + Math.max(run.tokenBudget - run.tokensUsed, 0) > cred.cap) return { ok: false, message: OVER_CAP_RUN_MESSAGE };

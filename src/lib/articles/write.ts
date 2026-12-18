@@ -287,7 +287,7 @@ export async function writeArticle(db: Db, opts: WriteArticleOptions): Promise<W
   const stop = (status: Stop): WriteOutcome => ({ status });
   const model = opts.model;
   if (!model) return stop("no_key");
-  const cred = await getActiveKey(db, opts.accountId);
+  const cred = await getActiveKey(db, opts.accountId, opts.siteId);
   if (!cred) return stop("no_key");
   if (cred.cap !== null && (await monthlyTokensCommitted(db, opts.accountId, now(), { excludeRunId: opts.runId })) + opts.budget.remaining > cred.cap) {
     return stop("over_cap");

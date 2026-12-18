@@ -93,6 +93,12 @@ Per-site Shopify entitlement removed; every site counts toward the account's one
 Manual pricing has no "free for partners and developers" switch and no private plans. Instead:
 
 - **Development stores** (Shopify's own answer `shop.plan.partnerDevelopment`, read with the store's token when the charge is created): HUI creates the charge with `test: true`. The merchant approves it as usual and is never billed. This covers reviewers, other partners and Edmond's development stores, with any tier.
+- **A test charge covers that store's own site only (Edmond, 2026-12-18; Ruling R22).** Anyone can create a development store for free, so a test charge never gives a tier, a site allowance or HUI's house AI key to any other site of the account.
+  - An account with a real plan (a card plan, a real Shopify charge, paid time left) or on the beta list: the test charge adds nothing to the tier, the limit or the allowances. It only allows writes to its own store.
+  - An account with nothing but a test charge has the chosen tier with a site limit of 1, and the one active site is the development store's own, whatever its age. Other sites are paused, never deleted. Adding one is refused: "Your plan is a test charge on a development store, so it covers that store only. Choose a paid plan to add other sites."
+  - Real and test charges never block or duplicate each other: one real charge per account, and one test charge per account. Before HUI refuses a store because of another one, it asks Shopify which kind each takes; a store with a waiting charge that can't be asked still holds (48 hours at most).
+  - A test charge leaves no paid time (R21), clears none, and never ends a card plan.
+  - The billing page, the picker and Settings say "Test charge: this development store is not billed. It covers this store only."
 - A test charge counts as a plan **only** while Shopify still says the store is a development store. The flag never comes from a form field or URL.
 - **Edmond's live stores** (Snack Plushies): the existing beta list (Agency limits, writes allowed, no charge). No new comp flag. **Confirmed by Edmond.**
 
@@ -169,7 +175,7 @@ App "HUI" (id `460680069121`).
 1. **Done 2026-12-16** (the app is on manual pricing; keep it there): Distribution → Shopify App Store listing → Manage listing (or Manage submission) → Pricing details → Manage → **Settings → Pricing method → "Manual pricing (legacy)"**. Do not create a Shopify App Pricing plan and do not click "Switch" to Shopify App Pricing. If manual pricing cannot be selected, stop and tell the builder (D12 fallback).
 2. In the listing's pricing details, type the three plans from the §7 table (display text), no free trial, and the two shared sentences.
 3. Nothing else: no plan handles, no welcome link, no private plan. The `app_subscriptions/update` webhook is already in `shopify/shopify.app.toml`.
-4. After deploy, on the development store: choose Pro in HUI, approve the test charge, confirm the billing page says "Pro, billed through Shopify in <store>" with 5 sites; change to Agency (applies at once) and to Starter ("Changes to Starter on <date>"); cancel; uninstall. Compare the amount on each Shopify approval page with `https://huiformula.com/pricing`.
+4. After deploy, on the development store: choose Pro in HUI, approve the test charge, confirm the billing page says "Billed through Shopify in <store>", the test-charge line and "1 of 1 site" (a test charge covers that store only, D9); change to Agency (applies at once) and to Starter ("Changes to Starter on <date>"); cancel; uninstall. Compare the amount on each Shopify approval page with `https://huiformula.com/pricing`.
 
 ## 9. Delivery and success criteria
 

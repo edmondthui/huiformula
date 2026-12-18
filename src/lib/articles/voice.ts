@@ -105,7 +105,7 @@ export interface BuildVoiceOptions {
 export async function buildVoice(db: Db, opts: BuildVoiceOptions): Promise<VoiceOutcome> {
   const now = opts.now ?? (() => new Date());
   if (!opts.model) return "no_key";
-  const cred = await getActiveKey(db, opts.accountId);
+  const cred = await getActiveKey(db, opts.accountId, opts.siteId);
   if (!cred) return "no_key";
   if (cred.cap !== null && (await monthlyTokensCommitted(db, opts.accountId, now(), { excludeRunId: opts.runId })) + VOICE_TOKEN_BUDGET > cred.cap) {
     return "over_cap";

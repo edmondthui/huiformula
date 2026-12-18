@@ -41,7 +41,7 @@ export async function addSite(_prev: AddSiteState, formData: FormData): Promise<
   if (decision.kind === "denied") {
     // At its limit the account already has a plan: a store pass plays no part in how it upgrades.
     if (decision.reason === "site_limit")
-      return { notice: { reason: "site_limit", limit: decision.limit, billedBy: decision.billedBy, destination: await planDestination(db, user.id) } };
+      return { notice: { reason: "site_limit", limit: decision.limit, billedBy: decision.billedBy, ...(decision.testCharge ? { testCharge: true as const } : {}), destination: await planDestination(db, user.id) } };
     if (decision.reason === "no_plan") return { notice: { reason: "no_plan", destination: await signedInPlanDestination(db, user.id) } };
     if (decision.reason === "confirm_extra_site") return { notice: { reason: "confirm_extra_site", url: rawUrl } };
     return { notice: { reason: decision.reason, siteId: decision.siteId } };

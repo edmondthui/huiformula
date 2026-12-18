@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/auth";
-import { getAccountEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
+import { getSiteEntitlement, hasPaidAccess } from "@/lib/billing/entitlement";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { connectWordPress, keepAllowedAutoTypes, revokeAppPassword } from "@/lib/connectors/connections";
 import {
@@ -84,7 +84,7 @@ export async function GET(req: Request): Promise<Response> {
     const revoked = await revokeAppPassword(state.wpUrl, wpUser, appPassword);
     return done("failed", error + (revoked ? "" : UNUSED_PASSWORD_NOTE));
   };
-  if (!hasPaidAccess(await getAccountEntitlement(db, user))) return refuse("WordPress connections are part of a paid plan.");
+  if (!hasPaidAccess(await getSiteEntitlement(db, user, site.id))) return refuse("WordPress connections are part of a paid plan.");
   if (site.pausedAt) return refuse(`${PAUSED_SITE_LABEL}. Connect WordPress once your plan allows this site again.`);
 
   // The password came in this URL (and may be in access logs): connect swaps it for a fresh one.

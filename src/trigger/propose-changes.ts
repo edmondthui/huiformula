@@ -70,8 +70,8 @@ async function ownerProposer(siteId: string, proposalRunId: string): Promise<AiP
   let model: ReturnType<typeof getModel> | null = null;
   let writerModel: ReturnType<typeof getModel> | null = null;
   try {
-    const cfg = await loadProviderConfig(db, site.accountId, "default");
-    const writer = await loadProviderConfig(db, site.accountId, "writer");
+    const cfg = await loadProviderConfig(db, site.accountId, "default", siteId);
+    const writer = await loadProviderConfig(db, site.accountId, "writer", siteId);
     if (cfg) model = getModel(cfg);
     if (writer) writerModel = getModel(writer);
   } catch (err) {
