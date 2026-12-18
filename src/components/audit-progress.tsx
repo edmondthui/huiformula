@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AuditScan } from "./audit-scan";
-import { PLAN_LINK_LABEL } from "@/lib/billing/plan-links";
+import { PLAN_LINK_LABEL, PRICING_PATH } from "@/lib/billing/plan-links";
 import type { RunMode } from "@/lib/db/schema";
 import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
 
@@ -79,7 +79,7 @@ export function AuditProgress({
   initialStatus,
   initialError,
   realtime,
-  plansHref = "/pricing",
+  plansHref = PRICING_PATH,
 }: {
   runId: string;
   domain: string;

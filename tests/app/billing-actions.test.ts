@@ -8,6 +8,7 @@ import { billingCustomers, connections, shopifyInstallations, shopifyPlanRemaind
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import { getAccountEntitlementById } from "@/lib/billing/entitlement";
 import { linkShopifyStore, markUninstalled, unlinkShopifyStore } from "@/lib/connectors/shopify-installation";
+import { sealStorePass, SHOPIFY_PASS_COOKIE } from "@/lib/connectors/shopify-oauth";
 import { createTestDb } from "../helpers/db";
 import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
 
@@ -16,6 +17,7 @@ const state = vi.hoisted(() => ({
   user: null as { id: string; email: string; emailVerified: boolean } | null,
   configured: true,
   fetch: null as unknown,
+  pass: undefined as string | undefined,
 }));
 const stripe = vi.hoisted(() => ({
   customers: { create: vi.fn(), list: vi.fn() },
@@ -26,7 +28,10 @@ const stripe = vi.hoisted(() => ({
 }));
 const prices = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+  cookies: async () => ({ get: (name: string) => (state.pass && name === SHOPIFY_PASS_COOKIE ? { value: state.pass } : undefined) }),
+}));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); } }));
 vi.mock("@/lib/crawl/safe-fetch", async (importOriginal) => {
@@ -53,6 +58,7 @@ beforeEach(async () => {
   state.db = db;
   state.user = { id: "acct", email: "me@example.com", emailVerified: true };
   state.configured = true;
+  state.pass = undefined;
   vi.stubEnv("BETTER_AUTH_URL", "https://huiformula.com/");
   stripe.customers.create.mockReset().mockResolvedValue({ id: "cus_new" });
   stripe.customers.list.mockReset().mockResolvedValue({ data: [] });
@@ -633,6 +639,39 @@ describe("choosing a plan routes to Stripe or to a Shopify charge", () => {
   it("a Stripe-route account reaches Checkout as before", async () => {
     await expect(choose({ plan: "pro", interval: "month" })).rejects.toThrow("REDIRECT:https://checkout.stripe.com/c/pay/cs_1");
     expect(stripe.checkout.sessions.create.mock.calls[0]![0].line_items).toEqual([{ price: "price_hui_pro_monthly", quantity: 1 }]);
+  });
+
+  describe("an account that came from Shopify and hasn't linked its store yet (ruling R15)", () => {
+    const INSTALLED = new Date("2026-12-01T00:00:00Z");
+    const givePass = (installedAt = INSTALLED) => { state.pass = sealStorePass({ shop: SHOP, installedAt: installedAt.getTime() }); };
+
+    it("links the store first, with no Stripe call, from the picker and from /pricing", async () => {
+      forbidStripe();
+      await install(shop);
+      givePass();
+      await expect(choose({ plan: "pro", interval: "month" })).rejects.toThrow(/^REDIRECT:\/shopify\/link$/);
+      await expect(startCheckout(form("pro", "month"))).rejects.toThrow(/^REDIRECT:\/shopify\/link$/);
+      expect(stripeCalls()).toBe(0);
+      expect(fakeCalls()).toBe(0);
+    });
+
+    it("a store another account took, or a pass from an earlier installation, goes to Checkout as before", async () => {
+      await install(shop);
+      givePass(new Date("2026-11-01T00:00:00Z"));
+      await expect(choose({ plan: "pro", interval: "month" })).rejects.toThrow("REDIRECT:https://checkout.stripe.com");
+      givePass();
+      const [other] = await db.insert(sites).values({ accountId: "other", url: "https://b.example/", domain: "b.example" }).returning();
+      await db.insert(connections).values({ siteId: other.id, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+      await expect(choose({ plan: "pro", interval: "month" })).rejects.toThrow("REDIRECT:https://checkout.stripe.com");
+    });
+
+    it("a card subscriber with a pass still reaches the portal", async () => {
+      await install(shop);
+      givePass();
+      await db.insert(billingCustomers).values({ accountId: "acct", stripeCustomerId: "cus_old" });
+      await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "year" });
+      await expect(startCheckout(form("pro", "month"))).rejects.toThrow("REDIRECT:https://billing.stripe.com/p/session/1");
+    });
   });
 
   it("a Stripe subscriber choosing a plan changes the subscription in place, not a second Checkout", async () => {

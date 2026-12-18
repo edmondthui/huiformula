@@ -9,7 +9,7 @@
  * Every thrown message is fixed copy. Logs carry the error's name and the shop domain only: never
  * a token, a subscription id or a `confirmationUrl` (it carries a signature).
  */
-import { and, count, eq, gt, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, count, eq, gt, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
@@ -505,4 +505,26 @@ export async function cancelAndConfirm(
   }
   const state = await shopifyChargeState(db, shopDomain, subscriptionId, deps);
   return state === "over" ? "over" : state === "active" && refused ? "refused" : "unknown";
+}
+
+/**
+ * Records that HUI is about to ask Shopify to cancel this active charge (committed before the
+ * request, so a later read can keep the paid time if HUI never learns the outcome). False when the
+ * store's stored charge is another one by now.
+ */
+export async function markCancelRequested(db: Db, shopDomain: string, subscriptionId: string): Promise<boolean> {
+  const marked = await db
+    .update(shopifyInstallations)
+    .set({ billingCancelRequestedId: subscriptionId })
+    .where(and(eq(shopifyInstallations.shopDomain, shopDomain), or(isNull(shopifyInstallations.billingSubscriptionId), eq(shopifyInstallations.billingSubscriptionId, subscriptionId))))
+    .returning({ shopDomain: shopifyInstallations.shopDomain });
+  return marked.length > 0;
+}
+
+/** Forgets a cancel request: the one for `subscriptionId`. */
+export async function clearCancelRequested(db: Db, shopDomain: string, subscriptionId: string): Promise<void> {
+  await db
+    .update(shopifyInstallations)
+    .set({ billingCancelRequestedId: null })
+    .where(and(eq(shopifyInstallations.shopDomain, shopDomain), eq(shopifyInstallations.billingCancelRequestedId, subscriptionId)));
 }

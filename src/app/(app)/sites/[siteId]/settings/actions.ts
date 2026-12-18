@@ -374,6 +374,7 @@ export interface RemoveSiteState {
 }
 
 const REMOVE_SITE_BUSY = "Something is running on this site right now (an audit, a daily check, topics or an article). Try again once it has finished.";
+const REMOVE_SITE_STORE_BILLED = "This store carries your HUI plan. Cancel the plan on the Billing page first.";
 const REMOVE_SITE_FAILED = "HUI couldn't remove this site just now. Nothing was removed. Try again in a minute.";
 
 /**
@@ -382,7 +383,8 @@ const REMOVE_SITE_FAILED = "HUI couldn't remove this site just now. Nothing was 
  * through Shopify counts): a free account's site carries its free audit claim, which removing would
  * hand back. The owner comes from the session, never the form.
  *
- * A site with a live Shopify link: its connection row goes with the site, which unlinks the store
+ * A site whose store holds a live HUI charge is refused until the plan is cancelled (ruling R20).
+ * Any other site with a live Shopify link: its connection row goes with the site, which unlinks the store
  * (the installation and its tokens stay, since the app is still installed in Shopify, so the store
  * can be linked again), and the account's Stripe site limit is re-applied afterwards. Nothing is
  * sent to Shopify and nothing in the store changes.
@@ -407,7 +409,7 @@ export async function removeSite(siteId: string, _prev: RemoveSiteState, formDat
   }
   if (!result.deleted) {
     if (result.reason === "not_found") notFound();
-    return { error: REMOVE_SITE_BUSY };
+    return { error: result.reason === "store_billed" ? REMOVE_SITE_STORE_BILLED : REMOVE_SITE_BUSY };
   }
   if (shopifyLinked) {
     // The store is unlinked with the site: re-apply the plan's site limit (best effort, logged by name).

@@ -31,7 +31,7 @@ describe("AddSiteForm", () => {
 
     await submit({ notice: { reason: "site_limit", limit: 1, billedBy: "stripe" } });
     expect(screen.getByRole("alert").textContent).toBe("Your plan includes 1 site. Upgrade to add more.");
-    await submit({ notice: { reason: "no_plan" } });
+    await submit({ notice: { reason: "no_plan", destination: { route: "stripe", href: "/pricing" } } });
     expect(screen.getByRole("alert").textContent).toBe("Adding sites needs a plan. Choose a plan.");
     await submit({ notice: { reason: "invalid_url" } });
     expect(screen.getByRole("alert").textContent).toBe("That doesn't look like a website address. Try something like yourdomain.com.");

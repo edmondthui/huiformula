@@ -3,8 +3,10 @@
 import { useActionState } from "react";
 import { linkShopifyStoreAction, type LinkShopifyState } from "@/app/(app)/shopify/link/actions";
 import Link from "next/link";
+import { PLAN_PICKER_PATH } from "@/lib/billing/plan-links";
+import { CONFIRM_EXTRA_SITE_COPY } from "@/components/dashboard/add-site-form";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { MOVE_PLAN_LABEL, movePlanHref, PLAN_PICKER_PATH, SHOPIFY_PLAN_LAST_STEP, shopifyMovePlan } from "./shopify-plan";
+import { MOVE_PLAN_LABEL, movePlanHref, SHOPIFY_PLAN_LAST_STEP, shopifyMovePlan } from "./shopify-plan";
 
 const initial: LinkShopifyState = {};
 
@@ -35,6 +37,7 @@ function ChoosePlanStep(step: NonNullable<LinkShopifyState["choosePlan"]>) {
  * the store's domain, or one to add the store's domain when there is none. The store itself is
  * never a form field: the action reads it from the pass. Once linked while HUI may not write to
  * the store, it shows the last step instead: choosing a plan, or moving a card plan to Shopify.
+ * When the new site is a billed extra site, it asks first, with the price "Add a site" shows.
  */
 export function LinkShopifyForm({
   store,
@@ -47,6 +50,17 @@ export function LinkShopifyForm({
 }) {
   const [state, action, pending] = useActionState(linkShopifyStoreAction, initial);
   if (state.choosePlan) return <ChoosePlanStep {...state.choosePlan} />;
+  if (state.confirmExtraSite) {
+    return (
+      <form action={action} className="space-y-4">
+        <input type="hidden" name="siteId" value="new" />
+        <input type="hidden" name="confirmExtraSite" value="1" />
+        {newSiteDomain ? <p className="break-all font-mono text-sm text-fog-100">{newSiteDomain}</p> : null}
+        <p role="alert" className="text-sm text-fog-200">{CONFIRM_EXTRA_SITE_COPY}</p>
+        <Button type="submit" disabled={pending}>{pending ? "Adding" : "Add it and connect"}</Button>
+      </form>
+    );
+  }
   const options = sites.length > 0 ? sites.map((s) => ({ value: s.id, label: s.domain })) : newSiteDomain ? [{ value: "new", label: `Add ${newSiteDomain} to HUI` }] : [];
   return (
     <form action={action} className="space-y-5">

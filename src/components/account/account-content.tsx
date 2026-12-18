@@ -38,9 +38,9 @@ export async function AccountContent() {
         <div className="space-y-1.5">
           <h2 id="delete-account" className="text-base font-semibold">Delete account</h2>
           <p className="text-sm leading-relaxed text-fog-400">
-            This cancels any subscription right away, disconnects Google Search Console, and permanently deletes your sites,
-            audits, daily checks, review queue, articles, AI key, and WordPress and Shopify connections. It can&apos;t be undone. Stripe keeps
-            its invoices for tax records. Remove the &ldquo;HUI&rdquo; Application Password in WordPress if you no longer want it there.
+            This cancels any plan right away, whether it is billed by card or through Shopify, disconnects Google Search Console, and permanently deletes your sites,
+            audits, daily checks, review queue, articles, AI key, and WordPress and Shopify connections. It can&apos;t be undone. Stripe and Shopify keep
+            their invoices. Remove the &ldquo;HUI&rdquo; Application Password in WordPress if you no longer want it there.
             {shopify ? " Also remove HUI under Apps in your Shopify admin." : null}
           </p>
         </div>

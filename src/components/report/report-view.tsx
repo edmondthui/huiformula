@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
-import { PLAN_LINK_LABEL, type PlanDestination } from "@/lib/billing/plan-links";
+import { PLAN_LINK_LABEL, PRICING_PATH, type PlanDestination } from "@/lib/billing/plan-links";
 import type { AuditReportView, NoEvidenceKind } from "@/lib/report/view";
 import { ActionPlan, QuickWins } from "./action-plan";
 import { CategorySection } from "./category-section";
@@ -97,7 +97,7 @@ export function ReportView({
   report,
   fixesHref = null,
   settingsHref = null,
-  destination = { route: "stripe", href: "/pricing" },
+  destination = { route: "stripe", href: PRICING_PATH },
 }: {
   report: AuditReportView;
   fixesHref?: string | null;
@@ -167,7 +167,7 @@ export function ReportView({
           href={fixesHref ?? destination.href}
           className="mt-6 inline-flex h-11 items-center rounded-full bg-accent-500 px-6 text-sm font-medium text-ink-950 transition-colors hover:bg-accent-400"
         >
-          {fixesHref ? "Review fixes" : destination.route === "shopify" ? PLAN_LINK_LABEL.see : "See what is coming"}
+          {fixesHref ? "Review fixes" : PLAN_LINK_LABEL.see}
         </Link>
         </div>
       </footer>

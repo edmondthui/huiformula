@@ -1,5 +1,5 @@
 import { inArray } from "drizzle-orm";
-import { cookies, headers } from "next/headers";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AppPageHeader, PANEL, TEXT_LINK } from "@/components/app/ui";
@@ -8,20 +8,18 @@ import { getSessionUser } from "@/lib/auth/auth";
 import { activeSiteCount } from "@/lib/billing/checkout";
 import { currentAccessSubscription } from "@/lib/billing/entitlement";
 import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
-import { planDestination } from "@/lib/billing/plan-destination";
+import { linkStoreFirst } from "@/lib/billing/plan-destination";
+import { PLAN_PICKER_PATH, PRICING_PATH } from "@/lib/billing/plan-links";
 import { planRoute } from "@/lib/billing/plan-route";
 import { PLANS, pickerPlans, type Interval, type PlanId } from "@/lib/billing/plans";
 import { getShopifyAccountPlan, storePlanState } from "@/lib/billing/shopify-account-plan";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
-import { storeFromPass } from "@/lib/connectors/shopify-link";
-import { SHOPIFY_PASS_COOKIE } from "@/lib/connectors/shopify-oauth";
 import { SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
 import { db } from "@/lib/db/client";
 import { shopifyInstallations } from "@/lib/db/schema";
 
 type Query = { [key: string]: string | string[] | undefined };
 
-const PICKER_PATH = "/dashboard/billing/plan";
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const formatDate = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
 
@@ -52,15 +50,14 @@ async function withInstallStatus(stores: { shopDomain: string; shopName: string 
  */
 export async function PlanPickerContent({ searchParams }: { searchParams: Promise<Query> }) {
   const user = await getSessionUser(await headers());
-  if (!user) redirect(`/sign-in?next=${PICKER_PATH}`);
+  if (!user) redirect(`/sign-in?next=${PLAN_PICKER_PATH}`);
   const query = await searchParams;
   const move = first(query.move) === "1";
 
   const route = await planRoute(db, user.id, { move });
   if (route.via === "stripe") {
-    const pass = await storeFromPass(db, user.id, (await cookies()).get(SHOPIFY_PASS_COOKIE)?.value);
-    if (pass && !pass.linkedSiteId) redirect(SHOPIFY_LINK_PATH);
-    if (!isBillingConfigured()) redirect((await planDestination(db, user.id)).href);
+    if (await linkStoreFirst(db, user.id)) redirect(SHOPIFY_LINK_PATH);
+    if (!isBillingConfigured()) redirect(PRICING_PATH);
   }
 
   const [shopifyPlan, sub, activeSites] = await Promise.all([

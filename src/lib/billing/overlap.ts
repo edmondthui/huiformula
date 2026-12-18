@@ -13,7 +13,7 @@ import { IN_LOCK_STRIPE_OPTIONS } from "@/lib/billing/checkout";
 import { ACCESS_STATUSES, currentAccessSubscription, type SubscriptionRow } from "@/lib/billing/entitlement";
 import { adminAlertRecipient } from "@/lib/billing/notify";
 import { PLAN_RANK, PLANS } from "@/lib/billing/plans";
-import { accountShopifyPaidSql, getShopifyAccountPlan, type ShopifyPayingStore } from "@/lib/billing/shopify-account-plan";
+import { accountShopifyPaidSql, getShopifyAccountPlan, realChargeOf, type ShopifyPayingStore } from "@/lib/billing/shopify-account-plan";
 import { escapeHtml } from "@/lib/daily/notify";
 import { sendEmail } from "@/lib/email/send";
 
@@ -25,11 +25,10 @@ const errName = (err: unknown): string => (err instanceof Error ? err.name : "un
 /** Set to end already (by HUI, the owner in the Portal, or Stripe's `cancel_at`). */
 const isEnding = (sub: SubscriptionRow) => sub.cancelAtPeriodEnd || sub.cancelAt != null;
 
-/** The account's best live store charge that is not a test charge; a remainder or a test charge bills nothing real. */
+/** The charge that ends a card plan (`realChargeOf`). */
 async function liveCharge(db: Db, accountId: string, now: Date): Promise<ShopifyPayingStore | null> {
   const plan = await getShopifyAccountPlan(db, accountId, now);
-  if (!plan) return null;
-  return [plan.billing, ...plan.others].find((s) => s.source === "store" && !s.test) ?? null;
+  return plan && realChargeOf(plan);
 }
 
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "unknown");
@@ -49,7 +48,8 @@ function alertText(result: "scheduled" | "kept", accountId: string, sub: Subscri
  * subscription now ends at its period end. `"kept"`: the Stripe tier is higher and stays.
  *
  * Under the advisory lock `billing-overlap:<accountId>` (and the subscription's own `stripe-sub:`
- * lock, so the webhook mirror is never overwritten with older state), the once-only alert marker
+ * lock, so the webhook mirror is never overwritten with older state; the plan is read again once it
+ * is held, and a change of plan or ending state leaves the account to the next pass), the once-only alert marker
  * `hui_alert:shopify_overlap:<subscription id>` is claimed first; the Stripe update follows in the
  * same transaction, so a Stripe error rolls the claim back and is thrown. The alert is sent after
  * commit; a failed send releases its marker so the next pass sends it.
@@ -61,6 +61,12 @@ export async function settleBillingOverlap(db: Db, accountId: string, deps: Over
     const [sub, shopify] = await Promise.all([currentAccessSubscription(tx, accountId), liveCharge(tx, accountId, now)]);
     if (!sub || !shopify || isEnding(sub)) return null;
     const result = PLAN_RANK[shopify.plan] >= PLAN_RANK[sub.plan] ? "scheduled" : "kept";
+    if (result === "scheduled") {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`stripe-sub:${sub.id}`}))`);
+      // A webhook may have mirrored a plan change or a cancellation while the lock was awaited.
+      const fresh = await currentAccessSubscription(tx, accountId);
+      if (!fresh || fresh.id !== sub.id || fresh.plan !== sub.plan || isEnding(fresh)) return null;
+    }
 
     const marker = `hui_alert:shopify_overlap:${sub.id}`;
     const [claimed] = await tx
@@ -71,7 +77,6 @@ export async function settleBillingOverlap(db: Db, accountId: string, deps: Over
 
     let periodEnd = sub.currentPeriodEnd;
     if (result === "scheduled") {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`stripe-sub:${sub.id}`}))`);
       const updated = await deps.stripe.subscriptions.update(sub.id, { cancel_at_period_end: true }, IN_LOCK_STRIPE_OPTIONS);
       const cancelAt = updated.cancel_at != null ? new Date(updated.cancel_at * 1000) : null;
       // The webhook mirrors this too; written now so the billing page shows it on the redirect back.

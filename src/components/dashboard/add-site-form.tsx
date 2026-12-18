@@ -26,7 +26,7 @@ const AGENCY_SITES = PLANS.agency.includedSites;
  * has no larger plan to move to: pause, remove, or ask. Otherwise an upgrade: HUI's plan picker on
  * the Shopify route, else the Billing page (a card plan is changed there).
  */
-function siteLimitNotice({ limit, billedBy, destination }: AddSiteNotice): ReactNode {
+function siteLimitNotice({ limit, billedBy, destination }: Exclude<AddSiteNotice, { reason: "no_plan" }>): ReactNode {
   if (billedBy === "shopify" && limit === AGENCY_SITES) {
     return (
       <>
@@ -44,10 +44,10 @@ function siteLimitNotice({ limit, billedBy, destination }: AddSiteNotice): React
 }
 
 function notice(n: AddSiteNotice): ReactNode {
-  const { reason, siteId, destination } = n;
-  switch (reason) {
-    case "no_plan":
-      return <>Adding sites needs a plan. <Link href={destination?.href ?? billingHref(destination)} className={linkClass}>{PLAN_LINK_LABEL.choose}</Link>.</>;
+  if (n.reason === "no_plan") {
+    return <>Adding sites needs a plan. <Link href={n.destination.href} className={linkClass}>{PLAN_LINK_LABEL.choose}</Link>.</>;
+  }
+  switch (n.reason) {
     case "email_unverified":
       return "Verify your email before adding a site.";
     case "invalid_url":
@@ -55,7 +55,7 @@ function notice(n: AddSiteNotice): ReactNode {
     case "site_limit":
       return siteLimitNotice(n);
     case "already_added":
-      return siteId ? <>You already added this site. <Link href={`/sites/${siteId}`} className={linkClass}>Open it</Link>.</> : "You already added this site.";
+      return n.siteId ? <>You already added this site. <Link href={`/sites/${n.siteId}`} className={linkClass}>Open it</Link>.</> : "You already added this site.";
     case "confirm_extra_site":
       // Only reached without a url: the confirm form needs one, so ask for it again.
       return `${CONFIRM_EXTRA_SITE_COPY} Enter the site again to confirm.`;
@@ -77,7 +77,8 @@ export function AddSiteForm({ fieldId = "add-site-url", autoFocus = false }: { f
   const [state, action, pending] = useActionState<AddSiteState, FormData>(addSite, {});
   const [url, setUrl] = useState("");
   const n = state.notice;
-  const confirming = n?.reason === "confirm_extra_site" && !!n.url;
+  const confirmUrl = n?.reason === "confirm_extra_site" ? n.url : undefined;
+  const confirming = !!confirmUrl;
   const hintId = `${fieldId}-hint`;
   return (
     <>
@@ -127,7 +128,7 @@ export function AddSiteForm({ fieldId = "add-site-url", autoFocus = false }: { f
       </form>
       {confirming ? (
         <form action={action} className={cn(PANEL, "mt-3 flex flex-col gap-3 border-accent-500/25 px-5 py-4 sm:flex-row sm:items-center")}>
-          <input type="hidden" name="url" value={n.url} />
+          <input type="hidden" name="url" value={confirmUrl} />
           <input type="hidden" name="confirmExtraSite" value="1" />
           <p role="alert" className="flex-1 text-sm text-fog-200">{CONFIRM_EXTRA_SITE_COPY}</p>
           <Button type="submit" size="nav" disabled={pending}>{pending ? "Adding…" : "Add it"}</Button>

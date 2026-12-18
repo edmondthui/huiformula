@@ -59,7 +59,7 @@ const href = (name: string) => screen.getByRole("link", { name }).getAttribute("
 describe("an audit's plan links", () => {
   it("the unpaid report: /pricing without a store, the picker with one, the link page with only a store pass", async () => {
     await audit();
-    expect(href("See what is coming")).toBe("/pricing");
+    expect(href("See plans")).toBe("/pricing");
     cleanup();
     await install();
     state.pass = { store: { shopDomain: SHOP }, linkedSiteId: null };
@@ -106,10 +106,12 @@ describe("the review queue's plan link", () => {
     expect(href("Move your plan to Shopify")).toBe("/dashboard/billing/plan?move=1&plan=pro&interval=year");
   });
 
-  it.each([SHOPIFY_MOVE_PLAN_MESSAGE, OLD_PLAN_NEEDED, SHOPIFY_PLAN_NEEDED_MESSAGE])("an account with no card plan to move gets the plain picker: %s", async (error) => {
+  it.each(["shopify", "beta"])("an account whose store HUI may already change (%s) gets no plan link: Refresh is enough", async (kind) => {
     await store();
-    vi.stubEnv("HUI_BETA_EMAILS", "me@example.com");
-    await queue(error);
-    expect(href("Choose a plan")).toBe("/dashboard/billing/plan");
+    if (kind === "beta") vi.stubEnv("HUI_BETA_EMAILS", "me@example.com");
+    else await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingInterval: "month" });
+    await queue(SHOPIFY_PLAN_NEEDED_MESSAGE);
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /plan/i })).toBeNull();
   });
 });

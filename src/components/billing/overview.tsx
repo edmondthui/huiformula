@@ -8,8 +8,9 @@ import { activeSiteCount } from "@/lib/billing/checkout";
 import { currentAccessSubscription, getAccountEntitlement, type SubscriptionRow } from "@/lib/billing/entitlement";
 import { extraSitesFor, PLAN_RANK, PLANS, type Interval, type PlanId } from "@/lib/billing/plans";
 import { PLAN_LINK_LABEL, signedInPlanDestination } from "@/lib/billing/plan-destination";
+import { PLAN_PICKER_PATH } from "@/lib/billing/plan-links";
 import { planRoute } from "@/lib/billing/plan-route";
-import { billingStoreOf, duplicateStores, getShopifyAccountPlan, remainderStoreRemoved } from "@/lib/billing/shopify-account-plan";
+import { billingStoreOf, duplicateStores, getShopifyAccountPlan, realChargeOf, remainderStoreRemoved } from "@/lib/billing/shopify-account-plan";
 import { remainderFromStored } from "@/lib/billing/shopify-remainder";
 import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
@@ -42,9 +43,6 @@ function Notice({ text }: { text?: string }) {
     </p>
   ) : null;
 }
-
-/** HUI's own plan picker (spec D10). */
-const PLAN_PICKER = "/dashboard/billing/plan";
 
 const formatDate = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
 
@@ -200,7 +198,7 @@ function ShopifyPlanCard({
   );
   const pickerOrInstall = (label: string) =>
     storeInstalled ? (
-      <Link href={PLAN_PICKER} className={`mt-6 ${CTA}`}>
+      <Link href={PLAN_PICKER_PATH} className={`mt-6 ${CTA}`}>
         {label}
       </Link>
     ) : (
@@ -274,19 +272,23 @@ function DuplicateCharges({ plan }: { plan: ShopifyAccountPlan }) {
 /**
  * A card plan still live beside a Shopify plan (after a move, spec D2): what it is and when it
  * ends, without Stripe controls (the account is billed by Shopify, ruling R8). HUI sets a card
- * plan on the Shopify tier or below to end at its period end (`settleBillingOverlap`); a higher
- * one stays, and the owner is told to cancel the Shopify charge (the control is Task 13's).
+ * plan on the Shopify charge's tier or below to end at its period end (`settleBillingOverlap`, the same
+ * charge: live and not a test); a higher one stays, and the owner is told to cancel the Shopify charge.
+ * With no such charge (a test charge, or only paid time left) nothing ends the card plan.
  */
 function CardPlanAlongside({ sub, shopify, sites }: { sub: SubscriptionRow; shopify: ShopifyAccountPlan; sites: string | null }) {
   const ending = sub.cancelAtPeriodEnd || sub.cancelAt != null;
   const ends = sub.cancelAt ?? sub.currentPeriodEnd;
-  const kept = !ending && PLAN_RANK[sub.plan] > PLAN_RANK[shopify.billing.plan];
+  const charge = realChargeOf(shopify);
+  const kept = !ending && charge !== null && PLAN_RANK[sub.plan] > PLAN_RANK[charge.plan];
   return (
     <section aria-label="Card plan" className={CARD}>
       <h2 className={CARD_TITLE}>Card plan</h2>
       <p className="mt-1 text-sm text-fog-200">
         {kept
           ? "Your card plan is higher than your Shopify plan, so it stays. Cancel the Shopify charge to stop paying twice."
+          : !ending && !charge
+            ? "Your card plan stays, because no Shopify store is charged for your plan now."
           : ends
             ? `Your card plan ends on ${formatDate(ends)}. Your plan is billed through Shopify.`
             : "Your card plan ends at the end of its period. Your plan is billed through Shopify."}

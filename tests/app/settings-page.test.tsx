@@ -232,7 +232,7 @@ describe("Settings for a Shopify-connected site", () => {
     await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: new Date() });
     await page();
     expect(screen.getByRole("heading", { name: "Remove site" })).toBeTruthy();
-    expect(screen.getByText(/This doesn.t remove the HUI app from your Shopify store or cancel its Shopify charge\. Cancel the charge on the Billing page before you remove the site, or remove HUI under Apps in your Shopify admin\./)).toBeTruthy();
+    expect(screen.getByText(/This store carries your HUI plan\. Cancel the plan on the Billing page first\./)).toBeTruthy();
   });
 
   it("Remove site on a store with no charge of its own says nothing about a charge", async () => {

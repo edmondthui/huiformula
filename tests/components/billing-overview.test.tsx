@@ -243,6 +243,24 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     expectNoStripeControls();
   });
 
+  it("a card plan beside a test charge or paid time left stays, and is never said to end", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month", currentPeriodEnd: new Date("2099-03-05T12:00:00Z") });
+    await store(SHOP, { plan: "pro", test: true });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.getByText("Your card plan stays, because no Shopify store is charged for your plan now.")).toBeTruthy();
+    expect(screen.queryByText(/Your card plan ends/)).toBeNull();
+  });
+
+  it("a card plan above the live Shopify charge stays even while paid Shopify time on its tier is left", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month", currentPeriodEnd: new Date("2099-03-05T12:00:00Z") });
+    await store(SHOP, { plan: "starter" });
+    await linked("store.com", SHOP);
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: END });
+    render(await BillingOverview());
+    expect(screen.getByText("Your card plan is higher than your Shopify plan, so it stays. Cancel the Shopify charge to stop paying twice.")).toBeTruthy();
+  });
+
   it("a Shopify-route account without a plan links to the picker, not to /pricing", async () => {
     await store(SHOP, { billingStatus: "none" });
     await linked("store.com", SHOP);

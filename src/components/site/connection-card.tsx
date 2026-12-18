@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { PLAN_PICKER_PATH } from "@/lib/billing/plan-links";
 import { checkShopifyAction, disconnectShopifyAction, disconnectWp } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { PLANS, type PlanId } from "@/lib/billing/plans";
@@ -10,7 +11,6 @@ import { ConnectWpForm } from "./connect-wp-form";
 import {
   MOVE_PLAN_LABEL,
   movePlanHref,
-  PLAN_PICKER_PATH,
   SHOPIFY_NO_PLAN,
   SHOPIFY_TEST_CHARGE,
   shopifyMovePlan,
@@ -180,6 +180,7 @@ function ShopifyPlanBlock({ plan }: { plan: ShopifySummary["plan"] }) {
       </div>
     );
   }
+  if (plan.state === "not_needed") return null;
   return (
     <div className="flex flex-wrap items-center gap-3">
       <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">{SHOPIFY_NO_PLAN}</p>

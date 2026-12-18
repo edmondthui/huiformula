@@ -4,12 +4,17 @@
  */
 import type { SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
 
+/** HUI's own plan picker (spec D10): every plan button goes there. */
+export const PLAN_PICKER_PATH = "/dashboard/billing/plan";
+/** The public pricing page: where the Stripe route starts. */
+export const PRICING_PATH = "/pricing";
+
 /** Where "choose a plan" leads an account: always a path on HUI, never with a query string. */
 export type PlanDestination =
-  | { route: "stripe"; href: "/pricing" }
-  | { route: "shopify"; href: "/dashboard/billing/plan" | typeof SHOPIFY_LINK_PATH };
+  | { route: "stripe"; href: typeof PRICING_PATH }
+  | { route: "shopify"; href: typeof PLAN_PICKER_PATH | typeof SHOPIFY_LINK_PATH };
 
-/** One set of labels for both routes: the picker is HUI's. */
+/** One set of labels for both routes. */
 export const PLAN_LINK_LABEL = { choose: "Choose a plan", see: "See plans", upgrade: "Upgrade to add more" } as const;
 
 /**

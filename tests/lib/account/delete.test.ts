@@ -5,7 +5,9 @@ import { deleteAccount, deleteSite, type StripeSubscriptionsApi } from "@/lib/ac
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
+import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import { createTestDb } from "../../helpers/db";
+import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 
 const {
   account, aiCredentials, articleCapUses, articleTopics, articles, interviewMessages, siteWritingProfiles, auditReports, billingCustomers, changeItems, connections, dailyReadouts, findings,
@@ -218,6 +220,117 @@ describe("deleteAccount", () => {
   });
 });
 
+describe("deleteAccount cancels the HUI charges of the account's Shopify stores", () => {
+  const SHOP = "hui-dev-test.myshopify.com";
+  const SHOP_B = "hui-dev-test-b.myshopify.com";
+  const END = new Date(Math.floor(Date.now() / 1000) * 1000 + 20 * 86_400_000);
+  let shop: FakeShopify;
+  let shopB: FakeShopify;
+  const net = ((url: string, init: never) => (new URL(url).host === SHOP_B ? shopB : shop).fetch(url, init)) as FakeShopify["fetch"];
+  const remove = (id = "alice") => deleteAccount(db, id, { fetch: google(), stripe: null, shopifyFetch: net });
+  const cancels = (f: FakeShopify) => f.billingCalls("HuiAppSubscriptionCancel").map((c) => c.variables);
+
+  beforeEach(() => {
+    shop = fakeShopify();
+    shopB = fakeShopify({ shop: SHOP_B });
+    vi.stubEnv("SHOPIFY_CLIENT_ID", shop.store.clientId);
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", shop.store.clientSecret);
+  });
+
+  /** A store linked to a new site of the account, with a live Pro charge unless `over` says otherwise. */
+  async function store(f: FakeShopify, accountId = "alice", over: Partial<typeof shopifyInstallations.$inferInsert> = {}, link: "active" | "disconnected" = "active") {
+    const s = f.store.shop;
+    const sub = f.addAppSubscription({ name: "HUI Pro", amount: "129.0", currentPeriodEnd: END.toISOString() });
+    await db.insert(shopifyInstallations).values({
+      shopDomain: s, shopName: f === shop ? "Store A" : "Store B", appId: f.store.clientId, scopes: f.store.scope, status: "active", installedAt: new Date("2026-12-01T00:00:00Z"),
+      accessEnc: encryptSecret(f.store.accessToken, SECRET_CONTEXT.shopifyAccessToken(s)), refreshEnc: encryptSecret(f.store.refreshToken, SECRET_CONTEXT.shopifyRefreshToken(s)),
+      tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000), refreshExpiresAt: new Date(Date.now() + 80 * 86_400_000),
+      billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingPeriodEnd: END, billingSubscriptionId: sub.id, ...over,
+    });
+    const [site] = await db.insert(sites).values({ accountId, url: `https://${s}/`, domain: s }).returning();
+    await db.insert(connections).values({ siteId: site.id, platform: "shopify", status: link, shopDomain: s, secretEnc: "", capabilities: [] });
+    return sub;
+  }
+
+  it("cancels each store's waiting change and active charge by id, without proration, before the tokens go", async () => {
+    await seedUser("alice");
+    const a = await store(shop);
+    const pending = shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", status: "PENDING", currentPeriodEnd: null });
+    await db.update(shopifyInstallations).set({ billingPendingSubscriptionId: pending.id, billingPendingCreatedAt: new Date() });
+    const b = await store(shopB);
+    expect((await remove()).deleted).toBe(true);
+    expect(cancels(shop)).toEqual([{ id: pending.id, prorate: false }, { id: a.id, prorate: false }]);
+    expect(cancels(shopB)).toEqual([{ id: b.id, prorate: false }]);
+    expect(await db.select().from(shopifyInstallations)).toHaveLength(0);
+    expect(await db.select().from(user)).toHaveLength(0);
+  });
+
+  it("a cancel Shopify doesn't confirm stops the deletion and names the store; trying again finishes it", async () => {
+    await seedUser("alice");
+    const a = await store(shop);
+    const fetchImpl = google();
+    shop.store.graphqlStatuses = [503, 503];
+    const err = await deleteAccount(db, "alice", { fetch: fetchImpl, stripe: null, shopifyFetch: net }).then(() => null, (e: Error) => e);
+    expect(err).toMatchObject({ name: "ShopifyCancelNotConfirmed", store: "Store A" });
+    expect(await db.select().from(user)).toHaveLength(1);
+    expect(await db.select().from(shopifyInstallations)).toHaveLength(1);
+    expect(shop.appSubscription(a.id)!.status).toBe("ACTIVE");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect((await remove()).deleted).toBe(true);
+    expect(shop.appSubscription(a.id)!.status).toBe("CANCELLED");
+  });
+
+  it("a charge cancelled before the deletion stopped still leaves the paid time", async () => {
+    await seedUser("alice");
+    await store(shop);
+    await store(shopB, "alice", { installedAt: new Date("2026-12-02T00:00:00Z") });
+    shopB.store.graphqlStatuses = [503, 503];
+    await expect(remove()).rejects.toMatchObject({ store: "Store B" });
+    await refreshShopifyBilling(db, SHOP, { fetch: net, maxAgeMs: 0, planChanged: true });
+    expect(await db.select().from(shopifyPlanRemainders)).toMatchObject([{ accountId: "alice", shopDomain: SHOP, plan: "pro", endsAt: END }]);
+  });
+
+  it("a store HUI was uninstalled from is not asked and blocks nothing", async () => {
+    await seedUser("alice");
+    await store(shop, "alice", { status: "uninstalled", accessEnc: "", refreshEnc: "" });
+    expect((await remove()).deleted).toBe(true);
+    expect(shop.calls).toHaveLength(0);
+  });
+
+  it("a disconnected store's charge is cancelled too: its tokens go with the account", async () => {
+    await seedUser("alice");
+    const a = await store(shop, "alice", {}, "disconnected");
+    expect((await remove()).deleted).toBe(true);
+    expect(shop.appSubscription(a.id)!.status).toBe("CANCELLED");
+  });
+
+  it("a store another account has linked since is left alone", async () => {
+    await seedUser("alice");
+    const { site } = await seedUser("bob");
+    const a = await store(shop, "alice", {}, "disconnected");
+    await db.update(connections).set({ platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "" }).where(eq(connections.siteId, site.id));
+    expect((await remove()).deleted).toBe(true);
+    expect(shop.calls).toHaveLength(0);
+    expect(shop.appSubscription(a.id)!.status).toBe("ACTIVE");
+  });
+
+  it("a store with no charge is not asked anything", async () => {
+    await seedUser("alice");
+    await store(shop, "alice", { billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null, billingSubscriptionId: null });
+    expect((await remove()).deleted).toBe(true);
+    expect(shop.calls).toHaveLength(0);
+  });
+
+  it("a stopped charge that could resume (frozen) is cancelled when Shopify allows it, and never blocks", async () => {
+    await seedUser("alice");
+    const a = await store(shop, "alice", { billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null });
+    a.status = "FROZEN";
+    shop.store.userErrors.HuiAppSubscriptionCancel = [{ field: ["id"], message: "no" }];
+    expect((await remove()).deleted).toBe(true);
+    expect(cancels(shop)).toEqual([{ id: a.id, prorate: false }]);
+  });
+});
+
 describe("deleteSite", () => {
   const SITE_TABLES = [
     runs, runSteps, pageSnapshots, findings, auditReports, freeAuditClaims, pageState, pageChanges, dailyReadouts, gscConnections,
@@ -297,6 +410,21 @@ describe("deleteSite", () => {
       expect((await db.select().from(shopifyWebhookEvents)).map((r) => r.id)).toEqual(["w2"]);
       // The one request is Search Console's revoke: nothing goes to Shopify.
       expect(fetchImpl.mock.calls.map((c) => String(c[0]))).toEqual(["https://oauth2.googleapis.com/revoke"]);
+    });
+
+    it("a site whose store holds a live charge is not removed; once the charge is gone it is", async () => {
+      const { site } = await seedUser("u1");
+      await finishRuns();
+      await install();
+      await linkShop(site.id);
+      await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingInterval: "month" });
+      const fetchImpl = google();
+      expect(await deleteSite(db, "u1", site.id, { fetch: fetchImpl })).toEqual({ deleted: false, reason: "store_billed" });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(await db.select().from(sites)).toHaveLength(1);
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(1);
+      await db.update(shopifyInstallations).set({ billingStatus: "none" });
+      expect((await deleteSite(db, "u1", site.id, { fetch: fetchImpl })).deleted).toBe(true);
     });
 
     it("a disconnected link on the removed site still counts: no connection left means no installation", async () => {

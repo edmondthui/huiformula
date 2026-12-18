@@ -18,8 +18,11 @@ const SIGNED_IN = [
   "src/components/audit-progress.tsx",
   "src/app/(app)",
 ];
-/** The default prop a viewer gets when no server parent passed a destination (a signed-out one). */
-const ALLOWED = ["src/components/audit-progress.tsx", "src/components/report/report-view.tsx"];
+/** The default prop a viewer gets when no server parent passed a destination (a signed-out one), and the picker's redirect before Stripe is set up. */
+const ALLOWED = ["src/components/audit-progress.tsx", "src/components/billing/plan-picker-content.tsx", "src/components/report/report-view.tsx"];
+
+/** A file without its comments. */
+const code = (f: string) => readFileSync(join(ROOT, f), "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
 
 describe("plan links", () => {
   it("no signed-in component links to /pricing directly", () => {
@@ -27,8 +30,15 @@ describe("plan links", () => {
     const files = SIGNED_IN.flatMap(filesUnder);
     expect(files.length).toBeGreaterThan(50);
     const hits = files.flatMap((f) => (readFileSync(join(ROOT, f), "utf8").match(literal) ?? []).map(() => f));
-    // Exactly one each: the default prop, and nothing else in the file.
-    expect(hits.sort(), `Use planDestination. Only these may name /pricing, once, as a default prop: ${ALLOWED.join(", ")}`).toEqual(ALLOWED);
+    expect(hits, "Use planDestination (or PRICING_PATH for a default prop)").toEqual([]);
+    const named = files.filter((f) => /\bPRICING_PATH\b/.test(readFileSync(join(ROOT, f), "utf8")));
+    expect(named.sort(), `Use planDestination. Only these may name PRICING_PATH: ${ALLOWED.join(", ")}`).toEqual(ALLOWED);
+  });
+
+  it("the picker's path is written once", () => {
+    const hits = filesUnder("src").filter((f) => /["'`]\/dashboard\/billing\/plan(?![\w-])/.test(code(f)));
+    // The route's own page names it for Next's typed PageProps.
+    expect(hits.sort()).toEqual(["src/app/(app)/dashboard/billing/plan/page.tsx", "src/lib/billing/plan-links.ts"]);
   });
 
   it("no file links to admin.shopify.com/.../pricing_plans", () => {

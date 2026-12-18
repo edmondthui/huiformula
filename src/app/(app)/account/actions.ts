@@ -2,7 +2,7 @@
 
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { deleteAccount } from "@/lib/account/delete";
+import { deleteAccount, ShopifyCancelNotConfirmed } from "@/lib/account/delete";
 import { getSessionUser } from "@/lib/auth/auth";
 import { db } from "@/lib/db/client";
 
@@ -27,6 +27,11 @@ export async function deleteMyAccount(_prev: DeleteAccountState, formData: FormD
     await deleteAccount(db, user.id);
   } catch (err) {
     console.error("account deletion failed:", err instanceof Error ? err.name : "unknown");
+    if (err instanceof ShopifyCancelNotConfirmed) {
+      return {
+        error: `HUI couldn't confirm that your plan in ${err.store} was cancelled, so nothing was deleted. Try again in a minute. Or remove HUI under Apps in that store's Shopify admin, which ends the charge, then try again.`,
+      };
+    }
     return { error: "HUI couldn't delete your account just now (your subscription could not be cancelled). Nothing was deleted. Try again in a minute." };
   }
   const jar = await cookies();

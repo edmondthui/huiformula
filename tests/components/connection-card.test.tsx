@@ -243,6 +243,12 @@ describe("ConnectionCard (Shopify)", () => {
     expect(planLinks()).toHaveLength(1);
   });
 
+  it("a beta owner sees no plan line and no plan button", () => {
+    card(store({ plan: { state: "not_needed", tier: null, interval: null, billingShopName: null, test: false } }));
+    expect(screen.queryByText(/No HUI plan on this store/)).toBeNull();
+    expect(planLinks()).toEqual([]);
+  });
+
   it("an account with no plan sees the no-plan line and Choose a plan to the picker", () => {
     card(store({ plan: { state: "none", tier: null, interval: null, billingShopName: null, test: false } }));
     expect(screen.getByText("No HUI plan on this store yet. HUI can't change this store until you choose one.")).toBeTruthy();

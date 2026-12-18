@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   cookies: new Map<string, string>(),
   set: [] as { name: string; value: string; opts: Record<string, unknown> }[],
   enqueue: null as unknown,
+  sync: null as unknown,
+  linkFails: false,
 }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
@@ -47,6 +49,16 @@ vi.mock("@/lib/free-audit/enqueue", () => ({
   enqueueAuditRunFromWeb: (runId: string) => (state.enqueue as (id: string) => Promise<void>)(runId),
   getDailyTokenCap: () => 10_000_000,
 }));
+
+vi.mock("@/lib/billing/stripe", () => ({ getStripe: () => ({}), isBillingConfigured: () => true }));
+vi.mock("@/lib/billing/site-limit", async (orig) => ({
+  ...(await orig<typeof import("@/lib/billing/site-limit")>()),
+  syncAgencyExtraSites: (_db: unknown, accountId: string) => (state.sync as (id: string) => Promise<void>)(accountId),
+}));
+vi.mock("@/lib/connectors/shopify-installation", async (orig) => {
+  const real = await orig<typeof import("@/lib/connectors/shopify-installation")>();
+  return { ...real, linkShopifyStore: (...args: Parameters<typeof real.linkShopifyStore>) => (state.linkFails ? Promise.resolve({ ok: false as const, error: "Not linked." }) : real.linkShopifyStore(...args)) };
+});
 
 import { linkShopifyStoreAction } from "@/app/(app)/shopify/link/actions";
 import { ShopifyLinkContent } from "@/components/site/shopify-link-content";
@@ -109,6 +121,8 @@ beforeEach(async () => {
   state.cookies.clear();
   state.set = [];
   state.enqueue = vi.fn(async () => {});
+  state.sync = vi.fn(async () => {});
+  state.linkFails = false;
   // Not on the beta list and no Stripe plan: a merchant who came from Shopify.
   state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
   await db.insert(user).values({ id: "acct", name: "Merchant", email: "merchant@example.com", emailVerified: true });
@@ -373,6 +387,56 @@ describe("linkShopifyStoreAction", () => {
     expect((await db.select().from(sites).where(eq(sites.id, older)))[0].pausedAt).toBeNull();
     // Paused: no first audit for it.
     expect(await db.select().from(runs).where(eq(runs.siteId, store.id))).toHaveLength(0);
+  });
+
+  describe("a card-billed Agency account past its included sites", () => {
+    beforeEach(async () => {
+      await db.delete(sites).where(eq(sites.id, siteId));
+      await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "agency", interval: "month" });
+      for (let i = 0; i < 10; i++) await addSite("acct", `s${i}.example`);
+    });
+
+    it("is asked to confirm the extra site: nothing is added and the store pass stays", async () => {
+      givePass();
+      expect(await submit({ siteId: "new" })).toEqual({ confirmExtraSite: true });
+      expect(await db.select().from(sites)).toHaveLength(10);
+      expect(state.sync).not.toHaveBeenCalled();
+      expect(passCleared()).toBe(false);
+      expect(state.cookies.has(SHOPIFY_PASS_COOKIE)).toBe(true);
+    });
+
+    it("confirmed: the site is added, linked and billed as an extra site", async () => {
+      givePass();
+      const result = await submit({ siteId: "new", confirmExtraSite: "1" });
+      const [store] = await db.select().from(sites).where(eq(sites.domain, "hui-dev-test.com"));
+      expect(result).toEqual(movePlan(store.id, "agency", "month"));
+      expect(state.sync).toHaveBeenCalledWith("acct");
+      expect(passCleared()).toBe(true);
+    });
+
+    it("the form shows the add-a-site price and posts the confirmation", async () => {
+      givePass();
+      await content();
+      fireEvent.click(screen.getByRole("button", { name: "Connect this store" }));
+      expect(await screen.findByText("Adding this site costs $19/mo ($190/yr on annual), prorated. Add it?")).toBeTruthy();
+      expect(screen.getByText("hui-dev-test.com", { exact: false })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Add it and connect" }));
+      expect(await screen.findByRole("link", { name: "Move your plan to Shopify" })).toBeTruthy();
+      expect(await db.select().from(sites)).toHaveLength(11);
+    });
+  });
+
+  it("a link that fails after the site was added still applies the site limit", async () => {
+    await db.delete(sites).where(eq(sites.id, siteId));
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    const older = await addSite("acct", "older.example");
+    await db.update(sites).set({ createdAt: new Date("2026-01-01T00:00:00Z") }).where(eq(sites.id, older));
+    state.linkFails = true;
+    givePass();
+    expect(await submit({ siteId: "new" })).toEqual({ error: "Not linked." });
+    const [added] = await db.select().from(sites).where(eq(sites.domain, "hui-dev-test.com"));
+    expect(added.pausedAt).not.toBeNull();
+    expect(passCleared()).toBe(false);
   });
 
   it("a store taken by another account is refused", async () => {

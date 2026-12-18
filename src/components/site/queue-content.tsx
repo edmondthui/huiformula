@@ -5,12 +5,12 @@ import { Button } from "@/components/ui/button";
 import { GatedTab } from "@/components/site/gated-tab";
 import { ProposeButton } from "@/components/site/propose-button";
 import { QueueItem } from "@/components/site/queue-item";
-import { MOVE_PLAN_LABEL, movePlanHref, PLAN_PICKER_PATH } from "@/components/site/shopify-plan";
+import { MOVE_PLAN_LABEL, movePlanHref } from "@/components/site/shopify-plan";
 import { bulkApproveType } from "@/app/(app)/sites/[siteId]/queue/actions";
 import { HouseKeyNotice } from "@/components/app/house-key-notice";
 import { getActiveKey } from "@/lib/ai/credentials";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
-import { PLAN_LINK_LABEL } from "@/lib/billing/plan-links";
+import { PLAN_LINK_LABEL, PLAN_PICKER_PATH } from "@/lib/billing/plan-links";
 import { getConnectionSummary } from "@/lib/connectors/connections";
 import { buildProposeState, buildQueueView, parseQueueFilters, STATUS_LABEL, type QueueView } from "@/lib/dashboard/queue";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
@@ -142,14 +142,15 @@ function Filters({ siteId, view }: { siteId: string; view: QueueView }) {
 /**
  * The plan step for items that failed for want of a plan billed through Shopify, from the account's
  * plan now (an item's message can be older than it): a card plan is moved, with its tier and
- * interval preselected, as on the connection card; else HUI's picker. Null without a linked store.
+ * interval preselected, as on the connection card; with no plan at all, HUI's picker. Null when HUI
+ * may already change the store (a Shopify plan, or a beta owner: Refresh is enough) and without a linked store.
  */
 async function storePlanLink(siteId: string): Promise<{ href: string; label: string } | null> {
   const summary = await getConnectionSummary(db, siteId);
   if (summary?.platform !== "shopify" || summary.status === "disconnected") return null;
   const { state, tier, interval } = summary.plan;
   if (state === "move_from_stripe" && tier && interval) return { href: movePlanHref(tier, interval), label: MOVE_PLAN_LABEL };
-  return { href: PLAN_PICKER_PATH, label: PLAN_LINK_LABEL.choose };
+  return state === "none" ? { href: PLAN_PICKER_PATH, label: PLAN_LINK_LABEL.choose } : null;
 }
 
 async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {

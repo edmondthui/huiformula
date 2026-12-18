@@ -1,9 +1,12 @@
 /**
  * Account deletion. In order:
- * 1. Revokes the user's Search Console refresh tokens at Google (best effort: logged, never blocks).
- * 2. Cancels any live Stripe subscription immediately. This one does block: deleting the account
+ * 1. Cancels the HUI charges in the account's Shopify stores (`cancelShopifyCharges`, ruling R20),
+ *    while HUI still holds the stores' tokens. This blocks: a charge that outlived the account could
+ *    not be cancelled by HUI any more.
+ * 2. Revokes the user's Search Console refresh tokens at Google (best effort: logged, never blocks).
+ * 3. Cancels any live Stripe subscription immediately. This one blocks too: deleting the account
  *    while Stripe keeps charging would be worse than asking the user to try again.
- * 3. Deletes, in one transaction, every row the user owns: their sites and everything hanging off
+ * 4. Deletes, in one transaction, every row the user owns: their sites and everything hanging off
  *    them, BYOK keys, WordPress and Search Console connections, Shopify connections with each
  *    store's installation and webhook ids (see deleteShopifyInstallations), the time left on
  *    Shopify plans of removed stores (`shopify_plan_remainders`), article data (with the
@@ -16,9 +19,12 @@
  *
  * Ownership: this deletes `userId` and nothing else. Callers must pass the signed-in user's own id.
  */
-import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, notInArray, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
+import { cancelAndConfirm, clearCancelRequested, markCancelRequested } from "@/lib/billing/shopify-charge";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
+import { liveShopifyLink } from "@/lib/connectors/shopify-links";
+import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import {
@@ -66,6 +72,16 @@ export interface DeleteAccountDeps {
   fetch?: typeof fetch;
   /** Defaults to the app's Stripe client when billing is configured. */
   stripe?: StripeSubscriptionsApi | null;
+  /** For Shopify's Admin API; defaults to the app's guarded fetch. */
+  shopifyFetch?: FetchLike;
+}
+
+/** Shopify didn't confirm that the HUI charge in `store` (its name, else its domain) is over: the account is not deleted. */
+export class ShopifyCancelNotConfirmed extends Error {
+  constructor(readonly store: string) {
+    super("A Shopify charge could not be confirmed as cancelled");
+    this.name = "ShopifyCancelNotConfirmed";
+  }
 }
 
 export interface DeleteAccountResult {
@@ -192,8 +208,17 @@ async function deleteSiteRows(tx: Tx, siteIds: string[]): Promise<void> {
  * (`dropUnreferencedShopifyInstallations`). Run inside the transaction, before `deleteSiteRows` (it reads the sites' connections).
  */
 async function deleteShopifyInstallations(tx: Tx, siteIds: string[]): Promise<void> {
+  const toDelete = await ownShopsOf(tx, siteIds);
+  if (toDelete.length > 0) {
+    await tx.delete(shopifyWebhookEvents).where(inArray(shopifyWebhookEvents.shopDomain, toDelete));
+    await tx.delete(shopifyInstallations).where(inArray(shopifyInstallations.shopDomain, toDelete));
+  }
+}
+
+/** `shopsOf`, without the shops another account's live connection holds. */
+async function ownShopsOf(tx: Tx | Db, siteIds: string[]): Promise<string[]> {
   const shops = await shopsOf(tx, siteIds);
-  if (shops.length === 0) return;
+  if (shops.length === 0) return [];
   const held = (
     await tx
       .select({ shop: connections.shopDomain })
@@ -207,15 +232,56 @@ async function deleteShopifyInstallations(tx: Tx, siteIds: string[]): Promise<vo
         ),
       )
   ).map((c) => c.shop);
-  const toDelete = shops.filter((shop) => !held.includes(shop));
-  if (toDelete.length > 0) {
-    await tx.delete(shopifyWebhookEvents).where(inArray(shopifyWebhookEvents.shopDomain, toDelete));
-    await tx.delete(shopifyInstallations).where(inArray(shopifyInstallations.shopDomain, toDelete));
+  return shops.filter((shop) => !held.includes(shop));
+}
+
+/**
+ * Account deletion only: cancels, by id and without proration, the waiting and the active HUI
+ * charge of every store whose installation the deletion drops (`ownShopsOf`, a disconnected store
+ * included). Each must be over (`cancelAndConfirm`), else `ShopifyCancelNotConfirmed` and nothing is
+ * deleted. Each active charge's cancel is recorded first, as Cancel plan does: if the deletion stops
+ * after it, the next read of the store still keeps the paid time. A store HUI was uninstalled from
+ * has no charge left (Shopify ends it) and is not asked. A stored charge that is no longer active
+ * may be frozen and resume, so it is cancelled too, best effort.
+ */
+async function cancelShopifyCharges(db: Db, siteIds: string[], fetchImpl: FetchLike | undefined): Promise<void> {
+  const shops = await ownShopsOf(db, siteIds);
+  if (shops.length === 0) return;
+  const rows = await db
+    .select()
+    .from(shopifyInstallations)
+    .where(and(inArray(shopifyInstallations.shopDomain, shops), ne(shopifyInstallations.status, "uninstalled")))
+    .orderBy(shopifyInstallations.installedAt, shopifyInstallations.shopDomain);
+  const deps = { fetch: fetchImpl };
+  for (const row of rows) {
+    const { shopDomain, billingSubscriptionId: charge, billingPendingSubscriptionId: pending } = row;
+    const notConfirmed = new ShopifyCancelNotConfirmed(row.shopName || shopDomain);
+    if (pending && pending !== charge && (await cancelAndConfirm(db, shopDomain, pending, { prorate: false, pending: true }, deps)) !== "over") throw notConfirmed;
+    if (row.billingStatus !== "active") {
+      if (charge) await cancelAndConfirm(db, shopDomain, charge, { prorate: false }, deps);
+      continue;
+    }
+    if (!charge || !(await markCancelRequested(db, shopDomain, charge))) throw notConfirmed;
+    const cancelled = await cancelAndConfirm(db, shopDomain, charge, { prorate: false }, deps);
+    if (cancelled === "refused") await clearCancelRequested(db, shopDomain, charge);
+    if (cancelled !== "over") throw notConfirmed;
   }
 }
 
+/** Whether the store live-linked to `siteId` holds an active HUI charge. With `lock`, its installation row stays locked. */
+async function storeHoldsCharge(tx: Tx | Db, siteId: string, lock = false): Promise<boolean> {
+  const [link] = await tx.select({ shop: connections.shopDomain }).from(connections).where(and(eq(connections.siteId, siteId), liveShopifyLink()));
+  if (!link?.shop) return false;
+  const query = tx
+    .select({ status: shopifyInstallations.status, billingStatus: shopifyInstallations.billingStatus })
+    .from(shopifyInstallations)
+    .where(eq(shopifyInstallations.shopDomain, link.shop));
+  const [row] = await (lock ? query.for("update") : query);
+  return row !== undefined && row.status !== "uninstalled" && row.billingStatus === "active";
+}
+
 /** The shop domains of the Shopify connection rows (any status) on `siteIds`. */
-async function shopsOf(tx: Tx, siteIds: string[]): Promise<string[]> {
+async function shopsOf(tx: Tx | Db, siteIds: string[]): Promise<string[]> {
   if (siteIds.length === 0) return [];
   const rows = await tx
     .select({ shop: connections.shopDomain })
@@ -245,14 +311,16 @@ async function dropUnreferencedShopifyInstallations(tx: Tx, shops: string[]): Pr
   await tx.delete(shopifyInstallations).where(inArray(shopifyInstallations.shopDomain, toDelete));
 }
 
-export type DeleteSiteResult = { deleted: true; gscTokensRevoked: number } | { deleted: false; reason: "not_found" | "busy" };
+export type DeleteSiteResult = { deleted: true; gscTokensRevoked: number } | { deleted: false; reason: "not_found" | "busy" | "store_billed" };
 
 /**
  * Removes one site from its owner's account: revokes its Search Console token at Google (unless
  * another site uses the same Google account) and deletes the site and everything hanging off it.
  * A Shopify store whose only connection row was this site's loses its installation (tokens) and
  * webhook ids too; nothing is sent to Shopify.
- * Refused while one of its runs is queued or running, so no worker writes to rows being deleted.
+ * Refused while one of its runs is queued or running, so no worker writes to rows being deleted, and
+ * while its store holds a live HUI charge (`store_billed`, ruling R20): without the store's tokens
+ * HUI could not cancel it any more.
  *
  * Ownership: deletes `siteId` only when `userId` owns it. Callers must pass the signed-in user's own id.
  */
@@ -265,21 +333,25 @@ export async function deleteSite(db: Db, userId: string, siteId: string, deps: P
     .where(and(eq(runs.siteId, siteId), inArray(runs.status, ["queued", "running"])))
     .limit(1);
   if (active) return { deleted: false, reason: "busy" };
+  if (await storeHoldsCharge(db, siteId)) return { deleted: false, reason: "store_billed" };
   const gscTokensRevoked = await revokeGscTokens(db, [siteId], deps.fetch ?? fetch, "site removal");
-  const deleted = await db.transaction(async (tx) => {
+  const refused = await db.transaction(async (tx): Promise<"busy" | "store_billed" | null> => {
+    // The account's charge lock, then the store's row: a charge being created or stored finishes first.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shopify-charge:${userId}`}))`);
+    if (await storeHoldsCharge(tx, siteId, true)) return "store_billed";
     // Re-checked inside the transaction: a run started meanwhile keeps the site.
     const [started] = await tx
       .select({ id: runs.id })
       .from(runs)
       .where(and(eq(runs.siteId, siteId), inArray(runs.status, ["queued", "running"])))
       .limit(1);
-    if (started) return false;
+    if (started) return "busy";
     const shops = await shopsOf(tx, [siteId]);
     await deleteSiteRows(tx, [siteId]);
     await dropUnreferencedShopifyInstallations(tx, shops);
-    return true;
+    return null;
   });
-  return deleted ? { deleted: true, gscTokensRevoked } : { deleted: false, reason: "busy" };
+  return refused ? { deleted: false, reason: refused } : { deleted: true, gscTokensRevoked };
 }
 
 export async function deleteAccount(db: Db, userId: string, deps: DeleteAccountDeps = {}): Promise<DeleteAccountResult> {
@@ -287,6 +359,7 @@ export async function deleteAccount(db: Db, userId: string, deps: DeleteAccountD
   if (!owner) return { deleted: false, gscTokensRevoked: 0, subscriptionsCanceled: 0 };
 
   const siteIds = (await db.select({ id: sites.id }).from(sites).where(eq(sites.accountId, userId))).map((s) => s.id);
+  await cancelShopifyCharges(db, siteIds, deps.shopifyFetch);
   const gscTokensRevoked = await revokeGscTokens(db, siteIds, deps.fetch ?? fetch, "account deletion");
   const stripe = deps.stripe !== undefined ? deps.stripe : isBillingConfigured() ? getStripe() : null;
   const subscriptionsCanceled = await cancelSubscriptions(db, userId, stripe);

@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
@@ -18,19 +18,24 @@ import {
 } from "@/lib/billing/checkout";
 import { currentAccessSubscription } from "@/lib/billing/entitlement";
 import { changeSubscriptionPlan, planChangeLookupKeys } from "@/lib/billing/plan-change";
+import { linkStoreFirst } from "@/lib/billing/plan-destination";
+import { PLAN_PICKER_PATH, PRICING_PATH } from "@/lib/billing/plan-links";
 import { planRoute } from "@/lib/billing/plan-route";
 import { lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
 import { accountBillingStore, duplicateStores, getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import {
   cancelAndConfirm,
+  clearCancelRequested,
   createShopifyCharge,
+  markCancelRequested,
   shopifyChargeState,
   ShopifyChargeError,
   type ShopifyChargeErrorCode,
 } from "@/lib/billing/shopify-charge";
 import { cycleEndAhead, grantRemainder, remainderFromStored } from "@/lib/billing/shopify-remainder";
 import { enforceSiteLimit } from "@/lib/billing/site-limit";
+import { SHOPIFY_LINK_PATH } from "@/lib/connectors/shopify-routes";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
@@ -70,7 +75,7 @@ function pickerPath(formData: FormData): string {
   if (plan) params.set("plan", plan);
   if (interval) params.set("interval", interval);
   const query = params.toString();
-  return query ? `/dashboard/billing/plan?${query}` : "/dashboard/billing/plan";
+  return query ? `${PLAN_PICKER_PATH}?${query}` : PLAN_PICKER_PATH;
 }
 
 type SessionUser = NonNullable<Awaited<ReturnType<typeof getSessionUser>>>;
@@ -82,20 +87,21 @@ async function portalUrl(customer: string): Promise<string> {
 
 /**
  * Pricing-page "Subscribe": re-checks the session and verified email (the form is not trusted).
- * An account on the Shopify route (spec D10) is sent to HUI's plan picker before any Stripe call;
- * any other goes to Stripe Checkout. An account that already has an access-status subscription is
+ * An account on the Shopify route (spec D10) is sent to HUI's plan picker before any Stripe call, and
+ * one that came from Shopify without linking its store yet to link it (`linkStoreFirst`); any other goes to Stripe Checkout. An account that already has an access-status subscription is
  * sent to the Customer Portal instead, so it never gets a second subscription. Before Stripe is
  * set up (no secret key) it goes back to /pricing, which shows the waitlist.
  */
 export async function startCheckout(formData: FormData): Promise<void> {
   const user = await getSessionUser(await headers());
-  if (!user) redirect(isBillingConfigured() ? "/sign-in?next=/pricing" : "/pricing");
-  if (!user.emailVerified) redirect("/pricing?billing=verify");
+  if (!user) redirect(isBillingConfigured() ? `/sign-in?next=${PRICING_PATH}` : PRICING_PATH);
+  if (!user.emailVerified) redirect(`${PRICING_PATH}?billing=verify`);
   if ((await planRoute(db, user.id)).via === "shopify") redirect(pickerPath(formData));
-  if (!isBillingConfigured()) redirect("/pricing");
+  if (await linkStoreFirst(db, user.id)) redirect(SHOPIFY_LINK_PATH);
+  if (!isBillingConfigured()) redirect(PRICING_PATH);
 
   const choice = parsePlanForm(formData);
-  if (!choice) redirect("/pricing");
+  if (!choice) redirect(PRICING_PATH);
   await stripeCheckout(user, choice);
 }
 
@@ -161,7 +167,8 @@ const CHOOSE_PLAN_MESSAGES = {
 /**
  * HUI's plan picker (spec D10): one action for both routes. Re-checks the session and verified
  * email, then routes by `planRoute` (with `move` posted, a Stripe subscriber's plan moves to
- * Shopify, spec D2). Stripe route: Checkout, or the in-place plan change for an account that
+ * Shopify, spec D2). Stripe route: the store this browser came from is linked first
+ * (`linkStoreFirst`), else Checkout, or the in-place plan change for an account that
  * already subscribes. Shopify route: a charge in the account's billing store, else in the posted
  * `shop` when it is one of the account's installed, linked stores (anything else is ignored),
  * else in its only such store; with several and no valid choice, `needs_store`. A stored answer that
@@ -170,7 +177,7 @@ const CHOOSE_PLAN_MESSAGES = {
  */
 export async function choosePlan(formData: FormData): Promise<ChoosePlanResult> {
   const user = await getSessionUser(await headers());
-  if (!user) redirect("/sign-in?next=/dashboard/billing/plan");
+  if (!user) redirect(`/sign-in?next=${PLAN_PICKER_PATH}`);
   if (!user.emailVerified) return { error: "verify_email", message: CHOOSE_PLAN_MESSAGES.verify_email };
   const choice = parsePlanForm(formData);
   if (!choice) return { error: "invalid_plan", message: CHOOSE_PLAN_MESSAGES.invalid_plan };
@@ -180,6 +187,7 @@ export async function choosePlan(formData: FormData): Promise<ChoosePlanResult> 
   // Asked to move the plan to Shopify, but there is no installed, linked store to bill: never a Stripe change instead.
   if (route.via === "stripe" && move) return { error: "needs_store", message: CHOOSE_PLAN_MESSAGES.no_store };
   if (route.via === "stripe") {
+    if (await linkStoreFirst(db, user.id)) redirect(SHOPIFY_LINK_PATH);
     if (!isBillingConfigured()) redirect("/dashboard/billing");
     return (await hasAccessSubscription(db, user.id)) ? stripeChangePlan(user, choice) : stripeCheckout(user, choice);
   }
@@ -259,7 +267,7 @@ export async function changePlan(formData: FormData): Promise<void> {
 async function stripeChangePlan(user: SessionUser, target: { plan: PlanId; interval: Interval }): Promise<never> {
   const [sub, customerId] = await Promise.all([currentAccessSubscription(db, user.id), findCustomerId(db, user.id)]);
   if (!customerId) redirect("/dashboard/billing");
-  if (!sub) redirect("/pricing");
+  if (!sub) redirect(PRICING_PATH);
   if (sub.status === "past_due") redirect(await portalUrl(customerId));
 
   const priceIds = await getPriceIdsByLookupKey(planChangeLookupKeys(target));
@@ -287,27 +295,6 @@ const changeWaits = (row: typeof shopifyInstallations.$inferSelect) =>
 async function cancelNotConfirmed(shopDomain: string, otherwise: string): Promise<never> {
   redirect((await installationOf(shopDomain))?.status === "error" ? CANCEL_RECONNECT : otherwise);
 }
-
-/**
- * Records that Cancel plan is about to ask Shopify to cancel this charge (committed before the
- * request, so a later read can keep the paid time if HUI never learns the outcome). False when the
- * store's stored charge is another one by now.
- */
-async function markCancelRequested(shopDomain: string, subscriptionId: string): Promise<boolean> {
-  const marked = await db
-    .update(shopifyInstallations)
-    .set({ billingCancelRequestedId: subscriptionId })
-    .where(and(eq(shopifyInstallations.shopDomain, shopDomain), or(isNull(shopifyInstallations.billingSubscriptionId), eq(shopifyInstallations.billingSubscriptionId, subscriptionId))))
-    .returning({ shopDomain: shopifyInstallations.shopDomain });
-  return marked.length > 0;
-}
-
-/** Forgets a cancel request: the one for `subscriptionId`. */
-const clearCancelRequested = (shopDomain: string, subscriptionId: string) =>
-  db
-    .update(shopifyInstallations)
-    .set({ billingCancelRequestedId: null })
-    .where(and(eq(shopifyInstallations.shopDomain, shopDomain), eq(shopifyInstallations.billingCancelRequestedId, subscriptionId)));
 
 /**
  * "Cancel plan" on /dashboard/billing (spec D4, rulings R10, R11, R13 and R14): the posted `shop`
@@ -367,9 +354,9 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
   // With the charge already over, the paid time is written below even if the waiting change couldn't be cancelled.
   if (!alreadyOver) {
     if (!pendingOver) return failed();
-    if (!(await markCancelRequested(shopDomain, chargeId))) return failed();
+    if (!(await markCancelRequested(db, shopDomain, chargeId))) return failed();
     const cancelled = await cancelAndConfirm(db, shopDomain, chargeId, { prorate: false });
-    if (cancelled === "refused") await clearCancelRequested(shopDomain, chargeId);
+    if (cancelled === "refused") await clearCancelRequested(db, shopDomain, chargeId);
     if (cancelled !== "over") return failed();
   }
 
@@ -432,7 +419,7 @@ export async function cancelDuplicateCharge(formData: FormData): Promise<void> {
   const stored = await installationOf(shopDomain);
   if (stored?.status !== "active" || !stored.billingSubscriptionId) return cancelNotConfirmed(shopDomain, DUPLICATE_CANCEL_FAILED);
   // A prorated cancel keeps no paid time: an earlier Cancel plan of this charge must not grant any.
-  await clearCancelRequested(shopDomain, stored.billingSubscriptionId);
+  await clearCancelRequested(db, shopDomain, stored.billingSubscriptionId);
   if ((await cancelAndConfirm(db, shopDomain, stored.billingSubscriptionId, { prorate: true })) !== "over") return cancelNotConfirmed(shopDomain, DUPLICATE_CANCEL_FAILED);
   // HUI just cancelled it: read the store's charge now (a failed read keeps the stored answer; the daily sweep catches up).
   await refreshShopifyBilling(db, shopDomain, { maxAgeMs: 0, planChanged: true });

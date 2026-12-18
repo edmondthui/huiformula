@@ -353,6 +353,28 @@ describe("addSite (via a Shopify store pass)", () => {
     });
   });
 
+  describe("a card-billed Agency account past its included sites (ruling R19)", () => {
+    const syncExtraSites = vi.fn(async () => {});
+    beforeEach(async () => {
+      syncExtraSites.mockClear();
+      await db.insert(subscriptions).values({ id: "sub_m", accountId: merchant.id, status: "active", plan: "agency", interval: "month" });
+      await db.insert(sites).values(Array.from({ length: 10 }, (_, i) => ({ accountId: merchant.id, url: `https://s${i}.com`, domain: `s${i}.com` })));
+    });
+
+    it("the store's site is an extra site: nothing is added until the owner confirms its price", async () => {
+      expect(await addVia({ syncExtraSites })).toEqual({ kind: "denied", reason: "confirm_extra_site" });
+      expect(await db.select().from(sites)).toHaveLength(10);
+      expect((await addVia({ syncExtraSites, confirmExtraSite: true })).kind).toBe("added");
+      expect(syncExtraSites).toHaveBeenCalledExactlyOnceWith(merchant.id);
+    });
+
+    it("within the included sites nothing is asked or charged", async () => {
+      await db.delete(sites).where(eq(sites.domain, "s0.com"));
+      expect((await addVia({ syncExtraSites })).kind).toBe("added");
+      expect(syncExtraSites).not.toHaveBeenCalled();
+    });
+  });
+
   it("a beta account adding its store's domain gets no audit on HUI's key either", async () => {
     const d = await addVia({ user });
     expect(d.kind).toBe("added");

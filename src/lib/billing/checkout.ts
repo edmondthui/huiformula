@@ -4,6 +4,7 @@ import type Stripe from "stripe";
 import type { Db } from "@/lib/db/client";
 import { billingCustomers, sites } from "@/lib/db/schema";
 import { ACCESS_STATUSES, currentAccessSubscription } from "@/lib/billing/entitlement";
+import { PRICING_PATH } from "@/lib/billing/plan-links";
 import { extraSitesFor, lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
 
 export const FOUNDING_COUPON_ID = "founding-agency";
@@ -142,7 +143,7 @@ export function buildCheckoutParams(args: CheckoutArgs): CustomerSessionParams {
     consent_collection: { terms_of_service: "required" },
     custom_text: { submit: { message: renewalNotice(args.interval) } },
     success_url: `${args.baseUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${args.baseUrl}/pricing`,
+    cancel_url: `${args.baseUrl}${PRICING_PATH}`,
     integration_identifier: args.identifier,
   };
 }

@@ -17,7 +17,7 @@ import { connectorForSite } from "@/lib/connectors/registry";
 import { createSafeFetch } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions } from "@/lib/db/schema";
+import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
 import { AUTH_MESSAGE, FIREWALL_MESSAGE } from "@/lib/connectors/wp-client";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
@@ -634,6 +634,15 @@ describe("a Shopify connection", () => {
   it("a card-billed account is asked to move its plan, with its card tier and interval", async () => {
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acc1", status: "active", plan: "pro", interval: "year" });
     expect((await planOf()).plan).toEqual({ state: "move_from_stripe", tier: "pro", interval: "year", billingShopName: null, test: false });
+  });
+
+  it("a beta owner, whose store HUI may already change, is never asked to choose or move a plan", async () => {
+    vi.stubEnv("HUI_BETA_EMAILS", "beta-owner@example.com");
+    await db.insert(user).values({ id: "acc1", name: "B", email: "beta-owner@example.com", emailVerified: true });
+    const notNeeded = { state: "not_needed", tier: null, interval: null, billingShopName: null, test: false };
+    expect((await planOf()).plan).toEqual(notNeeded);
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acc1", status: "active", plan: "pro", interval: "year" });
+    expect((await planOf()).plan).toEqual(notNeeded);
   });
 
   it("an account with no plan: none", async () => {

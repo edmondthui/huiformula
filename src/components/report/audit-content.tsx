@@ -25,10 +25,12 @@ export async function AuditContent({ runId, siteId, path }: { runId: string; sit
 
   // A paid audit skipped because its site was paused has no report: say so, never "loading".
   const skipped = isSkippedRun(run);
-  const destination = await signedInPlanDestination(db, user.id);
+  const status = skipped ? "skipped" : run.status;
   if (run.status === "succeeded" && !skipped) {
     const [report, entitlement] = await Promise.all([buildReportView(db, runId), getSiteEntitlement(db, user, run.siteId)]);
     const fixesHref = hasPaidAccess(entitlement) ? `/sites/${run.siteId}/queue` : null;
+    // Only a report without paid access has the plan link.
+    const destination = report && !fixesHref ? await signedInPlanDestination(db, user.id) : undefined;
     // Only the site's owner reaches this view (getOwnedRun above), so Settings is theirs to open.
     if (report) return <ReportView report={report} fixesHref={fixesHref} settingsHref={`/sites/${run.siteId}/settings`} destination={destination} />;
   }
@@ -40,10 +42,10 @@ export async function AuditContent({ runId, siteId, path }: { runId: string; sit
       domain={run.domain}
       siteUrl={run.siteUrl}
       mode={run.mode}
-      initialStatus={skipped ? "skipped" : run.status}
+      initialStatus={status}
       initialError={run.error}
       realtime={realtime}
-      plansHref={destination.href}
+      plansHref={status === "skipped" ? (await signedInPlanDestination(db, user.id)).href : undefined}
     />
   );
 }

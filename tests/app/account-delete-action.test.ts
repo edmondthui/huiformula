@@ -13,13 +13,14 @@ vi.mock("next/headers", () => ({
   cookies: async () => ({ delete: (name: string) => state.deletedCookies.push(name) }),
 }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
-vi.mock("@/lib/account/delete", () => ({ deleteAccount: state.deleteAccount }));
+vi.mock("@/lib/account/delete", async (orig) => ({ ...(await orig<typeof import("@/lib/account/delete")>()), deleteAccount: state.deleteAccount }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT:${to}`);
   },
 }));
 
+import { ShopifyCancelNotConfirmed } from "@/lib/account/delete";
 import { deleteMyAccount } from "@/app/(app)/account/actions";
 
 function form(o: Record<string, string>) {
@@ -61,6 +62,17 @@ describe("deleteMyAccount", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const res = await deleteMyAccount({}, form({ confirm: "DELETE" }));
     expect(res.error).toMatch(/Nothing was deleted/);
+    expect(state.deletedCookies).toEqual([]);
+    err.mockRestore();
+  });
+
+  it("names the store whose charge could not be cancelled", async () => {
+    state.deleteAccount.mockRejectedValueOnce(new ShopifyCancelNotConfirmed("Store A"));
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(await deleteMyAccount({}, form({ confirm: "DELETE" }))).toEqual({
+      error: "HUI couldn't confirm that your plan in Store A was cancelled, so nothing was deleted. Try again in a minute. Or remove HUI under Apps in that store's Shopify admin, which ends the charge, then try again.",
+    });
+    expect(err.mock.calls.flat().join(" ")).toBe("account deletion failed: ShopifyCancelNotConfirmed");
     expect(state.deletedCookies).toEqual([]);
     err.mockRestore();
   });

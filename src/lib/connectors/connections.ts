@@ -9,7 +9,7 @@ import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, siteSettings, sites } from "@/lib/db/schema";
-import { currentAccessSubscription } from "@/lib/billing/entitlement";
+import { currentAccessSubscription, shopifyWriteBlock } from "@/lib/billing/entitlement";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
 import { CHANGE_TYPES, NEVER_AUTO, type ChangeType } from "@/lib/queue/types";
@@ -73,10 +73,11 @@ export interface WordPressSummary {
  * The account's one plan, from one Shopify store's point of view: `billing` (this store bills the
  * account's plan through Shopify), `covered` (another store does: `billingShopName`), `move_from_stripe`
  * (the plan is billed by card and must move to Shopify before HUI writes to the store; `tier` and
- * `interval` are the card plan's) or `none`. `test`: the billing charge is a test charge.
+ * `interval` are the card plan's), `not_needed` (no Shopify plan, yet HUI may write to the store: a beta
+ * owner, who is never asked to choose or move a plan) or `none`. `test`: the billing charge is a test charge.
  */
 export interface ShopifyStorePlan {
-  state: "billing" | "covered" | "move_from_stripe" | "none";
+  state: "billing" | "covered" | "move_from_stripe" | "not_needed" | "none";
   tier: PlanId | null;
   interval: Interval | null;
   billingShopName: string | null;
@@ -455,7 +456,10 @@ async function storePlan(db: Db, siteId: string, shopDomain: string): Promise<Sh
       ...(own && shopify.changesTo ? { paidUntil: shopify.changesTo.on } : {}),
     };
   }
-  const sub = await currentAccessSubscription(db, site.accountId);
+  // The rule the writes themselves follow.
+  const block = await shopifyWriteBlock(db, siteId);
+  if (block === null) return { ...none, state: "not_needed" };
+  const sub = block === "move_from_stripe" ? await currentAccessSubscription(db, site.accountId) : null;
   return sub ? { state: "move_from_stripe", tier: sub.plan, interval: sub.interval, billingShopName: null, test: false } : none;
 }
 

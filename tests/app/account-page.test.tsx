@@ -28,6 +28,7 @@ describe("/account: Delete account copy", () => {
   it("an account without Shopify isn't told to remove a Shopify app", async () => {
     await db.insert(sites).values({ accountId: "acct", url: "https://shop.example/", domain: "shop.example" });
     render(await AccountContent());
+    expect(screen.getByText(/This cancels any plan right away, whether it is billed by card or through Shopify/)).toBeTruthy();
     expect(screen.getByText(/permanently deletes your sites/)).toBeTruthy();
     expect(screen.queryByText(SHOPIFY_SENTENCE)).toBeNull();
   });

@@ -6,7 +6,9 @@ import { AutoRefresh } from "@/components/site/auto-refresh";
 import { Spinner } from "@/components/site/run-now-button";
 import { IMPROVE_NOT_YET_COPY } from "@/lib/articles/copy";
 import { articleCapCopy, PAGE_TAKEN_COPY, PROMOTED_IMPROVE_COPY } from "@/lib/topics/copy";
-import { liveShopifyDomain } from "@/lib/connectors/connections";
+import { PLAN_PICKER_PATH } from "@/lib/billing/plan-links";
+import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
+import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { TopicRow } from "@/components/site/topic-row";
 import { addTopic, suggestMore } from "@/app/(app)/sites/[siteId]/articles/actions";
 import { loadTopicsView, parseSuggestingSince, parseTopicFilters, parseTopicLimit, TOPIC_PAGE, TOPIC_PAGE_MAX, topicsRunFinishedSince, type TopicFilters, type TopicsView } from "@/lib/dashboard/topics";
@@ -69,9 +71,13 @@ export async function TopicsContent({ params, searchParams }: { params: Promise<
   const since = parseSuggestingSince(query);
   const [view, finished] = await Promise.all([loadTopicsView(db, siteId, filters, limit), since ? topicsRunFinishedSince(db, siteId, since) : true]);
   const q = typeof query.q === "string" ? query.q : undefined;
-  // A Shopify-connected site's plan is in Shopify: no line about HUI's Billing.
-  const billedByShopify = q === "article_cap" && (await liveShopifyDomain(db, siteId)) !== null;
-  return <TopicsBody siteId={siteId} filters={filters} limit={limit} view={view} handedOff={!finished} q={q} billedByShopify={billedByShopify} />;
+  // At the article limit: an account with a plan through Shopify upgrades in HUI's plan picker.
+  let upgradeHref: string | null = null;
+  if (q === "article_cap") {
+    const { user } = await requireSiteContext(siteId, `/sites/${siteId}/articles`);
+    if (await getShopifyAccountPlan(db, user.id)) upgradeHref = PLAN_PICKER_PATH;
+  }
+  return <TopicsBody siteId={siteId} filters={filters} limit={limit} view={view} handedOff={!finished} q={q} upgradeHref={upgradeHref} />;
 }
 
 function Filters({ siteId, filters, view }: { siteId: string; filters: TopicFilters; view: TopicsView }) {
@@ -200,7 +206,7 @@ function TopicsBody({
   view,
   handedOff,
   q,
-  billedByShopify,
+  upgradeHref,
 }: {
   siteId: string;
   filters: TopicFilters;
@@ -208,10 +214,11 @@ function TopicsBody({
   view: TopicsView;
   handedOff: boolean;
   q: string | undefined;
-  billedByShopify: boolean;
+  /** At the article limit, for a plan through Shopify: where the plan is upgraded. */
+  upgradeHref: string | null;
 }) {
   const flashed = q !== undefined && Object.hasOwn(FLASH, q) && !(q === "no_key" && !view.hasKey) ? FLASH[q] : null;
-  const message = q === "article_cap" && billedByShopify ? { text: articleCapCopy(true), error: true } : flashed;
+  const message = q === "article_cap" && upgradeHref ? { text: articleCapCopy(true), error: true } : flashed;
   // What row actions, Suggest and the add form hand back so the redirect keeps the page size.
   const actionFilters = limit > TOPIC_PAGE ? { ...filters, limit } : filters;
   const run = view.latestRun;
@@ -227,6 +234,12 @@ function TopicsBody({
       {message ? (
         <Notice role={message.error ? "alert" : "status"} tone={message.error ? "danger" : "success"}>
           {message.text}
+          {upgradeHref ? (
+            <>
+              {" "}
+              <Link href={upgradeHref} className={TEXT_LINK}>Upgrade your plan</Link>
+            </>
+          ) : null}
         </Notice>
       ) : null}
 

@@ -135,6 +135,39 @@ describe("settleBillingOverlap", () => {
     expect(await markers()).toEqual([]);
   });
 
+  it.each([
+    ["moved above the Shopify plan", { plan: "agency" as const }],
+    ["set to end", { cancelAtPeriodEnd: true }],
+  ])("a card plan %s while the subscription's lock was awaited is left alone", async (_label, change) => {
+    await stripePlan("acct", "pro");
+    await shopifyPlan("acct", "pro");
+    // The webhook mirrors a change between the first read and the lock on the subscription.
+    const racing = new Proxy(db, {
+      get(target, key) {
+        const value = Reflect.get(target, key) as unknown;
+        if (key !== "transaction") return typeof value === "function" ? value.bind(target) : value;
+        return (fn: (tx: unknown) => Promise<unknown>) =>
+          target.transaction((tx) => {
+            let locks = 0;
+            return fn(new Proxy(tx, {
+              get(t, k) {
+                const v = Reflect.get(t, k) as unknown;
+                if (k !== "execute") return typeof v === "function" ? v.bind(t) : v;
+                return async (q: Parameters<typeof tx.execute>[0]) => {
+                  if (++locks === 2) await t.update(subscriptions).set(change).where(eq(subscriptions.id, "sub_acct"));
+                  return t.execute(q);
+                };
+              },
+            }));
+          });
+      },
+    });
+    expect(await settleBillingOverlap(racing, "acct", deps)).toBe("none");
+    expect(update).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+    expect(await markers()).toEqual([]);
+  });
+
   it("does nothing without a Stripe subscription", async () => {
     await shopifyPlan("acct", "pro");
     expect(await settleBillingOverlap(db, "acct", deps)).toBe("none");

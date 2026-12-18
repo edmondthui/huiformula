@@ -193,6 +193,11 @@ export function billingStoreOf(plan: { billing: ShopifyPayingStore; others: Shop
   return [plan.billing, ...plan.others].find((s) => s.source === "store") ?? null;
 }
 
+/** The best live store charge that is not a test charge; null when none. A remainder or a test charge bills nothing real. */
+export function realChargeOf(plan: { billing: ShopifyPayingStore; others: ShopifyPayingStore[] }): ShopifyPayingStore | null {
+  return [plan.billing, ...plan.others].find((s) => s.source === "store" && !s.test) ?? null;
+}
+
 /**
  * The duplicate charges (spec D1): every live paying store except the best one, which is the
  * account's billing store even while a remainder of another store is the account's tier.

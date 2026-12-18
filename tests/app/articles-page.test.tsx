@@ -3,7 +3,7 @@ import { cloneElement, isValidElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
 import type { OwnedSite } from "@/lib/dashboard/owned-site";
-import { articleTopics, gscConnections, runs, sites } from "@/lib/db/schema";
+import { articleTopics, gscConnections, runs, shopifyPlanRemainders, sites } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({
@@ -233,6 +233,16 @@ describe("Articles page", () => {
     await page();
     expect(screen.getByRole("status").textContent).toContain("Suggesting topics…");
     expect((screen.getByRole("button", { name: "Suggest more topics" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("at the article limit an account billed through Shopify gets the upgrade link to the picker, others the Billing line", async () => {
+    await page({ q: "article_cap" });
+    expect(screen.getByText(/or upgrade your plan in Billing\./)).toBeTruthy();
+    cleanup();
+    await db.insert(shopifyPlanRemainders).values({ accountId: state.user!.id, shopDomain: "store.myshopify.com", plan: "pro", interval: "month", endsAt: new Date(Date.now() + 86_400_000) });
+    await page({ q: "article_cap" });
+    expect(screen.getByRole("link", { name: "Upgrade your plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
+    expect(screen.getByRole("alert").textContent).toBe("You've reached this month's article limit for this site. It resets at the start of next month. Upgrade your plan");
   });
 
   describe("right after Suggest (q=suggesting&since), before the run row exists", () => {

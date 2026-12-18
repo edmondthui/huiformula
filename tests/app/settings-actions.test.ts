@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
-import { aiCredentials, auditReports, connections, dailyReadouts, runs, shopifyInstallations, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
+import { aiCredentials, auditReports, connections, dailyReadouts, runs, shopifyInstallations, shopifyPlanRemainders, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
 import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { getProfile, saveOwnerProfile } from "@/lib/articles/profile";
 import { STORY_CAP, VOICE_CAP } from "@/lib/articles/types";
@@ -663,8 +663,16 @@ describe("Shopify connection actions", () => {
       return fd;
     };
 
-    it("a merchant paying only through Shopify can remove the site; the store's tokens go, its content is untouched", async () => {
+    it("a site whose store carries the plan is not removed", async () => {
       await db.update(shopifyInstallations).set({ billingStatus: "active", billingCheckedAt: new Date() });
+      state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+      expect(await removeSite(siteId, {}, confirmShop())).toEqual({ error: "This store carries your HUI plan. Cancel the plan on the Billing page first." });
+      expect(await db.select().from(sites).where(eq(sites.id, siteId))).toHaveLength(1);
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(1);
+    });
+
+    it("after Cancel plan the merchant can remove the site; the store's tokens go, its content is untouched", async () => {
+      await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: new Date(Date.now() + 86_400_000) });
       state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
       await expect(removeSite(siteId, {}, confirmShop())).rejects.toThrow("REDIRECT:/dashboard");
       expect(await db.select().from(sites).where(eq(sites.id, siteId))).toHaveLength(0);

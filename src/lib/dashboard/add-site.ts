@@ -33,7 +33,9 @@ export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason
  * A refused add, as the add-site form shows it. `url` is echoed back for confirm_extra_site;
  * `destination` is where the account's plan link leads, for no_plan and site_limit.
  */
-export type AddSiteNotice = { reason: AddSiteReason; siteId?: string; limit?: number; billedBy?: "shopify" | "stripe"; url?: string; destination?: PlanDestination };
+export type AddSiteNotice =
+  | { reason: "no_plan"; destination: PlanDestination }
+  | { reason: Exclude<AddSiteReason, "no_plan">; siteId?: string; limit?: number; billedBy?: "shopify" | "stripe"; url?: string; destination?: PlanDestination };
 
 /**
  * "Add a site": creates the site and its first audit run (mode 'beta', HUI's own key, until BYOK
@@ -57,9 +59,9 @@ export type AddSiteNotice = { reason: AddSiteReason; siteId?: string; limit?: nu
  * `viaShopify`: the store's own domain, added from the Shopify link page. The caller has checked
  * the store pass; here the store must be installed and the address must be its primary domain or
  * its myshopify address (else `invalid_url`). The account needs no plan for it and the site is
- * always added, even over the limit (an install must not dead-end): `no_plan`, `site_limit` and the
- * Agency extra-site charge don't apply; the duplicate check under the lock still does. The caller
- * links it and runs `enforceSiteLimit`, which pauses it when the account is over its limit. It
+ * added even over the limit (an install must not dead-end): `no_plan` and `site_limit` don't apply.
+ * The duplicate check under the lock does, and so does the Stripe Agency extra-site charge: past
+ * the included sites the owner confirms it first, as above (ruling R19). The caller links it and runs `enforceSiteLimit`, which pauses it when the account is over its limit. It
  * never starts an audit on HUI's key (`{ kind: "added" }`, no run, no spend reserved): its first
  * audit comes when the link is added and the account has a plan (`afterShopifyLinkChange`), or
  * once the store's plan is active (`refreshShopifyBilling`).
@@ -106,34 +108,30 @@ export async function addSite(args: {
       .from(sites)
       .where(and(eq(sites.accountId, user.id), eq(sites.domain, target.domain)));
     if (existing) return { denied: { kind: "denied", reason: "already_added", siteId: existing.id } };
-    let billedExtra = false;
-    if (!viaShopify) {
-      // Every site counts, paused or Shopify-linked.
-      const [{ n }] = await tx.select({ n: count() }).from(sites).where(eq(sites.accountId, user.id));
-      if (entitlement.siteLimit !== null && n >= entitlement.siteLimit) {
-        const billedBy = entitlement.source === "shopify" ? "shopify" : "stripe";
-        return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit, billedBy } };
-      }
-      // Extra sites are billed in Stripe: whenever a live Stripe Agency plan sets the (unlimited) limit,
-      // including the tie with a Shopify Agency charge (source "shopify", Stripe's limit).
-      const stripe = entitlement.siteLimit === null ? await currentAccessSubscription(tx as unknown as Db, user.id) : null;
-      billedExtra = stripe?.plan === "agency" && n >= PLANS.agency.includedSites;
-      if (billedExtra && !confirmExtraSite) return { denied: { kind: "denied", reason: "confirm_extra_site" } };
+    // Every site counts, paused or Shopify-linked.
+    const [{ n }] = await tx.select({ n: count() }).from(sites).where(eq(sites.accountId, user.id));
+    if (!viaShopify && entitlement.siteLimit !== null && n >= entitlement.siteLimit) {
+      const billedBy = entitlement.source === "shopify" ? "shopify" : "stripe";
+      return { denied: { kind: "denied", reason: "site_limit", limit: entitlement.siteLimit, billedBy } };
     }
+    // Extra sites are billed in Stripe: whenever a live Stripe Agency plan sets the (unlimited) limit,
+    // including the tie with a Shopify Agency charge (source "shopify", Stripe's limit).
+    const stripe = entitlement.siteLimit === null ? await currentAccessSubscription(tx as unknown as Db, user.id) : null;
+    const billedExtra = stripe?.plan === "agency" && n >= PLANS.agency.includedSites;
+    if (billedExtra && !confirmExtraSite) return { denied: { kind: "denied", reason: "confirm_extra_site" } };
 
     const [site] = await tx
       .insert(sites)
       .values({ accountId: user.id, url: target.startUrl, domain: target.domain, createdAt: now })
       .returning({ id: sites.id });
     // Never an audit on HUI's own key for a site added from a store pass.
-    if (viaShopify) return { siteId: site.id, runId: null, reserved: false, billedExtra: false };
+    if (viaShopify) return { siteId: site.id, runId: null, reserved: false, billedExtra };
     const { runId, reserved } = await queueFirstAudit(tx as unknown as Db, site.id, day, dailyTokenCap);
     return { siteId: site.id, runId, reserved, billedExtra };
   });
 
   if ("denied" in result) return result.denied;
   const { siteId, runId } = result;
-  if (runId === null) return { kind: "added", siteId };
   if (result.billedExtra && syncExtraSites) {
     try {
       await syncExtraSites(user.id);
@@ -142,6 +140,7 @@ export async function addSite(args: {
       console.error("extra-site sync after add failed:", err instanceof Error ? err.name : "unknown error");
     }
   }
+  if (runId === null) return { kind: "added", siteId };
   const handed = await handOffFirstAudit(db, { runId, reserved: result.reserved }, day, enqueue);
   return { kind: handed, siteId, runId };
 }

@@ -1,3 +1,4 @@
+import { PLAN_PICKER_PATH } from "@/lib/billing/plan-links";
 import { PLANS, type Interval, type PlanId } from "@/lib/billing/plans";
 
 /**
@@ -16,8 +17,6 @@ export const shopifyNewPlanAfterRemainder = (date: string, store: string) => `Yo
 export const SHOPIFY_NO_STORE_INSTALLED = "Install HUI in a Shopify store to choose a plan.";
 /** A development store's charge is a test charge: Shopify never bills it. */
 export const SHOPIFY_TEST_CHARGE = "Test charge: this development store is not billed.";
-/** HUI's own plan picker: every plan button goes there (spec D10); there is no per-store plan page. */
-export const PLAN_PICKER_PATH = "/dashboard/billing/plan";
 /** The picker with the card plan's tier and interval preselected, to move the plan to Shopify (spec D2). */
 export const movePlanHref = (tier: PlanId, interval: Interval) => `${PLAN_PICKER_PATH}?move=1&plan=${tier}&interval=${interval}`;
 export const MOVE_PLAN_LABEL = "Move your plan to Shopify";

@@ -180,7 +180,7 @@ export async function SettingsContent({
   const unpaidShopify: ConnectionSummary | null = !paid && shop ? await getConnectionSummary(db, siteId) : null;
   // An unpaid site with no store shows where the account chooses a plan.
   const destination = !paid && !unpaidShopify ? await signedInPlanDestination(db, user.id) : null;
-  // Remove site: whether this store has a HUI charge of its own, which outlives the site.
+  // Remove site: whether this store holds a live HUI charge (removing is then refused).
   const storeCharged = paid && shop ? (await shopifyLinkedSites(db, user.id)).some((s) => s.id === siteId && s.planActive) : false;
   const [connection, credential, settings, activeKey] = paid
     ? await Promise.all([
@@ -304,7 +304,7 @@ export async function SettingsContent({
               published stay published. It can&apos;t be undone.{" "}
               {shop
                 ? storeCharged
-                  ? "This doesn't remove the HUI app from your Shopify store or cancel its Shopify charge. Cancel the charge on the Billing page before you remove the site, or remove HUI under Apps in your Shopify admin."
+                  ? "This store carries your HUI plan. Cancel the plan on the Billing page first."
                   : "This doesn't remove the HUI app from your Shopify store. Do that in Shopify admin → Apps."
                 : <>Remove the &ldquo;HUI&rdquo; Application Password in WordPress if you no longer want it there.</>}
             </p>
