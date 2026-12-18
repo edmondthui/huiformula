@@ -75,7 +75,8 @@ type Duplicate = { accountId: string; billingShop: string; subscriptionId: strin
  * - checked less than `maxAgeMs` ago (default and minimum `SHOPIFY_BILLING_MIN_GAP_MS`) → the stored answer, no request;
  * - a check of this store was already attempted (successful or not) less than
  *   `SHOPIFY_BILLING_MIN_GAP_MS` ago, whatever the caller's `maxAgeMs` → the stored answer, no request
- *   (`planChanged`, Shopify's signed plan-change webhook only: neither gap applies). The attempt is claimed with one conditional update of
+ *   (`planChanged`, Shopify's signed plan-change webhook, or HUI's own cancel of the store's charge
+ *   that has just succeeded: neither gap applies). The attempt is claimed with one conditional update of
  *   `billingAttemptedAt` before the request, so concurrent callers make one request between them,
  *   and a failing Admin API is asked at most once per gap per store;
  * - the read fails → `"unknown"`, the stored answer untouched (`readShopifyCharge` logs the error's name and the shop);

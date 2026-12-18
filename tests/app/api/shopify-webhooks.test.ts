@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { shopifyInstallations, shopifyWebhookEvents } from "@/lib/db/schema";
+import { connections, shopifyInstallations, shopifyPlanRemainders, shopifyWebhookEvents, sites } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 
 const state = vi.hoisted(() => ({ db: null as unknown as Db, fetch: vi.fn(async (): Promise<Response> => new Response("{}", { status: 500 })) }));
@@ -81,6 +81,20 @@ describe("POST /api/shopify/webhooks", () => {
     expect(unsigned.status).toBe(401);
     expect(await installation()).toEqual(before);
     expect(await events()).toEqual([]);
+  });
+
+  it("a bad signature grants nothing: no remainder for an uninstall that was never verified", async () => {
+    const end = new Date(Date.now() + 20 * 86_400_000);
+    await db().update(shopifyInstallations).set({ billingPlan: "pro", billingInterval: "month", billingPeriodEnd: end });
+    const [site] = await db().insert(sites).values({ accountId: "acct", url: "https://store.example/", domain: "store.example" }).returning();
+    await db().insert(connections).values({ siteId: site.id, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+    const wrong = await post(body, headers({ "x-shopify-hmac-sha256": sign(body, "shpss_someone_else") }));
+    expect(wrong.status).toBe(401);
+    expect(await db().select().from(shopifyPlanRemainders)).toEqual([]);
+    expect(await installation()).toMatchObject({ status: "active" });
+    // The same delivery, signed: the account keeps the stored plan to the stored end.
+    expect((await post(body, headers())).status).toBe(200);
+    expect(await db().select().from(shopifyPlanRemainders)).toMatchObject([{ accountId: "acct", plan: "pro", endsAt: end }]);
   });
 
   it("a bad signature on a plan update is refused and no request is made", async () => {

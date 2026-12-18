@@ -256,12 +256,22 @@ describe("ConnectionCard (Shopify)", () => {
     expect(screen.queryByText(/doesn't remove the app or stop its Shopify charge/)).toBeNull();
   });
 
-  it("a store that doesn't carry the plan keeps the plain disconnect note", () => {
-    card(store({ plan: { state: "covered", tier: "pro", interval: "month", billingShopName: "Other Store", test: false } }));
-    expect(
-      screen.getByText("Disconnecting here doesn't remove the app or stop its Shopify charge. To do that, remove HUI under Apps in your Shopify admin."),
-    ).toBeTruthy();
-    expect(screen.queryByText(BILLING_NOTE)).toBeNull();
+  it("a store that doesn't carry the plan gets a note that is true for it, never that disconnecting stops a charge", () => {
+    for (const plan of [
+      { state: "covered" as const, tier: "pro" as const, interval: "month" as const, billingShopName: "Other Store", test: true },
+      { state: "move_from_stripe" as const, tier: "pro" as const, interval: "year" as const, billingShopName: null, test: false },
+      { state: "none" as const, tier: null, interval: null, billingShopName: null, test: false },
+      // Cancelled: only paid time is left, which a disconnect doesn't end.
+      { state: "billing" as const, tier: "pro" as const, interval: "month" as const, billingShopName: "Dev Test", test: false, paidTimeOnly: true },
+    ]) {
+      const { unmount } = card(store({ plan }));
+      expect(screen.getByText("Disconnecting this store stops HUI from applying fixes to it. Your plan is not affected.")).toBeTruthy();
+      expect(screen.queryByText(/stop its Shopify charge/)).toBeNull();
+      expect(screen.queryByText(BILLING_NOTE)).toBeNull();
+      // The test-charge marker is the billing store's only.
+      expect(screen.queryByText("Test charge: this development store is not billed.")).toBeNull();
+      unmount();
+    }
   });
 
   it("the serialized card props contain neither shpat_ nor gid://", () => {

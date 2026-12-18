@@ -1,9 +1,9 @@
 import { and, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { isBetaUser } from "@/lib/beta";
 import type { Db } from "@/lib/db/client";
-import { sites, subscriptions, user } from "@/lib/db/schema";
+import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import { BETA_MAX_SITES, PLAN_RANK, PLANS, shopifySiteLimit, siteLimit, type PlanId } from "@/lib/billing/plans";
-import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
+import { getShopifyAccountPlan, remainderStoreRemoved } from "@/lib/billing/shopify-account-plan";
 import { SHOPIFY_MOVE_PLAN_MESSAGE, SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
 import { isUuid } from "@/lib/connectors/shopify-links";
 
@@ -19,8 +19,13 @@ export type Entitlement = {
   siteLimit: number | null;
   articlesPerSite: number;
   canManageBilling: boolean;
-  /** The store whose Shopify plan is the account's; set only when `source === "shopify"`. */
-  billedBy: { shopDomain: string; shopName: string | null } | null;
+  /**
+   * The store whose Shopify plan is the account's; set only when `source === "shopify"`. For a plan
+   * remainder (paid time left after a cancel or an uninstall, or a higher tier kept until a
+   * downgrade's cycle ends): `endsAt`, when it ends, and `removed`, whether HUI was removed from
+   * that store (its domain is "" once `shop/redact` blanked it). A live charge: `endsAt` null.
+   */
+  billedBy: { shopDomain: string; shopName: string | null; endsAt: Date | null; removed: boolean } | null;
 };
 
 const NONE: Entitlement = { source: "none", plan: null, status: null, siteLimit: 0, articlesPerSite: 0, canManageBilling: false, billedBy: null };
@@ -68,10 +73,20 @@ export function hasPaidAccess(e: Entitlement): boolean {
 export async function getAccountEntitlement(db: Db, u: { id: string; email: string; emailVerified: boolean }, now: Date = new Date()): Promise<Entitlement> {
   const [sub, shopify] = await Promise.all([currentAccessSubscription(db, u.id), getShopifyAccountPlan(db, u.id, now)]);
   if (shopify && (!sub || PLAN_RANK[shopify.billing.plan] >= PLAN_RANK[sub.plan])) {
-    const { plan, shopDomain, shopName } = shopify.billing;
+    const { plan, shopDomain, shopName, source, endsAt } = shopify.billing;
     // Equal tiers: billed by Shopify, but the Stripe plan's site limit holds until Stripe ends (spec D2).
     const limit = sub && sub.plan === plan ? siteLimit(sub.plan) : shopifySiteLimit(plan);
-    return { source: "shopify", plan, status: "active", siteLimit: limit, articlesPerSite: PLANS[plan].articlesPerSite, canManageBilling: false, billedBy: { shopDomain, shopName } };
+    const remainder = source === "remainder";
+    const removed = remainder && (await remainderStoreRemoved(db, shopDomain || null));
+    return {
+      source: "shopify",
+      plan,
+      status: "active",
+      siteLimit: limit,
+      articlesPerSite: PLANS[plan].articlesPerSite,
+      canManageBilling: false,
+      billedBy: { shopDomain, shopName, endsAt: remainder ? endsAt : null, removed },
+    };
   }
   if (sub) {
     return { source: "subscription", plan: sub.plan, status: sub.status, siteLimit: siteLimit(sub.plan), articlesPerSite: PLANS[sub.plan].articlesPerSite, canManageBilling: true, billedBy: null };
@@ -105,11 +120,26 @@ export const getSiteEntitlementById: (db: Db, accountId: string, siteId: string)
   getAccountEntitlementById(db, accountId);
 
 /**
+ * Whether the site's Shopify link is cut or its store no longer has HUI installed (an uninstall):
+ * a plan remainder never covers writes to a store HUI was removed from. A site with no Shopify
+ * connection row is not this (false).
+ */
+async function siteStoreGone(db: Db, siteId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ platform: connections.platform, status: connections.status, install: shopifyInstallations.status })
+    .from(connections)
+    .leftJoin(shopifyInstallations, eq(shopifyInstallations.shopDomain, connections.shopDomain))
+    .where(eq(connections.siteId, siteId));
+  if (!row || row.platform !== "shopify") return false;
+  return row.status === "disconnected" || (row.install !== "active" && row.install !== "error");
+}
+
+/**
  * Why HUI may not write to the site's Shopify store (apply an item, publish an article), or null
  * when it may: the site's owner has a plan billed through Shopify (any linked store's charge or a
- * remainder covers every store of the account), or is a verified beta user. A Stripe subscription
- * alone is not enough (spec D2): `move_from_stripe` then, else `no_plan`. Reads the database only;
- * nothing is asked of Shopify.
+ * remainder covers every store of the account that still has HUI installed, never a store HUI was
+ * removed from), or is a verified beta user. A Stripe subscription alone is not enough (spec D2):
+ * `move_from_stripe` then, else `no_plan`. Reads the database only; nothing is asked of Shopify.
  */
 export async function shopifyWriteBlock(db: Db, siteId: string): Promise<"no_plan" | "move_from_stripe" | null> {
   if (!isUuid(siteId)) return "no_plan";
@@ -119,7 +149,7 @@ export async function shopifyWriteBlock(db: Db, siteId: string): Promise<"no_pla
     .leftJoin(user, eq(user.id, sites.accountId))
     .where(eq(sites.id, siteId));
   if (!owner) return "no_plan";
-  if ((await getShopifyAccountPlan(db, owner.accountId)) !== null) return null;
+  if ((await getShopifyAccountPlan(db, owner.accountId)) !== null && !(await siteStoreGone(db, siteId))) return null;
   if (owner.email !== null && owner.emailVerified === true && isBetaUser(owner.email)) return null;
   return (await currentAccessSubscription(db, owner.accountId)) ? "move_from_stripe" : "no_plan";
 }

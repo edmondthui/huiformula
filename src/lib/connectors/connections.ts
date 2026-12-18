@@ -81,6 +81,8 @@ export interface ShopifyStorePlan {
   interval: Interval | null;
   billingShopName: string | null;
   test: boolean;
+  /** True when only paid time is left (a cancel): no store bills the plan, and disconnecting doesn't end it. */
+  paidTimeOnly?: boolean;
 }
 
 export interface ShopifySummary {
@@ -447,6 +449,7 @@ async function storePlan(db: Db, siteId: string, shopDomain: string): Promise<Sh
       interval: billing.interval,
       billingShopName: billing.shopName || billing.shopDomain || "another store",
       test: billing.test,
+      ...(billing.source === "remainder" && !shopify.others.some((o) => o.source === "store") ? { paidTimeOnly: true } : {}),
     };
   }
   const sub = await currentAccessSubscription(db, site.accountId);

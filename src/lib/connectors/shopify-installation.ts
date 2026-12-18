@@ -21,6 +21,8 @@
 import { and, eq, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { afterShopifyLinkChange, type StartAudit } from "@/lib/billing/shopify-billing";
+import { enforceSiteLimit } from "@/lib/billing/site-limit";
+import { clearRemaindersForLink, grantRemainder, remainderFromStored } from "@/lib/billing/shopify-remainder";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { asciiHostName } from "@/lib/crawl/url";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
@@ -269,17 +271,23 @@ export async function linkShopifyStore(
     seoPlugin: null,
   };
   let written: { siteId: string }[];
+  let others: string[] = [];
   try {
-    written = await db
-      .insert(connections)
-      .values({ siteId: site.id, ...values })
-      .onConflictDoUpdate({
-        target: connections.siteId,
-        set: values,
-        // Checked again in the write: a WordPress connection made meanwhile (another tab) is kept.
-        setWhere: sql`not (${connections.platform} = 'wordpress' and ${connections.status} <> 'disconnected')`,
-      })
-      .returning({ siteId: connections.siteId });
+    // The link and the end of another account's paid time for this store (spec D4) commit together.
+    written = await db.transaction(async (tx) => {
+      const made = await tx
+        .insert(connections)
+        .values({ siteId: site.id, ...values })
+        .onConflictDoUpdate({
+          target: connections.siteId,
+          set: values,
+          // Checked again in the write: a WordPress connection made meanwhile (another tab) is kept.
+          setWhere: sql`not (${connections.platform} = 'wordpress' and ${connections.status} <> 'disconnected')`,
+        })
+        .returning({ siteId: connections.siteId });
+      if (made.length > 0) others = await clearRemaindersForLink(tx as unknown as Db, shop, input.accountId);
+      return made;
+    });
   } catch (err) {
     // Another link of the same store won the race (`connections_shop_uq`).
     const raced = await heldElsewhere(db, shop, site.id, input.accountId);
@@ -287,6 +295,13 @@ export async function linkShopifyStore(
     throw err;
   }
   if (written.length === 0) return { ok: false, error: WORDPRESS_FIRST_MESSAGE };
+  for (const accountId of others) {
+    try {
+      await enforceSiteLimit(db, accountId);
+    } catch (err) {
+      console.error(`shopify link: site limit failed: ${err instanceof Error ? err.name : "unknown error"} ${shop}`);
+    }
+  }
   await keepAllowedAutoTypes(db, site.id);
   // Committed: the site limit applies again (a store over it is paused), and an account with a plan starts its first audits.
   await afterShopifyLinkChange(db, site.id, { startAudit: opts.startAudit, added: true });
@@ -309,9 +324,21 @@ export async function unlinkShopifyStore(db: Db, siteId: string, reason?: string
   await afterShopifyLinkChange(db, siteId);
 }
 
+/** The account the store is live-linked to (at most one row). */
+function liveLinkAccount(t: Db, shop: string) {
+  return t
+    .select({ accountId: sites.accountId })
+    .from(connections)
+    .innerJoin(sites, eq(sites.id, connections.siteId))
+    .where(and(eq(connections.shopDomain, shop), liveShopifyLink()))
+    .limit(1);
+}
+
 /**
  * The app was removed in Shopify admin: both tokens wiped, plan cleared, the linked site
- * disconnected. A store installed again after `at` (or in any state but uninstalled) is left
+ * disconnected. When the store's stored charge was active with a cycle end ahead (at most
+ * `REMAINDER_MAX_MS`), the account of its live link keeps that plan as a remainder to that end
+ * (`grantRemainder`, which keeps a better one). A store installed again after `at` (or in any state but uninstalled) is left
  * alone. For a store already marked uninstalled the installation row is not written again, but
  * any of its connections still not disconnected are disconnected now: an earlier call that
  * failed after wiping the tokens is finished by the next one. `onlyIf` limits it to the
@@ -322,8 +349,9 @@ export async function markUninstalled(
   db: Db,
   shop: string,
   at: Date,
-  opts: { onlyIf?: { status: "error"; installedAt: Date } } = {},
+  opts: { onlyIf?: { status: "error"; installedAt: Date }; now?: Date } = {},
 ): Promise<boolean> {
+  const now = opts.now ?? new Date();
   const domain = normalizeShop(shop);
   if (!domain) return false;
   // One transaction holding the installation row (`for update`): the wipe and the disconnects
@@ -331,8 +359,12 @@ export async function markUninstalled(
   // (installed after `at`: untouched, its link kept) or wholly after (its link stays cut, F-22).
   const result = await db.transaction(async (tx) => {
     const t = tx as unknown as Db;
+    // The account of the store's live link: its charge lock first, then the store's row (the lock
+    // order of createShopifyCharge and refreshShopifyBilling).
+    const [owner] = await liveLinkAccount(t, domain);
+    if (owner) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shopify-charge:${owner.accountId}`}))`);
     const [row] = await t
-      .select({ status: shopifyInstallations.status, installedAt: shopifyInstallations.installedAt })
+      .select()
       .from(shopifyInstallations)
       .where(eq(shopifyInstallations.shopDomain, domain))
       .for("update");
@@ -345,6 +377,12 @@ export async function markUninstalled(
     }
     const wipe = row.status !== "uninstalled" && row.installedAt.getTime() <= at.getTime();
     if (wipe) {
+      // Shopify cancels the charge on an uninstall and credits nothing, so the account keeps the
+      // store's plan to the cycle end HUI stored at its last Admin API read (spec D4). Only for the
+      // account still linked under the lock it holds; nothing is asked of Shopify.
+      const [still] = owner ? await liveLinkAccount(t, domain) : [];
+      const kept = still && still.accountId === owner?.accountId ? remainderFromStored(row, now) : null;
+      if (still && kept) await grantRemainder(t, { accountId: still.accountId, shopDomain: domain, shopName: row.shopName, ...kept }, now);
       await t
         .update(shopifyInstallations)
         .set({

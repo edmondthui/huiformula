@@ -11,6 +11,8 @@ export const SHOPIFY_NO_PLAN = "No HUI plan on this store yet. HUI can't change 
 export const shopifyBilledThrough = (store: string) => `Billed through Shopify in ${store}`;
 /** Before any charge: the store a new plan would be billed through. */
 export const shopifyWillBillThrough = (store: string) => `You'll be billed through Shopify in ${store}.`;
+/** The picker for an account on paid time left (a remainder) with a store to bill a new plan in. */
+export const shopifyNewPlanAfterRemainder = (date: string, store: string) => `Your plan runs until ${date}. A new plan in ${store} starts, and is charged, today.`;
 /** The account is on the Shopify route but HUI is installed in none of its linked stores, so no charge can be made. */
 export const SHOPIFY_NO_STORE_INSTALLED = "Install HUI in a Shopify store to choose a plan.";
 /** A development store's charge is a test charge: Shopify never bills it. */

@@ -162,3 +162,25 @@ export function accountShopifyPaidSql(): SQL {
     sql`, `,
   )}) and i.billing_status = 'active') or exists (select 1 from "shopify_plan_remainders" r where r.account_id = "sites"."account_id" and r.ends_at > now()))`;
 }
+
+/**
+ * The duplicate charges (spec D1): every live paying store except the best one, which is the
+ * account's billing store even while a remainder of another store is the account's tier.
+ */
+export function duplicateStores(plan: { billing: ShopifyPayingStore; others: ShopifyPayingStore[] }): ShopifyPayingStore[] {
+  return [plan.billing, ...plan.others].filter((s) => s.source === "store").slice(1);
+}
+
+/**
+ * Whether a remainder's store is gone: HUI was removed from it (uninstalled, or its installation
+ * deleted by `shop/redact`), or `shop/redact` blanked the remainder's store. False while HUI is
+ * still installed in it (Cancel plan without an uninstall, or a waiting downgrade).
+ */
+export async function remainderStoreRemoved(db: Db, shopDomain: string | null): Promise<boolean> {
+  if (!shopDomain) return true;
+  const [row] = await db
+    .select({ status: shopifyInstallations.status })
+    .from(shopifyInstallations)
+    .where(and(eq(shopifyInstallations.shopDomain, shopDomain), inArray(shopifyInstallations.status, [...PAYING_INSTALL_STATUSES])));
+  return !row;
+}

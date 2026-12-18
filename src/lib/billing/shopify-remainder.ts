@@ -2,16 +2,25 @@
  * Plan remainders (`shopify_plan_remainders`): time left on a Shopify plan that was paid for. The
  * account keeps the remainder's tier until `endsAt` (spec D4). Every value of a remainder comes
  * from an Admin API answer HUI stored earlier (tier, interval, cycle end), never from a form, a URL
- * or a webhook body.
+ * or a webhook body. No API request is made for a remainder: after an uninstall there is nothing
+ * to ask.
  *
- * Here: the higher tier kept while an approved downgrade waits for the end of the cycle (Task 7).
- * A remainder counts only while `endsAt` is in the future (checked on every read), so an ended one
- * gives nothing even before a sweep deletes it.
+ * Granted after Cancel plan, after an uninstall of the billing store, and for the higher tier kept
+ * while an approved downgrade waits for the end of the cycle. A remainder counts only while
+ * `endsAt` is in the future (checked on every read), so an ended one gives nothing even before the
+ * daily sweep (`sweepEndedRemainders`) deletes it and re-applies the account's site limit.
+ *
+ * `shop/redact` blanks a remainder's store (`redactRemainders`): the shop column is then null, and
+ * Postgres treats nulls as distinct in the unique index on (account, shop), so two redacted rows of
+ * one account never collide. Upserts are keyed on a non-null shop only, so a redacted row is never
+ * written again.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, lte, ne } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { shopifyPlanRemainders } from "@/lib/db/schema";
+import { errName } from "@/lib/err-name";
 import { PLAN_RANK, type Interval, type PlanId } from "./plans";
+import { enforceSiteLimit } from "./site-limit";
 
 /** A remainder never reaches further ahead than this (a yearly plan's cycle, with a day to spare). */
 export const REMAINDER_MAX_MS = 366 * 86_400_000;
@@ -44,6 +53,8 @@ export async function grantRemainder(
   args: { accountId: string; shopDomain: string; shopName: string | null; plan: PlanId; interval: Interval | null; endsAt: Date },
   now: Date,
 ): Promise<void> {
+  // Keyed on a non-null shop only: a redacted row (no shop) is never upserted again.
+  if (!args.shopDomain) return;
   const [existing] = await tx
     .select({ plan: shopifyPlanRemainders.plan, endsAt: shopifyPlanRemainders.endsAt })
     .from(shopifyPlanRemainders)
@@ -60,6 +71,59 @@ export async function grantRemainder(
 /** Deletes every remainder of the account (a new active charge replaces them). */
 export async function clearRemaindersForAccount(tx: Db, accountId: string): Promise<void> {
   await tx.delete(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, accountId));
+}
+
+/**
+ * The store was linked to a site of `accountId`: every remainder other accounts hold for that store
+ * is deleted (the store's paid time belonged to the account it was linked to). The linking
+ * account's own remainder for the store stays. Returns the other accounts, for `enforceSiteLimit`
+ * once the caller has committed.
+ */
+export async function clearRemaindersForLink(tx: Db, shopDomain: string, accountId: string): Promise<string[]> {
+  if (!shopDomain) return [];
+  const gone = await tx
+    .delete(shopifyPlanRemainders)
+    .where(and(eq(shopifyPlanRemainders.shopDomain, shopDomain), ne(shopifyPlanRemainders.accountId, accountId)))
+    .returning({ accountId: shopifyPlanRemainders.accountId });
+  return [...new Set(gone.map((g) => g.accountId))];
+}
+
+/**
+ * `shop/redact`: blanks the store's domain and name on every remainder for it. The tier and the end
+ * date stay, so the account keeps what it paid for.
+ */
+export async function redactRemainders(tx: Db, shopDomain: string): Promise<void> {
+  if (!shopDomain) return;
+  await tx.update(shopifyPlanRemainders).set({ shopDomain: null, shopName: null }).where(eq(shopifyPlanRemainders.shopDomain, shopDomain));
+}
+
+/**
+ * The daily sweep: for each account with a remainder that has ended (`endsAt <= now`), deletes it
+ * and re-applies the account's site limit (this is also what lowers the tier at the end of a
+ * downgrade's cycle: the newest sites over the new limit pause, none are deleted). Both commit
+ * together per account, so a failure (logged, error name only) keeps that account's ended row,
+ * which grants nothing, for the next run, and the rest go on.
+ */
+export async function sweepEndedRemainders(db: Db, now: Date): Promise<{ ended: number; failed: number }> {
+  const due = await db.selectDistinct({ accountId: shopifyPlanRemainders.accountId }).from(shopifyPlanRemainders).where(lte(shopifyPlanRemainders.endsAt, now));
+  let ended = 0;
+  let failed = 0;
+  for (const { accountId } of due) {
+    try {
+      ended += await db.transaction(async (tx) => {
+        const gone = await tx
+          .delete(shopifyPlanRemainders)
+          .where(and(eq(shopifyPlanRemainders.accountId, accountId), lte(shopifyPlanRemainders.endsAt, now)))
+          .returning({ id: shopifyPlanRemainders.id });
+        await enforceSiteLimit(tx as unknown as Db, accountId);
+        return gone.length;
+      });
+    } catch (err) {
+      failed += 1;
+      console.error(`shopify remainder sweep: site limit failed: ${errName(err)}`);
+    }
+  }
+  return { ended, failed };
 }
 
 function rankOf(plan: string): number {

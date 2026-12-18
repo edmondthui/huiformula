@@ -10,7 +10,7 @@ vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); } }));
-vi.mock("@/app/billing/actions", () => ({ openBillingPortal: async () => {}, changePlan: async () => {} }));
+vi.mock("@/app/billing/actions", () => ({ openBillingPortal: async () => {}, changePlan: async () => {}, cancelShopifyPlan: async () => {}, cancelDuplicateCharge: async () => {} }));
 const stripe = vi.hoisted(() => ({ subscriptions: { retrieve: vi.fn() } }));
 vi.mock("@/lib/billing/stripe", () => ({ getStripe: () => stripe, isBillingConfigured: () => true }));
 

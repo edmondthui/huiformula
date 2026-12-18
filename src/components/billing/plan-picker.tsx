@@ -3,7 +3,7 @@
 import { useActionState, useState } from "react";
 import { choosePlan, type ChoosePlanResult } from "@/app/billing/actions";
 import { SELECT } from "@/components/app/ui";
-import { SHOPIFY_NO_STORE_INSTALLED, shopifyBilledThrough, shopifyWillBillThrough } from "@/components/site/shopify-plan";
+import { SHOPIFY_NO_STORE_INSTALLED, shopifyBilledThrough, shopifyNewPlanAfterRemainder, shopifyWillBillThrough } from "@/components/site/shopify-plan";
 import { usd } from "@/lib/billing/format";
 import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, isShopifyDowngrade, type Interval, type PickerPlan, type PlanId } from "@/lib/billing/plans";
 
@@ -67,6 +67,8 @@ export function PlanPicker(props: PlanPickerProps) {
   const askStore = shopify && !billingShopName && stores.length > 1;
   // The store that bills the plan, else the one a first charge would be made in.
   const willBillIn = !billingShopName && shopify && stores.length === 1 && usable.length === 1 ? storeLabel(usable[0]!) : null;
+  // Paid time left (after a cancel or an uninstall) and a known store for the new plan: one line says both.
+  const remainderIn = shopify && remainderUntil ? (billingShopName ?? willBillIn) : null;
   const blocked = shopify && usable.length === 0;
   const downgrade =
     shopify && current !== null && remainderUntil === null && plan !== null && isShopifyDowngrade(current, { plan, interval });
@@ -116,8 +118,14 @@ export function PlanPicker(props: PlanPickerProps) {
 
       {shopify ? (
         <div className="space-y-2">
-          {billingShopName ? <p className={NOTE}>{shopifyBilledThrough(billingShopName)}</p> : null}
-          {willBillIn ? <p className={NOTE}>{shopifyWillBillThrough(willBillIn)}</p> : null}
+          {remainderIn && remainderUntil ? (
+            <p className={NOTE}>{shopifyNewPlanAfterRemainder(remainderUntil, remainderIn)}</p>
+          ) : (
+            <>
+              {billingShopName ? <p className={NOTE}>{shopifyBilledThrough(billingShopName)}</p> : null}
+              {willBillIn ? <p className={NOTE}>{shopifyWillBillThrough(willBillIn)}</p> : null}
+            </>
+          )}
           {stores.length === 0 ? (
             <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-4 py-3 text-sm text-fog-200">
               {SHOPIFY_NO_STORE_INSTALLED}
@@ -145,7 +153,7 @@ export function PlanPicker(props: PlanPickerProps) {
 
       <div className="space-y-2">
         {shopify && changesTo ? <p className={NOTE}>Your plan changes to {plans.find((p) => p.id === changesTo.plan)?.name} on {changesTo.date}. Choosing another plan replaces that change.</p> : null}
-        {shopify && remainderUntil ? <p className={NOTE}>Your current plan runs until {remainderUntil}. A new plan starts, and is charged, today.</p> : null}
+        {shopify && remainderUntil && !remainderIn ? <p className={NOTE}>Your current plan runs until {remainderUntil}. A new plan starts, and is charged, today.</p> : null}
         {downgrade && current ? <p className={NOTE}>Your plan changes at the end of the cycle you have paid for. Until then you keep {plans.find((p) => p.id === current.plan)?.name}.</p> : null}
         {shopify && move ? <p className={NOTE}>Your card plan then ends at the end of its period.</p> : null}
         {shopify && move?.founding ? <p className={`${NOTE} font-medium`}>Your founding discount does not carry over.</p> : null}

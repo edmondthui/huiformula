@@ -156,7 +156,7 @@ describe("one plan per account, from Shopify or Stripe", () => {
       siteLimit: 5,
       articlesPerSite: 20,
       canManageBilling: false,
-      billedBy: { shopDomain: SHOP, shopName: `Shop ${SHOP}` },
+      billedBy: { shopDomain: SHOP, shopName: `Shop ${SHOP}`, endsAt: end, removed: false },
     });
     expect(await shopifyWriteAllowed(db, storeSite)).toBe(true);
     expect(await shopifyWriteAllowed(db, wpSite)).toBe(true);
@@ -172,6 +172,47 @@ describe("one plan per account, from Shopify or Stripe", () => {
     expect(await shopifyWriteAllowed(db, storeSite)).toBe(false);
   });
 
+  it("after the billing store is uninstalled the account keeps Pro until the cycle end", async () => {
+    const now = new Date();
+    const end = new Date(now.getTime() + 20 * 86_400_000);
+    await store(SHOP, storeSite, null, { status: "uninstalled", billingStatus: "none" });
+    await db.update(connections).set({ status: "disconnected" }).where(eq(connections.shopDomain, SHOP));
+    await db.insert(shopifyPlanRemainders).values({ accountId: "plain", shopDomain: SHOP, shopName: `Shop ${SHOP}`, plan: "pro", interval: "month", endsAt: end });
+    expect(await getAccountEntitlement(db, plain, now)).toEqual({
+      source: "shopify",
+      plan: "pro",
+      status: "active",
+      siteLimit: 5,
+      articlesPerSite: 20,
+      canManageBilling: false,
+      billedBy: { shopDomain: SHOP, shopName: `Shop ${SHOP}`, endsAt: end, removed: true },
+    });
+    // The store HUI was removed from is never written to, even with the plan still running.
+    expect(await shopifyWriteAllowed(db, storeSite)).toBe(false);
+    // A cancel without an uninstall: the store still has HUI.
+    await db.update(shopifyInstallations).set({ status: "active" });
+    await db.update(connections).set({ status: "active" });
+    expect((await getAccountEntitlement(db, plain, now)).billedBy).toMatchObject({ endsAt: end, removed: false });
+    expect(await shopifyWriteAllowed(db, storeSite)).toBe(true);
+  });
+
+  it("one second after the cycle end the account has no plan", async () => {
+    const end = new Date(Date.now() + 20 * 86_400_000);
+    await db.insert(shopifyPlanRemainders).values({ accountId: "plain", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: end });
+    expect((await getAccountEntitlement(db, plain, end)).source).toBe("none");
+    expect((await getAccountEntitlement(db, plain, new Date(end.getTime() + 1000))).source).toBe("none");
+    expect((await getAccountEntitlement(db, plain, new Date(end.getTime() - 1000))).plan).toBe("pro");
+    // With a card subscription it falls to Stripe.
+    await sub("s1", "plain", "active", "starter");
+    expect(await getAccountEntitlement(db, plain, new Date(end.getTime() + 1000))).toMatchObject({ source: "subscription", plan: "starter", billedBy: null });
+  });
+
+  it("during a remainder writes to another linked store are allowed", async () => {
+    await db.insert(shopifyPlanRemainders).values({ accountId: "plain", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: new Date(Date.now() + 86_400_000) });
+    await store(SHOP2, plainSite, null, { billingStatus: "none" });
+    expect(await shopifyWriteAllowed(db, plainSite)).toBe(true);
+  });
+
   it("a Pro plan bought in a store makes the account Pro", async () => {
     await store(SHOP, storeSite, "pro");
     const e = await getAccountEntitlement(db, plain);
@@ -182,7 +223,7 @@ describe("one plan per account, from Shopify or Stripe", () => {
       siteLimit: 5,
       articlesPerSite: 20,
       canManageBilling: false,
-      billedBy: { shopDomain: SHOP, shopName: `Shop ${SHOP}` },
+      billedBy: { shopDomain: SHOP, shopName: `Shop ${SHOP}`, endsAt: null, removed: false },
     });
     expect(await getAccountEntitlementById(db, "plain")).toEqual(e);
     expect(await getPaidState(db, plain)).toEqual({ paid: true, inactive: false });

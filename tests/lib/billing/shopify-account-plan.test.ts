@@ -2,7 +2,14 @@ import { sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, shopifyPlanRemainders, sites, user } from "@/lib/db/schema";
-import { accountShopifyPaidSql, byBestPlan, getShopifyAccountPlan, shopifyPayingStores, type ShopifyPayingStore } from "@/lib/billing/shopify-account-plan";
+import {
+  accountShopifyPaidSql,
+  byBestPlan,
+  getShopifyAccountPlan,
+  remainderStoreRemoved,
+  shopifyPayingStores,
+  type ShopifyPayingStore,
+} from "@/lib/billing/shopify-account-plan";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import { createTestDb } from "../../helpers/db";
 
@@ -363,5 +370,16 @@ describe("plan remainders", () => {
       ["acct", false],
       ["other", false],
     ]);
+  });
+  it("a redacted remainder (no store) still counts, and its store reads as removed", async () => {
+    const endsAt = new Date(Date.now() + 86_400_000);
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: null, shopName: null, plan: "pro", interval: "month", endsAt });
+    expect(await getShopifyAccountPlan(db, "acct")).toMatchObject({ billing: { source: "remainder", shopDomain: "", shopName: null, plan: "pro", endsAt } });
+    expect(await remainderStoreRemoved(db, null)).toBe(true);
+    expect(await remainderStoreRemoved(db, SHOP)).toBe(true);
+    await db.insert(shopifyInstallations).values({ shopDomain: SHOP, appId: "app", status: "error", installedAt: new Date() });
+    expect(await remainderStoreRemoved(db, SHOP)).toBe(false);
+    await db.update(shopifyInstallations).set({ status: "uninstalled" });
+    expect(await remainderStoreRemoved(db, SHOP)).toBe(true);
   });
 });

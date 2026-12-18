@@ -17,6 +17,7 @@
  */
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { afterShopifyLinkChange, refreshShopifyBilling } from "@/lib/billing/shopify-billing";
+import { redactRemainders } from "@/lib/billing/shopify-remainder";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
 import { errName } from "@/lib/err-name";
@@ -85,7 +86,8 @@ async function handleTopic(db: Db, d: ShopifyDelivery & { topic: ShopifyTopic },
       // Dated by Shopify's clock, so `markUninstalled` leaves alone a reinstall stored meanwhile.
       // Called for a store already uninstalled too: it finishes an uninstall that failed after
       // wiping the tokens (the site still connected). "ignored" when nothing was left to do.
-      return (await markUninstalled(db, d.shop, d.triggeredAt ?? now)) ? "handled" : "ignored";
+      // The account keeps the store's paid plan to the cycle end HUI stored (never a date from the body).
+      return (await markUninstalled(db, d.shop, d.triggeredAt ?? now, { now })) ? "handled" : "ignored";
     }
     case "app_subscriptions/update":
       // Reads the charge from the Admin API; a failed read keeps the stored answer (the daily sweep catches up).
@@ -102,7 +104,7 @@ async function handleTopic(db: Db, d: ShopifyDelivery & { topic: ShopifyTopic },
       // landed meanwhile is left alone). A store that answers (reinstalled) is left alone.
       {
         const probe = await probeBrokenInstallation(db, d.shop, fetch, now);
-        if (probe.result === "rejected") await markUninstalled(db, d.shop, now, { onlyIf: { status: "error", installedAt: probe.installedAt } });
+        if (probe.result === "rejected") await markUninstalled(db, d.shop, now, { onlyIf: { status: "error", installedAt: probe.installedAt }, now });
       }
       return (await redactShop(db, d.shop, d.id)) ? "handled" : "ignored";
   }
@@ -111,7 +113,8 @@ async function handleTopic(db: Db, d: ShopifyDelivery & { topic: ShopifyTopic },
 /**
  * Deletes HUI's own rows about an uninstalled store, in one transaction: the Shopify items of
  * every site linked to it, those connection rows, the stored storefront password, the store's
- * other delivery ids, then the installation. The sites, their manual items and their articles
+ * other delivery ids, then the installation; plan remainders for the store keep their tier and end
+ * date with the store's domain and name blanked (`redactRemainders`). The sites, their manual items and their articles
  * stay; nothing in the store is touched. A store installed again (any status but uninstalled)
  * is left alone. False when nothing was deleted for that reason.
  */
@@ -134,6 +137,8 @@ async function redactShop(db: Db, shop: string, deliveryId: string): Promise<boo
       await tx.update(siteSettings).set({ storefrontPasswordEnc: null }).where(inArray(siteSettings.siteId, linked));
       await tx.delete(connections).where(and(inArray(connections.siteId, linked), eq(connections.platform, "shopify"), eq(connections.shopDomain, shop)));
     }
+    // The account keeps a remainder's tier and end date; only the store's domain and name go.
+    await redactRemainders(tx as unknown as Db, shop);
     // This delivery's own id stays, so Shopify's retry of it is acknowledged as a duplicate.
     await tx.delete(shopifyWebhookEvents).where(and(eq(shopifyWebhookEvents.shopDomain, shop), ne(shopifyWebhookEvents.id, deliveryId)));
     await tx.delete(shopifyInstallations).where(and(eq(shopifyInstallations.shopDomain, shop), eq(shopifyInstallations.status, "uninstalled")));

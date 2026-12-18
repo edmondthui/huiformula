@@ -1,7 +1,17 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { shopifyPlanRemainders } from "@/lib/db/schema";
-import { clearRemaindersForAccount, grantRemainder, REMAINDER_MAX_MS, remainderFromStored } from "@/lib/billing/shopify-remainder";
+import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
+import { getAccountEntitlementById } from "@/lib/billing/entitlement";
+import {
+  clearRemaindersForAccount,
+  grantRemainder,
+  redactRemainders,
+  REMAINDER_MAX_MS,
+  remainderFromStored,
+  sweepEndedRemainders,
+} from "@/lib/billing/shopify-remainder";
+import { linkShopifyStore, markUninstalled } from "@/lib/connectors/shopify-installation";
 import { createTestDb } from "../../helpers/db";
 
 const SHOP = "hui-dev-test.myshopify.com";
@@ -75,5 +85,178 @@ describe("grantRemainder", () => {
     await db.insert(shopifyPlanRemainders).values({ accountId: "other", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: at(20) });
     await clearRemaindersForAccount(db, "acct");
     expect(await rows()).toMatchObject([{ accountId: "other" }]);
+  });
+});
+
+describe("remainders after an uninstall, a relink, the sweep and shop/redact", () => {
+  const SHOP_B = "hui-dev-test-b.myshopify.com";
+  /** Real time: the site limit reads the entitlement at the database's clock. */
+  let now: Date;
+  let made = 0;
+  const later = (days: number) => new Date(now.getTime() + days * DAY);
+  const rows = () => db.select().from(shopifyPlanRemainders);
+  const pausedDomains = async (accountId: string) =>
+    (await db.select({ domain: sites.domain, pausedAt: sites.pausedAt }).from(sites).where(eq(sites.accountId, accountId)))
+      .filter((s) => s.pausedAt !== null)
+      .map((s) => s.domain)
+      .sort();
+
+  async function account(id: string) {
+    await db.insert(user).values({ id, name: id, email: `${id}@x.com`, emailVerified: true });
+  }
+  async function addSite(accountId: string, domain: string): Promise<string> {
+    const createdAt = new Date(Date.UTC(2026, 0, 1) + made++ * 60_000);
+    const [row] = await db.insert(sites).values({ accountId, url: `https://${domain}/`, domain, createdAt }).returning();
+    return row.id;
+  }
+  async function store(shopDomain: string, over: Partial<typeof shopifyInstallations.$inferInsert> = {}) {
+    await db.insert(shopifyInstallations).values({
+      shopDomain,
+      shopName: "Dev Test",
+      shopPrimaryHost: shopDomain === SHOP ? "store.example" : "store-b.example",
+      appId: "fake",
+      scopes: "write_products,write_content,write_files",
+      status: "active",
+      installedAt: new Date(now.getTime() - 30 * DAY),
+      billingStatus: "active",
+      billingPlan: "pro",
+      billingInterval: "month",
+      billingPeriodEnd: later(20),
+      billingSubscriptionId: "gid://shopify/AppSubscription/1",
+      ...over,
+    });
+  }
+  async function link(siteId: string, shopDomain: string) {
+    await db.insert(connections).values({ siteId, platform: "shopify", status: "active", shopDomain, secretEnc: "", capabilities: [] });
+  }
+
+  beforeEach(async () => {
+    now = new Date();
+    made = 0;
+    await account("acct");
+    await account("other");
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("uninstall of a paying store with a future cycle end gives a remainder; no stored end, a past end, or a store that was not paying gives none", async () => {
+    const id = await addSite("acct", "store.example");
+    await store(SHOP);
+    await link(id, SHOP);
+    expect(await markUninstalled(db, SHOP, now, { now })).toBe(true);
+    expect(await rows()).toMatchObject([{ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: later(20) }]);
+    expect(await getAccountEntitlementById(db, "acct", now)).toMatchObject({ source: "shopify", plan: "pro" });
+
+    for (const over of [{ billingPeriodEnd: null }, { billingPeriodEnd: later(-1) }, { billingStatus: "none" as const, billingPlan: null }]) {
+      await db.delete(shopifyPlanRemainders);
+      await db.delete(connections);
+      await db.delete(shopifyInstallations);
+      await store(SHOP, over);
+      await link(id, SHOP);
+      expect(await markUninstalled(db, SHOP, now, { now })).toBe(true);
+      expect(await rows()).toEqual([]);
+    }
+  });
+
+  it("linking the store to another account deletes the first account's remainder and re-applies its site limit", async () => {
+    // acct: card Starter, kept on Pro by a remainder for the store it no longer has linked.
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    await addSite("acct", "a.example");
+    await addSite("acct", "b.example");
+    await addSite("acct", "c.example");
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: later(20) });
+    // The store is installed again and linked by another account.
+    await store(SHOP, { billingStatus: "none", billingPlan: null });
+    const theirs = await addSite("other", "store.example");
+    expect(await linkShopifyStore(db, { accountId: "other", siteId: theirs, shop: SHOP })).toEqual({ ok: true });
+    expect(await rows()).toEqual([]);
+    expect(await pausedDomains("acct")).toEqual(["b.example", "c.example"]);
+    expect(await db.select().from(sites).where(eq(sites.accountId, "acct"))).toHaveLength(3);
+  });
+
+  it("relinking by the same account keeps its own remainder", async () => {
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: later(20) });
+    await store(SHOP, { billingStatus: "none", billingPlan: null });
+    const mine = await addSite("acct", "store.example");
+    expect(await linkShopifyStore(db, { accountId: "acct", siteId: mine, shop: SHOP })).toEqual({ ok: true });
+    expect(await rows()).toMatchObject([{ accountId: "acct", plan: "pro" }]);
+  });
+
+  it("the sweep deletes ended remainders and re-applies the site limit", async () => {
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    await addSite("acct", "a.example");
+    await addSite("acct", "b.example");
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: new Date(now.getTime() - 1000) });
+    expect(await sweepEndedRemainders(db, now)).toEqual({ ended: 1, failed: 0 });
+    expect(await rows()).toEqual([]);
+    expect(await pausedDomains("acct")).toEqual(["b.example"]);
+  });
+
+  it("when a downgrade's remainder ends the account drops to the active lower charge and its newest sites pause", async () => {
+    const id = await addSite("acct", "store.example");
+    await addSite("acct", "b.example");
+    await addSite("acct", "c.example");
+    await store(SHOP, { billingPlan: "starter" });
+    await link(id, SHOP);
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: new Date(now.getTime() - 1000) });
+    await sweepEndedRemainders(db, now);
+    expect(await getAccountEntitlementById(db, "acct", now)).toMatchObject({ source: "shopify", plan: "starter", siteLimit: 1 });
+    expect(await pausedDomains("acct")).toEqual(["b.example", "c.example"]);
+    expect(await db.select().from(sites)).toHaveLength(3);
+  });
+
+  it("a remainder that has not ended is left alone", async () => {
+    await addSite("acct", "a.example");
+    await addSite("acct", "b.example");
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: later(1) });
+    expect(await sweepEndedRemainders(db, now)).toEqual({ ended: 0, failed: 0 });
+    expect(await rows()).toHaveLength(1);
+    expect(await pausedDomains("acct")).toEqual([]);
+  });
+
+  it("one failing account does not stop the sweep", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    for (const id of ["bad", "acct"]) {
+      if (id === "bad") await account("bad");
+      await db.insert(subscriptions).values({ id: `sub_${id}`, accountId: id, status: "active", plan: "starter", interval: "month" });
+      await addSite(id, `${id}-1.example`);
+      await addSite(id, `${id}-2.example`);
+      await db.insert(shopifyPlanRemainders).values({ accountId: id, shopDomain: `${id}.myshopify.com`, plan: "pro", interval: "month", endsAt: new Date(now.getTime() - 1000) });
+    }
+    // Pausing the bad account's sites fails.
+    await db.execute(`create or replace function fail_pause() returns trigger as $$ begin if new.account_id = 'bad' then raise exception 'boom'; end if; return new; end $$ language plpgsql`);
+    await db.execute(`create trigger fail_pause before update on sites for each row execute function fail_pause()`);
+    expect(await sweepEndedRemainders(db, now)).toEqual({ ended: 1, failed: 1 });
+    // The failed account's ended row stays for the next run (it grants nothing).
+    expect((await rows()).map((r) => r.accountId)).toEqual(["bad"]);
+    expect(await pausedDomains("acct")).toEqual(["acct-2.example"]);
+    expect(console.error).toHaveBeenCalledWith(expect.not.stringContaining("bad"));
+  });
+
+  it("redact blanks the store and keeps the tier and end date", async () => {
+    await db.insert(shopifyPlanRemainders).values([
+      { accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "agency", interval: "year", endsAt: later(200) },
+      { accountId: "other", shopDomain: SHOP_B, shopName: "B", plan: "pro", interval: "month", endsAt: later(10) },
+    ]);
+    await redactRemainders(db, SHOP);
+    expect(await db.select().from(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, "acct"))).toMatchObject([
+      { shopDomain: null, shopName: null, plan: "agency", interval: "year", endsAt: later(200) },
+    ]);
+    expect(await db.select().from(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, "other"))).toMatchObject([{ shopDomain: SHOP_B, shopName: "B" }]);
+    expect(await getAccountEntitlementById(db, "acct", now)).toMatchObject({ source: "shopify", plan: "agency", billedBy: { shopDomain: "", shopName: null, removed: true, endsAt: later(200) } });
+  });
+
+  it("two redacted remainders of one account do not collide", async () => {
+    await db.insert(shopifyPlanRemainders).values([
+      { accountId: "acct", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: later(10) },
+      { accountId: "acct", shopDomain: SHOP_B, plan: "starter", interval: "month", endsAt: later(5) },
+    ]);
+    await redactRemainders(db, SHOP);
+    await redactRemainders(db, SHOP_B);
+    expect((await rows()).map((r) => r.shopDomain)).toEqual([null, null]);
+    // A later grant for the same store is its own row: a redacted row is never upserted.
+    await grantRemainder(db, { accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "starter", interval: "month", endsAt: later(3) }, now);
+    expect(await rows()).toHaveLength(3);
   });
 });

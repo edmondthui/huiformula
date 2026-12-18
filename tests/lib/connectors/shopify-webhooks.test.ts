@@ -273,6 +273,75 @@ describe("app/uninstalled", () => {
   });
 });
 
+describe("app/uninstalled and the paid remainder", () => {
+  const DAY = 24 * HOUR;
+  const END = new Date(NOW.getTime() + 20 * DAY);
+  const remainders = () => db.select().from(shopifyPlanRemainders);
+
+  beforeEach(async () => {
+    // The store pays Pro monthly, cycle ending in 20 days (HUI's last Admin API read).
+    await db
+      .update(shopifyInstallations)
+      .set({ billingPlan: "pro", billingInterval: "month", billingPeriodEnd: END, billingSubscriptionId: "gid://shopify/AppSubscription/1" });
+  });
+
+  it("app/uninstalled for the billing store keeps the account's plan until the stored cycle end", async () => {
+    expect(await handle(delivery({ triggeredAt: new Date(NOW.getTime() - MINUTE) }))).toBe("handled");
+    expect(await remainders()).toMatchObject([{ accountId: "acc1", shopDomain: SHOP, shopName: "HUI Dev Test", plan: "pro", interval: "month", endsAt: END }]);
+    expect(await installation()).toMatchObject({ status: "uninstalled", accessEnc: "", refreshEnc: null, billingStatus: "none" });
+    expect(await connectionOf(siteId)).toMatchObject({ status: "disconnected", lastError: UNINSTALLED_MESSAGE });
+    // Pro covers both sites: nothing is paused, nothing deleted.
+    expect(await pausedIds()).toEqual([]);
+    expect(await db.select().from(sites)).toHaveLength(2);
+    expect(shop.calls).toEqual([]);
+  });
+
+  it("a duplicate delivery grants one remainder", async () => {
+    const d = delivery({ triggeredAt: new Date(NOW.getTime() - MINUTE) });
+    expect(await handle(d)).toBe("handled");
+    expect(await handle(d, new Date(NOW.getTime() + HOUR))).toBe("duplicate");
+    expect(await handle(delivery({ triggeredAt: NOW }), new Date(NOW.getTime() + HOUR))).toBe("ignored");
+    expect(await remainders()).toHaveLength(1);
+  });
+
+  it("a delivery older than the installation grants nothing", async () => {
+    expect(await handle(delivery({ triggeredAt: new Date(INSTALLED.getTime() - HOUR) }))).toBe("ignored");
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("an end date in the webhook body is ignored: the remainder ends at the stored cycle end", async () => {
+    // The handler never sees the body; only the stored `billingPeriodEnd` dates the remainder.
+    expect(await handle(delivery({ triggeredAt: NOW }))).toBe("handled");
+    expect((await remainders())[0]!.endsAt).toEqual(END);
+  });
+
+  it("shop/redact keeps the remainder but blanks its store", async () => {
+    expect(await handle(delivery())).toBe("handled");
+    expect(await handle(delivery({ topic: "shop/redact" }), new Date(NOW.getTime() + 48 * HOUR))).toBe("handled");
+    expect(await installation()).toBeUndefined();
+    expect(await remainders()).toMatchObject([{ accountId: "acc1", shopDomain: null, shopName: null, plan: "pro", endsAt: END }]);
+  });
+
+  it("uninstalling a store that never paid leaves no remainder", async () => {
+    await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null });
+    expect(await handle(delivery())).toBe("handled");
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("a reinstalled store grants nothing until it is relinked", async () => {
+    // A first uninstall with no stored cycle end: no remainder.
+    await db.update(shopifyInstallations).set({ billingPeriodEnd: null });
+    const t0 = new Date(INSTALLED.getTime() + HOUR);
+    expect(await handle(delivery({ triggeredAt: t0 }), t0)).toBe("handled");
+    // Reinstalled (the link stays cut) and a charge stored for it; then removed again.
+    const t1 = new Date(t0.getTime() + HOUR);
+    await install(t1);
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingPeriodEnd: END });
+    expect(await handle(delivery({ triggeredAt: new Date(t1.getTime() + MINUTE) }))).toBe("handled");
+    expect(await remainders()).toEqual([]);
+  });
+});
+
 describe("app_subscriptions/update", () => {
   const reads = () => shop.graphqlCalls().filter((c) => c.operation?.startsWith("HuiAppSubscriptions"));
 

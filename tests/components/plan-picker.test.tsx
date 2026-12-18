@@ -139,7 +139,12 @@ describe("PlanPicker", () => {
     const { unmount } = render(<PlanPicker {...props({ current: { plan: "pro", interval: "month" }, changesTo: { plan: "starter", date: "January 15, 2027" } })} />);
     expect(screen.getByText("Your plan changes to Starter on January 15, 2027. Choosing another plan replaces that change.")).toBeTruthy();
     unmount();
-    const r = render(<PlanPicker {...props({ remainderUntil: "January 15, 2027" })} />);
+    // Several stores and none chosen yet: the store is picked below, so the line names none.
+    const two = [
+      { shopDomain: "one.myshopify.com", shopName: "One", needsReinstall: false },
+      { shopDomain: "two.myshopify.com", shopName: "Two", needsReinstall: false },
+    ];
+    const r = render(<PlanPicker {...props({ remainderUntil: "January 15, 2027", stores: two })} />);
     expect(screen.getByText("Your current plan runs until January 15, 2027. A new plan starts, and is charged, today.")).toBeTruthy();
     r.unmount();
     render(<PlanPicker {...props({ move: { founding: true }, preselect: { plan: "agency", interval: "year" } })} />);
@@ -147,6 +152,19 @@ describe("PlanPicker", () => {
     expect(screen.getByText("Your founding discount does not carry over.")).toBeTruthy();
     expect((screen.getByRole("radio", { name: /Agency/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole("radio", { name: "Annual" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("an account on a remainder with an installed store is told its plan runs to the end and a new one is charged today", () => {
+    // One installed store (after an uninstall of another, or no billing store any more).
+    const { unmount } = render(<PlanPicker {...props({ current: { plan: "pro", interval: "month" }, remainderUntil: "January 15, 2027" })} />);
+    expect(screen.getByText("Your plan runs until January 15, 2027. A new plan in Dev Test starts, and is charged, today.")).toBeTruthy();
+    expect(screen.queryByText("You'll be billed through Shopify in Dev Test.")).toBeNull();
+    expect(screen.queryByText(/A new plan starts, and is charged, today/)).toBeNull();
+    unmount();
+    // After a cancel the remainder's own store takes the new plan: never "Billed through" as if it were still billing.
+    render(<PlanPicker {...props({ current: { plan: "pro", interval: "month" }, remainderUntil: "January 15, 2027", billingShopName: "Dev Test" })} />);
+    expect(screen.getByText("Your plan runs until January 15, 2027. A new plan in Dev Test starts, and is charged, today.")).toBeTruthy();
+    expect(screen.queryByText("Billed through Shopify in Dev Test")).toBeNull();
   });
 
   it("posts the move flag and shows a kept result", async () => {

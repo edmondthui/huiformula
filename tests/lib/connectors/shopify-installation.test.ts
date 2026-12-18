@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getAccountEntitlementById } from "@/lib/billing/entitlement";
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import { getConnectionSummary } from "@/lib/connectors/connections";
 import { connectorForSite } from "@/lib/connectors/registry";
@@ -23,7 +24,7 @@ import {
 import type { ShopifyTokens } from "@/lib/connectors/shopify-oauth";
 import { decryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, shopifyInstallations, siteSettings, sites, subscriptions, user } from "@/lib/db/schema";
+import { connections, runs, shopifyInstallations, shopifyPlanRemainders, siteSettings, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 
@@ -269,21 +270,13 @@ describe("linkShopifyStore", () => {
     expect(await connectionOf(second)).toBeUndefined();
   });
 
-  /** Runs `before` just before linkShopifyStore's connection upsert reaches the database. */
-  function landBeforeUpsert(before: (realInsert: typeof db.insert) => Promise<unknown>) {
-    const realInsert = db.insert.bind(db);
-    vi.spyOn(db, "insert").mockImplementationOnce(((table: Parameters<typeof realInsert>[0]) => ({
-      values: (v: Parameters<ReturnType<typeof realInsert>["values"]>[0]) => ({
-        onConflictDoUpdate: (c: Parameters<ReturnType<ReturnType<typeof realInsert>["values"]>["onConflictDoUpdate"]>[0]) => ({
-          returning: (r: Record<string, never>) => ({
-            then: (res: (x: unknown) => unknown, rej: (e: unknown) => unknown) =>
-              before(realInsert)
-                .then(() => realInsert(table).values(v).onConflictDoUpdate(c).returning(r))
-                .then(res, rej),
-          }),
-        }),
-      }),
-    })) as unknown as typeof db.insert);
+  /** Runs `before` just before the transaction holding linkShopifyStore's connection upsert opens. */
+  function landBeforeUpsert(before: (insert: typeof db.insert) => Promise<unknown>) {
+    const realTransaction = db.transaction.bind(db);
+    vi.spyOn(db, "transaction").mockImplementationOnce((async (...args: Parameters<typeof realTransaction>) => {
+      await before(db.insert.bind(db) as typeof db.insert);
+      return realTransaction(...args);
+    }) as typeof db.transaction);
   }
 
   it("a competing link that lands between the check and the write gets the right copy", async () => {
@@ -543,6 +536,26 @@ describe("the site limit and the first audit follow the link", () => {
     await markUninstalled(db, SHOP, new Date(now.getTime() + DAY));
     // Back on Stripe Starter: the newest site pauses.
     expect(await pausedIds()).toEqual([otherSiteId]);
+  });
+
+  it("disconnecting the billing store in Settings leaves no remainder and falls back to the other paying store, else Stripe, else none", async () => {
+    const SHOP_B = "hui-dev-test-b.myshopify.com";
+    const end = new Date(now.getTime() + 20 * DAY);
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingPeriodEnd: end });
+    await linkShopifyStore(db, { accountId: "acc1", siteId, shop: SHOP });
+    // A second store paying Starter, on the account's other site.
+    await db.insert(shopifyInstallations).values({ shopDomain: SHOP_B, appId: "fake", status: "active", installedAt: now, billingStatus: "active", billingPlan: "starter", billingInterval: "month", billingPeriodEnd: end });
+    await db.insert(connections).values({ siteId: otherSiteId, platform: "shopify", status: "active", shopDomain: SHOP_B, secretEnc: "", capabilities: [] });
+    expect(await getAccountEntitlementById(db, "acc1")).toMatchObject({ source: "shopify", plan: "pro" });
+
+    await unlinkShopifyStore(db, siteId);
+    expect(await db.select().from(shopifyPlanRemainders)).toEqual([]);
+    expect(await getAccountEntitlementById(db, "acc1")).toMatchObject({ source: "shopify", plan: "starter", billedBy: { shopDomain: SHOP_B } });
+    await unlinkShopifyStore(db, otherSiteId);
+    expect(await getAccountEntitlementById(db, "acc1")).toMatchObject({ source: "subscription", plan: "starter" });
+    await db.delete(subscriptions);
+    expect((await getAccountEntitlementById(db, "acc1")).source).toBe("none");
+    expect(await db.select().from(shopifyPlanRemainders)).toEqual([]);
   });
 
   it("linking applies the limit oldest first: a paused oldest site resumes and the newer one pauses", async () => {

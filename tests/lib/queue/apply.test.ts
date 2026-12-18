@@ -9,7 +9,7 @@ import { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/billing/shopify-billing";
 import { SHOPIFY_MOVE_PLAN_MESSAGE } from "@/lib/connectors/platform-copy";
 import { shopifyCapabilities, shopifyConnector } from "@/lib/connectors/shopify";
 import { shopifyClient } from "@/lib/connectors/shopify-client";
-import { changeItems, connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
+import { changeItems, connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
 import { abandonChangeItem, applyItem, PAUSED_ITEM_MESSAGE, UNDO_CHANGED_MESSAGE, undoItem } from "@/lib/queue/apply";
 import { approveItem, refreshItem, rejectItem, requestUndo, upsertProposal, type ProposalDraft } from "@/lib/queue/items";
 import type { ChangeTarget } from "@/lib/queue/types";
@@ -530,6 +530,18 @@ describe("the Shopify plan gate", () => {
     expect(shop.calls).toEqual([]);
     expect(await item(id)).toMatchObject({ status: "failed", error: SHOPIFY_MOVE_PLAN_MESSAGE, appliedAt: null });
     expect(SHOPIFY_MOVE_PLAN_MESSAGE).toBe("Your plan is billed by card. Move it to Shopify in Settings to apply this, then Refresh this item.");
+  });
+
+  it("during a remainder an approved item for the uninstalled store is not applied and Shopify is never called", async () => {
+    // The billing store was removed: the account keeps Pro to the cycle end, but nothing is written to that store.
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: new Date(Date.now() + 20 * 86_400_000) });
+    await db.update(shopifyInstallations).set({ status: "uninstalled", accessEnc: "" });
+    await db.update(connections).set({ status: "disconnected", capabilities: [] });
+    const id = await approved({ mode: "shopify", target: mugTarget });
+    expect(await applyItem(db, id, store, now)).toBe("failed");
+    expect(shop.calls).toEqual([]);
+    expect(await item(id)).toMatchObject({ status: "failed", appliedAt: null });
+    expect(shop.store.objects.get("gid://shopify/Product/5")!.metafields["global.title_tag"]).toBe("Old title");
   });
 
   it("a beta owner writes without a store plan", async () => {

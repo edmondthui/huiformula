@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
+import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions } from "@/lib/db/schema";
 import { planRoute } from "@/lib/billing/plan-route";
 import { createTestDb } from "../../helpers/db";
 
@@ -92,5 +92,19 @@ describe("planRoute", () => {
     await link(await site("c.example", "other"), "store-c.myshopify.com", new Date("2026-12-03T00:00:00Z"));
     expect(await planRoute(db, "acct")).toEqual({ via: "stripe" });
     expect(await planRoute(db, "acct", { move: true })).toEqual({ via: "stripe" });
+  });
+  it("an account on a remainder is on the Shopify route; its store is the billing store while still installed and linked, else none", async () => {
+    await stripeSub();
+    const endsAt = new Date(Date.now() + 20 * 86_400_000);
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP_A, plan: "agency", interval: "month", endsAt });
+    // No installed store at all (HUI was removed): Shopify, nothing to bill in.
+    expect(await planRoute(db, "acct")).toEqual({ via: "shopify", stores: [], billingShop: null, hasStripe: true });
+    // Cancelled in HUI: the store still has HUI and is linked.
+    await install(SHOP_A);
+    await link(await site("a.example"), SHOP_A, new Date("2026-12-02T00:00:00Z"));
+    expect(await planRoute(db, "acct")).toMatchObject({ via: "shopify", billingShop: SHOP_A });
+    // Uninstalled: not the billing store any more.
+    await db.update(shopifyInstallations).set({ status: "uninstalled" });
+    expect(await planRoute(db, "acct")).toMatchObject({ via: "shopify", stores: [], billingShop: null });
   });
 });

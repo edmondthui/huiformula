@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import { deleteStaleInterviews, pruneSiteData, shopifyDaily } from "@/lib/daily/prune";
 import type { Db } from "@/lib/db/client";
-import { articles, articleTopics, connections, shopifyInstallations, shopifyWebhookEvents, dailyReadouts, interviewMessages, freeAuditClaims, gscDailyTotals, pageChanges, pageSnapshots, runs, session, sites, user, verification } from "@/lib/db/schema";
+import { articles, articleTopics, connections, shopifyInstallations, shopifyPlanRemainders, shopifyWebhookEvents, dailyReadouts, interviewMessages, freeAuditClaims, gscDailyTotals, pageChanges, pageSnapshots, runs, session, sites, user, verification } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify } from "../../helpers/fake-shopify";
 
@@ -255,5 +255,21 @@ describe("shopifyDaily and Shopify webhook events", () => {
     expect((await db.select().from(connections))[0].lastCheckedAt).toBeInstanceOf(Date);
     // The store's plan, from the Admin API.
     expect((await db.select().from(shopifyInstallations))[0]).toMatchObject({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: NOW });
+  });
+  it("the daily Shopify job ends remainders", async () => {
+    // Database only: Shopify isn't configured, so no token or Admin API work runs.
+    vi.stubEnv("SHOPIFY_CLIENT_ID", "");
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", "");
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const now = new Date();
+    await db.insert(shopifyPlanRemainders).values([
+      { accountId: "a", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: new Date(now.getTime() - 1000) },
+      { accountId: "b", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: new Date(now.getTime() + 86_400_000) },
+    ]);
+    const res = await shopifyDaily(db, now, (async () => {
+      throw new Error("no request expected");
+    }) as never);
+    expect(res).toMatchObject({ remaindersEnded: 1 });
+    expect((await db.select().from(shopifyPlanRemainders)).map((r) => r.accountId)).toEqual(["b"]);
   });
 });

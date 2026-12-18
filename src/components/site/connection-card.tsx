@@ -39,8 +39,8 @@ export const WHOLE_SITE_TYPES: ChangeType[] = [...SITE_WIDE, "redirect"];
 export const SHOPIFY_INSTALL_COPY =
   "Run a Shopify store? Install HUI from the Shopify App Store. Shopify asks you to approve it, then brings you back here. Nothing changes in your store until you approve it.";
 export const SHOPIFY_NOT_LISTED_COPY = "HUI for Shopify isn't in the Shopify App Store yet.";
-export const SHOPIFY_DISCONNECT_NOTE =
-  "Disconnecting here doesn't remove the app or stop its Shopify charge. To do that, remove HUI under Apps in your Shopify admin.";
+/** The Disconnect note of a store that doesn't carry the account's plan (covered, card-billed, or no plan). */
+export const SHOPIFY_DISCONNECT_NOTE = "Disconnecting this store stops HUI from applying fixes to it. Your plan is not affected.";
 /** The billing store's Disconnect note: what disconnecting and removing the app each do to the account's plan. */
 export const SHOPIFY_BILLING_DISCONNECT_NOTE =
   "This store carries your HUI plan. Disconnecting it ends the plan for your other sites until you connect it again. To stop paying, cancel the plan on the Billing page. If you remove HUI from the store in Shopify, your plan stays until the end of the cycle you paid for.";
@@ -143,6 +143,7 @@ function ShopifyPlanBlock({ plan }: { plan: ShopifySummary["plan"] }) {
   const button = (href: string, label: string) => (
     <Link href={href} className={buttonVariants({ variant: "outline", size: "sm" })}>{label}</Link>
   );
+  // The test-charge marker is about this store's own charge: only the billing store shows it.
   const testNote = plan.test ? <p className="text-sm text-fog-400">{SHOPIFY_TEST_CHARGE}</p> : null;
   if (plan.state === "billing" && plan.tier) {
     return (
@@ -157,7 +158,6 @@ function ShopifyPlanBlock({ plan }: { plan: ShopifySummary["plan"] }) {
     return (
       <div className="flex flex-wrap items-center gap-3">
         <p className="text-sm text-fog-200">{shopifyPlanCovered(plan.tier, plan.billingShopName ?? "another store")}</p>
-        {testNote}
       </div>
     );
   }
@@ -215,7 +215,7 @@ function ShopifyConnected({ siteId, live }: { siteId: string; live: ShopifySumma
           <Button type="submit" variant="outline" size="sm">Disconnect</Button>
         </form>
       </div>
-      <p className="text-sm text-fog-400">{live.plan.state === "billing" ? SHOPIFY_BILLING_DISCONNECT_NOTE : SHOPIFY_DISCONNECT_NOTE}</p>
+      <p className="text-sm text-fog-400">{live.plan.state === "billing" && !live.plan.paidTimeOnly ? SHOPIFY_BILLING_DISCONNECT_NOTE : SHOPIFY_DISCONNECT_NOTE}</p>
       <StorefrontPasswordForm siteId={siteId} saved={live.storefrontPasswordSaved === true} />
     </div>
   );

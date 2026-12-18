@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
 import { refreshStaleShopifyBilling } from "@/lib/billing/shopify-billing";
+import { sweepEndedRemainders } from "@/lib/billing/shopify-remainder";
 import { warnShopifyEnvOnce } from "@/lib/connectors/shopify-env";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { refreshShopifyConnection, SHOPIFY_RECHECK_LIMIT } from "@/lib/connectors/shopify-installation";
@@ -244,7 +245,9 @@ export async function pruneSiteData(
 }
 
 /**
- * The daily Shopify upkeep, run by the prune task after `pruneSiteData`: refreshes tokens whose
+ * The daily Shopify upkeep, run by the prune task after `pruneSiteData`: first ends the plan
+ * remainders whose end has passed and re-applies those accounts' site limits
+ * (`sweepEndedRemainders`, database only), then refreshes tokens whose
  * refresh token ends within 30 days (`keepShopifyTokensFresh`), then re-checks active Shopify
  * connections, least recently checked first and at most `SHOPIFY_RECHECK_LIMIT` per run (the
  * worker's daily Admin API call), then re-reads from the Admin API the charge of each store whose plan answer
@@ -255,8 +258,14 @@ export async function shopifyDaily(
   db: Db,
   now: Date,
   fetch: FetchLike = safeFetch,
-): Promise<{ refreshed: number; failed: number; checked: number; billingChecked: number; billingFailed: number }> {
+): Promise<{ remaindersEnded: number; refreshed: number; failed: number; checked: number; billingChecked: number; billingFailed: number }> {
   warnShopifyEnvOnce(process.env, "worker");
+  let remaindersEnded = 0;
+  try {
+    remaindersEnded = (await sweepEndedRemainders(db, now)).ended;
+  } catch (err) {
+    console.error(`shopify remainder sweep failed: ${err instanceof Error ? err.name : "unknown error"}`);
+  }
   const { refreshed, failed } = await keepShopifyTokensFresh(db, now, fetch);
   const due = await db
     .select({ siteId: connections.siteId })
@@ -274,5 +283,5 @@ export async function shopifyDaily(
     }
   }
   const billing = await refreshStaleShopifyBilling(db, now, fetch);
-  return { refreshed, failed, checked, billingChecked: billing.checked, billingFailed: billing.failed };
+  return { remaindersEnded, refreshed, failed, checked, billingChecked: billing.checked, billingFailed: billing.failed };
 }
