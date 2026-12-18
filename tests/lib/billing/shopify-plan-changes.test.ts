@@ -8,7 +8,7 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAccountEntitlementById } from "@/lib/billing/entitlement";
 import { PLAN_RANK, PLANS, shopifyChargeFor, type Interval, type PlanId } from "@/lib/billing/plans";
-import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
+import { getShopifyAccountPlan, shopifyStartingLater } from "@/lib/billing/shopify-account-plan";
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import { createShopifyCharge, ShopifyChargeError } from "@/lib/billing/shopify-charge";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
@@ -85,6 +85,7 @@ async function pays([plan, interval]: Level, end = END): Promise<FakeAppSubscrip
       billingSubscriptionId: sub.id,
       billingPendingSubscriptionId: null,
       billingPendingCreatedAt: null,
+      billingBillsFrom: null,
       billingCheckedAt: NOW,
       billingAttemptedAt: NOW,
     })
@@ -149,7 +150,7 @@ describe("a change of plan, against Shopify's replacement rules", () => {
             const created = shop.billingCalls("HuiAppSubscriptionCreate").length;
             const err = await choose(to, at).catch((e: unknown) => e);
             expect(err, what).toBeInstanceOf(ShopifyChargeError);
-            expect((err as Error).message, what).toBe(`Your plan changes to ${PLANS[waiting[0]].name} on ${end === END ? "January 5, 2027" : "July 4, 2027"}. You can choose another plan then.`);
+            expect((err as Error).message, what).toBe(`Your plan changes to ${PLANS[waiting[0]].name} on ${end === END ? "January 5, 2027" : "July 4, 2027"}${waiting[0] === from[0] ? ", billed monthly" : ""}. You can choose another plan then.`);
             expect(shop.billingCalls("HuiAppSubscriptionCreate"), what).toHaveLength(created);
             continue;
           }
@@ -186,7 +187,7 @@ describe("choosing a plan while a downgrade waits", () => {
     const live = await changeTo(["pro", "month"], T1);
     expect((await getShopifyAccountPlan(db, "acct", T1))?.changesTo).toMatchObject({ plan: "pro", interval: "month", on: YEAR_END });
     const refusal = (await choose(["pro", "year"], T2).catch((e: unknown) => e)) as ShopifyChargeError;
-    expect(refusal).toMatchObject({ code: "refused", message: "Your plan changes to Pro on July 4, 2027. You can choose another plan then." });
+    expect(refusal).toMatchObject({ code: "refused", message: "Your plan changes to Pro on July 4, 2027, billed monthly. You can choose another plan then." });
     expect(shop.store.billing.subscriptions.at(-1)!.id).toBe(live.id);
     const up = await changeTo(["agency", "month"], T2);
     expect(up.billsFrom).toBe(T2.toISOString());
@@ -241,7 +242,7 @@ describe("choosing a plan while a downgrade waits", () => {
     expect(await changeTo(["pro", "month"], after)).toMatchObject({ replacementBehavior: "STANDARD", billsFrom: after.toISOString() });
   });
 
-  it("an old page approved while another change waits: paid time stays, and the newer choice is what waits", async () => {
+  it("an old page approved while another change waits: paid time stays, and the newer choice starts when Shopify bills it", async () => {
     await pays(["agency", "month"]);
     await choose(["pro", "month"], T1);
     const old = shop.store.billing.subscriptions.at(-1)!;
@@ -249,10 +250,19 @@ describe("choosing a plan while a downgrade waits", () => {
     shop.approveAppSubscription(old.id, T2);
     await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now: T2, planChanged: true });
     expect(await remainders()).toMatchObject([{ plan: "agency", endsAt: END }]);
-    expect((await getShopifyAccountPlan(db, "acct", T2))?.changesTo).toEqual({ plan: "pro", interval: "month", on: END });
-    await expect(choose(["starter", "month"], T2)).rejects.toMatchObject({ message: "Your plan changes to Pro on January 5, 2027. You can choose another plan then." });
+    expect((await getShopifyAccountPlan(db, "acct", T2))?.changesTo).toEqual({ plan: "pro", interval: "month", on: new Date(old.billsFrom!) });
+    await expect(choose(["starter", "month"], T2)).rejects.toMatchObject({ message: "Your plan changes to Pro on January 15, 2027. You can choose another plan then." });
     expect((await getAccountEntitlementById(db, "acct", new Date(END.getTime() - 1000))).plan).toBe("agency");
-    expect((await getAccountEntitlementById(db, "acct", new Date(END.getTime() + 1000))).plan).toBe("pro");
+    // Shopify bills Pro only at the end of the Starter charge it replaced: nothing is paid for until then.
+    const gap = new Date(END.getTime() + HOUR);
+    expect((await getAccountEntitlementById(db, "acct", gap)).plan).toBeNull();
+    expect(await shopifyStartingLater(db, "acct", gap)).toMatchObject({ plan: "pro", startsAt: new Date(old.billsFrom!) });
+    await expect(choose(["pro", "month"], gap)).rejects.toMatchObject({ message: "Your change to Pro is already scheduled for January 15, 2027." });
+    expect((await getAccountEntitlementById(db, "acct", new Date(new Date(old.billsFrom!).getTime() + 1000))).plan).toBe("pro");
+    // Any other plan starts, and is charged, that day.
+    const sub = await changeTo(["starter", "month"], gap);
+    expect(sub.billsFrom).toBe(gap.toISOString());
+    expect((await getAccountEntitlementById(db, "acct", gap)).plan).toBe("starter");
   });
 
   it("an old approval page HUI no longer has the id of: the paid time is kept all the same", async () => {
@@ -276,6 +286,145 @@ describe("choosing a plan while a downgrade waits", () => {
     const sub = await changeTo(["starter", "month"], T1);
     expect(sub).toMatchObject({ replacementBehavior: "STANDARD", billsFrom: T1.toISOString() });
     expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: END }]);
+  });
+});
+
+/**
+ * A charge's replacement behaviour is fixed when its page is made, and the merchant can approve the
+ * page after another charge has changed the plan.
+ */
+describe("an old approval page, approved after another charge", () => {
+  const T1 = new Date(NOW.getTime() + HOUR);
+  const T2 = new Date(NOW.getTime() + 2 * HOUR);
+  const days = (n: number) => new Date(T1.getTime() + n * DAY);
+  const tierAt = async (at: Date) => (await getAccountEntitlementById(db, "acct", at)).plan;
+  const remainders = () => db.select().from(shopifyPlanRemainders);
+  const row = async () => (await db.select().from(shopifyInstallations))[0];
+
+  /** Opens a page for `old`, then opens and approves `bought`, then approves the old page. */
+  async function approveOld(old: Level, bought: Level) {
+    await choose(old, T1);
+    const page = shop.store.billing.subscriptions.at(-1)!;
+    const paid = await changeTo(bought, T1);
+    const paidUntil = new Date(paid.currentPeriodEnd!);
+    shop.approveAppSubscription(page.id, T2);
+    await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now: T2, planChanged: true });
+    return { page, paid, paidUntil };
+  }
+
+  /** What Cancel plan does, by way of the read that settles it. */
+  async function cancel(at: Date) {
+    const { billingSubscriptionId: id } = await row();
+    shop.appSubscription(id!)!.status = "CANCELLED";
+    await db.update(shopifyInstallations).set({ billingCancelRequestedId: id });
+    await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now: at, planChanged: true });
+    expect((await row()).billingStatus).toBe("none");
+  }
+
+  it("Agency monthly opened with no plan, Starter annual bought: Starter for the paid year, Agency only once Shopify bills it", async () => {
+    const { page, paidUntil } = await approveOld(["agency", "month"], ["starter", "year"]);
+    expect(page.billsFrom).toBe(paidUntil.toISOString());
+    for (const n of [1, 25, 100, 300]) expect(await tierAt(days(n)), `day ${n}`).toBe("starter");
+    expect(await tierAt(new Date(paidUntil.getTime() + 1000))).toBe("agency");
+    expect((await getShopifyAccountPlan(db, "acct", T2))).toMatchObject({ billing: { source: "remainder", plan: "starter" }, changesTo: { plan: "agency", interval: "month", on: paidUntil } });
+    await expect(choose(["agency", "month"], T2)).rejects.toMatchObject({ message: "Your change to Agency is already scheduled for December 16, 2027." });
+    await expect(choose(["starter", "month"], T2)).rejects.toMatchObject({ message: "Your plan changes to Agency on December 16, 2027. You can choose another plan then." });
+  });
+
+  it("cancelling after that keeps the Starter year, not Agency", async () => {
+    const { paidUntil } = await approveOld(["agency", "month"], ["starter", "year"]);
+    await cancel(new Date(T2.getTime() + HOUR));
+    expect(await remainders()).toMatchObject([{ plan: "starter", interval: "year", endsAt: paidUntil }]);
+    expect(await tierAt(days(300))).toBe("starter");
+    expect(await tierAt(days(366))).toBeNull();
+  });
+
+  it("a higher plan chosen while Agency waits behind the Starter year is charged that day", async () => {
+    await approveOld(["agency", "month"], ["starter", "year"]);
+    const at = new Date(T2.getTime() + HOUR);
+    const sub = await changeTo(["pro", "month"], at);
+    expect(sub.billsFrom).toBe(at.toISOString());
+    expect(await tierAt(days(1))).toBe("pro");
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("Agency monthly opened on Pro annual, Agency annual bought: Shopify credits the year, so no paid time is kept", async () => {
+    await pays(["pro", "year"], YEAR_END);
+    const { page } = await approveOld(["agency", "month"], ["agency", "year"]);
+    expect(page).toMatchObject({ replacementBehavior: "APPLY_IMMEDIATELY", billsFrom: T2.toISOString() });
+    expect(await remainders()).toEqual([]);
+    expect(await tierAt(days(1))).toBe("agency");
+    await cancel(new Date(T2.getTime() + HOUR));
+    expect(await remainders()).toMatchObject([{ plan: "agency", interval: "month", endsAt: new Date(page.currentPeriodEnd!) }]);
+  });
+
+  it("the same plan's page approved twice: a later cancel keeps the cycle paid last", async () => {
+    await choose(["pro", "month"], T1);
+    const old = shop.store.billing.subscriptions.at(-1)!;
+    await changeTo(["pro", "month"], T1);
+    const at = days(1);
+    shop.approveAppSubscription(old.id, at);
+    await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now: at, planChanged: true });
+    await cancel(days(2));
+    expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: new Date(old.currentPeriodEnd!) }]);
+  });
+
+  const START = [null, ["starter", "month"], ["agency", "month"], ["pro", "year"]] as (Level | null)[];
+  const ORDERS = START.flatMap((start) => LEVELS.flatMap((old) => LEVELS.map((bought) => ({ start, old, bought }))));
+  it("whatever was opened and bought: never a tier Shopify doesn't bill yet, and never less than a year or month still paid", async () => {
+    let tried = 0;
+    for (const { start, old, bought } of ORDERS) {
+      const what = `${start ? label(start) : "none"}, page ${label(old)}, then ${label(bought)}`;
+      if (start) await pays(start, start[1] === "year" ? YEAR_END : END);
+      else {
+        await db.delete(shopifyPlanRemainders);
+        shop.store.billing.subscriptions = [];
+        await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null, billingSubscriptionId: null, billingBillsFrom: null, billingCheckedAt: NOW, billingAttemptedAt: NOW });
+      }
+      const opened = await choose(old, T1).catch(() => null);
+      const page = shop.store.billing.subscriptions.at(-1);
+      if (!opened || (start && same(start, bought))) continue;
+      const first = await changeTo(bought, T1);
+      const before = { tier: await tierAt(new Date(T2.getTime() - 1000)), end: new Date(first.currentPeriodEnd!), from: new Date(first.billsFrom!) };
+      shop.approveAppSubscription(page!.id, T2);
+      await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now: T2, planChanged: true });
+      tried += 1;
+      const startEnd = start ? (start[1] === "year" ? YEAR_END : END) : NOW;
+      for (const n of [1, 19, 21, 29, 31, 100, 199, 201, 300]) {
+        const at = days(n);
+        const billed = [
+          ...(start && at < startEnd ? [PLAN_RANK[start[0]]] : []),
+          ...(before.from <= T1 && at < before.end ? [PLAN_RANK[bought[0]]] : []),
+          ...(new Date(page!.billsFrom!) <= at ? [PLAN_RANK[old[0]]] : []),
+        ];
+        const tier = await tierAt(at);
+        const has = tier ? PLAN_RANK[tier] : 0;
+        expect(has, `${what}, day ${n}`).toBeLessThanOrEqual(Math.max(0, ...billed));
+        // Deferred: what was paid before stays to its end.
+        if (new Date(page!.billsFrom!) > T2 && before.from <= T1 && at < before.end) expect(has, `${what}, day ${n}: paid`).toBeGreaterThanOrEqual(PLAN_RANK[bought[0]]);
+        if (new Date(page!.billsFrom!) <= at) expect(has, `${what}, day ${n}: billed`).toBeGreaterThanOrEqual(PLAN_RANK[old[0]]);
+      }
+    }
+    expect(tried).toBeGreaterThan(60);
+  }, 240_000);
+
+  it("once Shopify begins to bill the plan, the next read applies its site limit", async () => {
+    await pays(["starter", "month"], new Date(Date.now() + 10 * DAY));
+    await db.insert(sites).values({ accountId: "acct", url: "https://b.example/", domain: "b.example" });
+    const ago = (ms: number) => new Date(Date.now() - ms);
+    await db.update(shopifyInstallations).set({ billingBillsFrom: ago(HOUR), billingCheckedAt: ago(2 * HOUR), billingAttemptedAt: ago(2 * HOUR) });
+    await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, planChanged: true });
+    expect((await db.select().from(sites)).filter((s) => s.pausedAt).map((s) => s.domain)).toEqual(["b.example"]);
+  });
+
+  it("a charge HUI has no record of, approved over a paid plan: that plan to its end, the new one from then", async () => {
+    await pays(["starter", "year"], YEAR_END);
+    const c = shopifyChargeFor("agency", "month");
+    const sub = shop.addAppSubscription({ name: c.name, amount: c.amount, interval: c.interval, status: "PENDING" });
+    shop.approveAppSubscription(sub.id, T2);
+    await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now: T2, planChanged: true });
+    expect(await tierAt(days(100))).toBe("starter");
+    expect(await tierAt(new Date(YEAR_END.getTime() + 1000))).toBe("agency");
   });
 });
 
@@ -336,6 +485,26 @@ describe("no unpaid cycle, however often the plan is changed", () => {
     });
     expect(refused).toBeGreaterThan(50);
     expect(bills.filter((b) => b.plan === "agency").length).toBeGreaterThanOrEqual(4);
+  }, 240_000);
+
+  it("two lower plans' pages approved at the end of each paid cycle (R28): the second is the plan only from its first bill", async () => {
+    let hoarded = 0;
+    await live(async (day, at) => {
+      if (day === 0) return void (await changeTo(["agency", "month"], at));
+      if (day % 60 !== 25) return;
+      const pages: FakeAppSubscription[] = [];
+      for (const level of [["starter", "month"], ["pro", "month"]] as const) {
+        const opened = await choose(level, at).catch(() => null);
+        if (opened) pages.push(shop.store.billing.subscriptions.at(-1)!);
+      }
+      for (const [i, page] of pages.entries()) {
+        const then = new Date(at.getTime() + (i + 1) * 60_000);
+        shop.approveAppSubscription(page.id, then);
+        await refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now: then, planChanged: true });
+      }
+      if (pages.length === 2) hoarded += 1;
+    });
+    expect(hoarded).toBeGreaterThan(0);
   }, 240_000);
 
   it("cancel and buy again, every few days: every purchase is charged that day", async () => {

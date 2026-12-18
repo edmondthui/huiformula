@@ -44,8 +44,8 @@ async function withInstallStatus(stores: { shopDomain: string; shopName: string 
 
 /** One store's plan as plain values for the picker. */
 async function storeChange(accountId: string, shopDomain: string): Promise<StoreChange> {
-  const { live, kept, keptUntil, test } = await storePlanState(db, accountId, shopDomain);
-  return { live, kept, keptUntil: keptUntil && formatDate(keptUntil), test };
+  const { keptUntil, ...state } = await storePlanState(db, accountId, shopDomain);
+  return { ...state, keptUntil: keptUntil && formatDate(keptUntil) };
 }
 
 /**

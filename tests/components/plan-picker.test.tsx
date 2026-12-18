@@ -162,6 +162,12 @@ describe("PlanPicker", () => {
       expect(screen.queryByText(LATER)).toBeNull();
     });
 
+    it("only the billing period changes: the reason says how it will be billed", () => {
+      const level = { plan: "pro", interval: "month" } as const;
+      render(<PlanPicker {...waiting("pro")} change={change({ live: level, kept: { plan: "pro", interval: "year" }, keptUntil: "January 15, 2027" })} />);
+      expect(screen.getByText("Your plan changes to Pro on January 15, 2027, billed monthly. You can choose another plan then.")).toBeTruthy();
+    });
+
     it("the plans at or below the paid one can't be picked, with the reason; a higher one can", () => {
       render(<PlanPicker {...waiting("pro")} />);
       const radio = (name: RegExp) => screen.getByRole("radio", { name }) as HTMLInputElement;

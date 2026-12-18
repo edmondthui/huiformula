@@ -14,7 +14,7 @@ import { and, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { isBetaUser } from "@/lib/beta";
 import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
-import { ACCESS_STATUSES, isShopifyDowngrade, PLAN_RANK, tierOrStarter, type Interval, type PlanId, type ShopifyPlanState } from "@/lib/billing/plans";
+import { ACCESS_STATUSES, billsLater, isShopifyDowngrade, PLAN_RANK, tierOrStarter, type Interval, type PlanId, type ShopifyPlanState } from "@/lib/billing/plans";
 import { LIVE_SHOPIFY_LINK_C, liveShopifyLink } from "@/lib/connectors/shopify-links";
 
 export interface ShopifyPayingStore {
@@ -35,9 +35,11 @@ export interface ShopifyPayingStore {
   installedAt: Date;
   /** When a remainder ends; null for a live store. */
   endsAt: Date | null;
+  /** A live store whose charge Shopify hasn't billed yet: when it first does. Until then it gives no tier. */
+  startsAt?: Date;
 }
 
-/** A downgrade waiting for the end of the cycle: the tier and interval the account moves to, and when. */
+/** A change waiting for the end of the paid cycle: the tier and interval the account moves to, and when. */
 export type ShopifyPlanChange = { plan: PlanId; interval: Interval | null; on: Date };
 
 /** Installation statuses whose plan counts: an uninstalled store gives nothing, whatever its billing status says. */
@@ -48,9 +50,10 @@ export function storedShopifyTier(value: string | null): PlanId {
   return tierOrStarter(value);
 }
 
-/** Best first: highest tier, then a live store before a remainder, then the store installed (or remainder granted) first, then shop domain. */
+/** Best first: what is paid for now before a charge not billed yet, then highest tier, then a live store before a remainder, then the store installed (or remainder granted) first, then shop domain. */
 export function byBestPlan(a: ShopifyPayingStore, b: ShopifyPayingStore): number {
   return (
+    Number(a.startsAt !== undefined) - Number(b.startsAt !== undefined) ||
     PLAN_RANK[b.plan] - PLAN_RANK[a.plan] ||
     (a.source === b.source ? 0 : a.source === "store" ? -1 : 1) ||
     a.installedAt.getTime() - b.installedAt.getTime() ||
@@ -73,6 +76,7 @@ export async function shopifyPayingStores(db: Db, accountId: string, now: Date =
         billingPlan: shopifyInstallations.billingPlan,
         interval: shopifyInstallations.billingInterval,
         test: shopifyInstallations.billingTest,
+        billingBillsFrom: shopifyInstallations.billingBillsFrom,
         installedAt: shopifyInstallations.installedAt,
       })
       .from(sites)
@@ -91,8 +95,9 @@ export async function shopifyPayingStores(db: Db, accountId: string, now: Date =
       .from(shopifyPlanRemainders)
       .where(and(eq(shopifyPlanRemainders.accountId, accountId), gt(shopifyPlanRemainders.endsAt, now))),
   ]);
-  const live: ShopifyPayingStore[] = rows.map(({ billingPlan, ...r }) => ({
+  const live: ShopifyPayingStore[] = rows.map(({ billingPlan, billingBillsFrom, ...r }) => ({
     ...r,
+    ...(billingBillsFrom && billsLater({ billingBillsFrom }, now) ? { startsAt: billingBillsFrom } : {}),
     source: "store",
     plan: storedShopifyTier(billingPlan),
     cancelAtPeriodEnd: false,
@@ -132,10 +137,11 @@ export async function shopifyTestStores(db: Db, accountId: string, now: Date = n
 
 /**
  * Whether a plan through Shopify covers writes to the store of this site: a real charge or a
- * remainder covers every site of the account, a test charge only its own store's site.
+ * remainder covers every site of the account, a test charge only its own store's site, and a charge
+ * Shopify hasn't billed yet none.
  */
 export async function shopifyPlanCoversSite(db: Db, accountId: string, siteId: string): Promise<boolean> {
-  return (await shopifyPayingStores(db, accountId)).some((s) => !s.test || s.siteId === siteId);
+  return (await shopifyPayingStores(db, accountId)).some((s) => s.startsAt === undefined && (!s.test || s.siteId === siteId));
 }
 
 /** Whether the account has a plan without Shopify: a card plan, or the verified beta list. */
@@ -157,7 +163,8 @@ async function plannedWithoutShopify(db: Db, accountId: string): Promise<boolean
  * of the same store's live charge (the tier and interval of that charge, on the remainder's end);
  * null when nothing pays. Test charges are left out beside anything that really pays; a test charge
  * is the plan (`billing.test`) only of an account with nothing else, a card plan and the beta list
- * included, and then covers `billing.siteId` only.
+ * included, and then covers `billing.siteId` only. A charge Shopify hasn't billed yet is never the
+ * plan: it is among `others`, and what `changesTo` says (see `shopifyStartingLater` when it is all there is).
  */
 export async function getShopifyAccountPlan(
   db: Db,
@@ -166,15 +173,26 @@ export async function getShopifyAccountPlan(
 ): Promise<{ billing: ShopifyPayingStore; others: ShopifyPayingStore[]; changesTo: ShopifyPlanChange | null } | null> {
   const paying = await shopifyPayingStores(db, accountId, now);
   const real = paying.filter((s) => !s.test);
-  const [billing, ...others] = real.length > 0 ? real : paying;
-  if (!billing || (billing.test && (await plannedWithoutShopify(db, accountId)))) return null;
+  const [billing, ...others] = real.some((s) => !s.startsAt) ? real : paying;
+  if (!billing || billing.startsAt || (billing.test && (await plannedWithoutShopify(db, accountId)))) return null;
   return { billing, others, changesTo: pendingChange(billing, others) };
 }
 
 /**
- * A downgrade of one store waiting for the end of its cycle: the store's live charge and its own
+ * The store whose approved charge Shopify bills later, for an account with nothing paid for through
+ * Shopify until then (two pages for lower plans approved one after the other); null otherwise.
+ */
+export async function shopifyStartingLater(db: Db, accountId: string, now: Date = new Date()): Promise<(ShopifyPayingStore & { startsAt: Date }) | null> {
+  const real = (await shopifyPayingStores(db, accountId, now)).filter((s) => !s.test);
+  const [first] = real;
+  return first?.startsAt ? { ...first, startsAt: first.startsAt } : null;
+}
+
+/**
+ * A change of one store waiting for the end of its cycle: the store's live charge and its own
  * remainder, the remainder being the account's tier (above the charge, or on the same tier from
- * annual to monthly, where the live store sorts first).
+ * annual to monthly, where the live store sorts first). A charge Shopify hasn't billed yet says itself
+ * when it starts, whatever its tier.
  */
 function pendingChange(best: ShopifyPayingStore, others: ShopifyPayingStore[]): ShopifyPlanChange | null {
   const pair =
@@ -182,13 +200,15 @@ function pendingChange(best: ShopifyPayingStore, others: ShopifyPayingStore[]): 
       ? { kept: best, charge: others.find((o) => o.source === "store" && o.shopDomain === best.shopDomain) }
       : { kept: others.find((o) => o.source === "remainder" && o.shopDomain === best.shopDomain && o.plan === best.plan), charge: best };
   const { kept, charge } = pair;
+  if (charge?.startsAt) return { plan: charge.plan, interval: charge.interval, on: charge.startsAt };
   if (!kept || !charge || !kept.endsAt) return null;
   return isShopifyDowngrade(kept, charge) ? { plan: charge.plan, interval: charge.interval, on: kept.endsAt } : null;
 }
 
 /**
  * One store's plan for a change of plan (`shopifyPlanMove`): its stored active charge and the
- * account's unexpired remainder for that store. `keptUntil`: when that remainder ends; `test`: the
+ * account's unexpired remainder for that store. `keptUntil`: when the live charge is first billed, if
+ * that is ahead, else when that remainder ends; `test`: the
  * active charge is a test charge (it never leaves a remainder).
  */
 export async function storePlanState(db: Db, accountId: string, shopDomain: string, now: Date = new Date()): Promise<ShopifyPlanState & { keptUntil: Date | null; test: boolean }> {
@@ -200,10 +220,12 @@ export async function storePlanState(db: Db, accountId: string, shopDomain: stri
       .where(and(eq(shopifyPlanRemainders.accountId, accountId), eq(shopifyPlanRemainders.shopDomain, shopDomain), gt(shopifyPlanRemainders.endsAt, now))),
   ]);
   const active = row && row.billingStatus === "active" && row.status !== "uninstalled" ? row : null;
+  const unbilled = active !== null && billsLater(active, now);
   return {
     live: active ? { plan: storedShopifyTier(active.billingPlan), interval: active.billingInterval } : null,
     kept: left ? { plan: storedShopifyTier(left.plan), interval: left.interval } : null,
-    keptUntil: left?.endsAt ?? null,
+    ...(unbilled ? { unbilled } : {}),
+    keptUntil: unbilled ? active!.billingBillsFrom : (left?.endsAt ?? null),
     test: active?.billingTest ?? false,
   };
 }
@@ -219,7 +241,7 @@ export function accountShopifyPaidSql(): SQL {
   return sql`(exists (select 1 from "sites" s2 inner join "connections" c on c.site_id = s2.id inner join "shopify_installations" i on i.shop_domain = c.shop_domain where s2.account_id = "sites"."account_id" and ${LIVE_SHOPIFY_LINK_C} and i.status in (${sql.join(
     PAYING_INSTALL_STATUSES.map((s) => sql`${s}`),
     sql`, `,
-  )}) and i.billing_status = 'active' and (not i.billing_test or s2.id = "sites"."id")) or exists (select 1 from "shopify_plan_remainders" r where r.account_id = "sites"."account_id" and r.ends_at > now()))`;
+  )}) and i.billing_status = 'active' and (i.billing_bills_from is null or i.billing_bills_from <= now()) and (not i.billing_test or s2.id = "sites"."id")) or exists (select 1 from "shopify_plan_remainders" r where r.account_id = "sites"."account_id" and r.ends_at > now()))`;
 }
 
 /** The store whose charge is behind a plan already read: its best live store. */
@@ -227,9 +249,9 @@ export function billingStoreOf(plan: { billing: ShopifyPayingStore; others: Shop
   return [plan.billing, ...plan.others].find((s) => s.source === "store") ?? null;
 }
 
-/** The best live store charge that is not a test charge; null when none. A remainder or a test charge bills nothing real. */
+/** The best live store charge that is not a test charge and that Shopify bills now; null when none. A remainder or a test charge bills nothing real. */
 export function realChargeOf(plan: { billing: ShopifyPayingStore; others: ShopifyPayingStore[] }): ShopifyPayingStore | null {
-  return [plan.billing, ...plan.others].find((s) => s.source === "store" && !s.test) ?? null;
+  return [plan.billing, ...plan.others].find((s) => s.source === "store" && !s.test && !s.startsAt) ?? null;
 }
 
 /**

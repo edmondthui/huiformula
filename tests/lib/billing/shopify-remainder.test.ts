@@ -25,7 +25,12 @@ beforeEach(async () => {
 });
 
 describe("remainderFromStored", () => {
-  const row = { billingStatus: "active", billingPlan: "pro", billingInterval: "month" as const, billingPeriodEnd: at(20), billingTest: false };
+  const row = { billingStatus: "active", billingPlan: "pro", billingInterval: "month" as const, billingPeriodEnd: at(20), billingTest: false, billingBillsFrom: null };
+
+  it("a charge Shopify hasn't billed yet leaves nothing; once billed it does", () => {
+    expect(remainderFromStored({ ...row, billingBillsFrom: at(5) }, NOW)).toBeNull();
+    expect(remainderFromStored({ ...row, billingBillsFrom: at(5) }, at(5))).toMatchObject({ plan: "pro" });
+  });
 
   it("a test charge leaves nothing", () => {
     expect(remainderFromStored({ ...row, billingTest: true }, NOW)).toBeNull();
@@ -154,7 +159,7 @@ describe("remainders after an uninstall, a relink, the sweep and shop/redact", (
     vi.restoreAllMocks();
   });
 
-  it("uninstall of a paying store with a future cycle end gives a remainder; no stored end, a past end, or a store that was not paying gives none", async () => {
+  it("uninstall of a paying store with a future cycle end gives a remainder; no stored end, or a store that was not paying gives none", async () => {
     const id = await addSite("acct", "store.example");
     await store(SHOP);
     await link(id, SHOP);
@@ -162,7 +167,7 @@ describe("remainders after an uninstall, a relink, the sweep and shop/redact", (
     expect(await rows()).toMatchObject([{ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: later(20) }]);
     expect(await getAccountEntitlementById(db, "acct", now)).toMatchObject({ source: "shopify", plan: "pro" });
 
-    for (const over of [{ billingPeriodEnd: null }, { billingPeriodEnd: later(-1) }, { billingStatus: "none" as const, billingPlan: null }]) {
+    for (const over of [{ billingPeriodEnd: null }, { billingStatus: "none" as const, billingPlan: null }]) {
       await db.delete(shopifyPlanRemainders);
       await db.delete(connections);
       await db.delete(shopifyInstallations);

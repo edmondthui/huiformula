@@ -10,12 +10,12 @@ import {
   SHOPIFY_BILLING_STALE_MS,
 } from "@/lib/billing/shopify-billing";
 import { getAccountEntitlementById } from "@/lib/billing/entitlement";
-import { shopifyChargeFor, type Interval, type PlanId } from "@/lib/billing/plans";
+import { shopifyChargeFor, type Interval, type PlanId, type ShopifyReplacementBehavior } from "@/lib/billing/plans";
 import type { Email } from "@/lib/billing/notify";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, stripeEvents, subscriptions, user } from "@/lib/db/schema";
+import { connections, runs, shopifyCreatedCharges, shopifyInstallations, shopifyPlanRemainders, sites, stripeEvents, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeAppSubscription, type FakeShopify } from "../../helpers/fake-shopify";
 import { SHOPIFY_PENDING_HOLD_MS } from "@/lib/billing/shopify-charge";
@@ -450,7 +450,7 @@ describe("an approved downgrade keeps the paid tier to the end of its cycle", ()
     expect(await remainders()).toEqual([]);
   });
 
-  it("an active charge HUI has no pending id for keeps the paid time above it too, and clears the remainders below it", async () => {
+  it("an active charge HUI has no pending id for keeps the paid time above it too, and clears no remainder before it is billed", async () => {
     // Remainders left by uninstalled stores of the same account.
     const gone = { accountId: "acct", interval: "month" as const, endsAt: END };
     await db.insert(shopifyPlanRemainders).values([
@@ -462,15 +462,16 @@ describe("an approved downgrade keeps the paid tier to the end of its cycle", ()
     await setStored(paying("agency", "month", a.id));
     expect(await refresh()).toBe("active");
     expect(await stored()).toMatchObject({ billingPlan: "pro", billingSubscriptionId: c.id });
-    expect((await remainders()).map((r) => [r.shopDomain, r.plan]).sort()).toEqual([["gone-store.myshopify.com", "agency"], [SHOP, "agency"]]);
+    expect((await remainders()).map((r) => [r.shopDomain, r.plan]).sort()).toEqual([["gone-store-b.myshopify.com", "starter"], ["gone-store.myshopify.com", "agency"], [SHOP, "agency"]]);
   });
 
   it("a new charge at the remainder's level keeps it; one above it clears it", async () => {
     await approvedDowngrade();
     await refresh();
-    const approve = async (plan: PlanId, at: Date, replacementBehavior: string) => {
+    const approve = async (plan: PlanId, at: Date, replacementBehavior: ShopifyReplacementBehavior) => {
       const c = charge(fake, plan, "month", { status: "PENDING", currentPeriodEnd: null, replacementBehavior });
       await setStored({ billingPendingSubscriptionId: c.id, billingPendingCreatedAt: at });
+      await db.insert(shopifyCreatedCharges).values({ id: c.id, shopDomain: SHOP, plan, interval: "month", replacementBehavior });
       fake.approveAppSubscription(c.id, at);
       await refresh(at);
       expect(await stored()).toMatchObject({ billingPlan: plan, billingSubscriptionId: c.id, billingPendingSubscriptionId: null });

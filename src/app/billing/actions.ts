@@ -387,6 +387,7 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
         billingSubscriptionId: null,
         billingTest: false,
         billingCancelRequestedId: null,
+        billingBillsFrom: null,
         // Forgotten, so it holds no other store back; one created meanwhile is kept. Approved later, it is read as a new charge.
         ...(row.billingPendingSubscriptionId === pending ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}),
         // A read that started before the cancel must not store the old charge again (it would also clear the remainder).

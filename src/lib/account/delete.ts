@@ -21,6 +21,7 @@
  */
 import { and, eq, inArray, ne, notInArray, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
+import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import { cancelAndConfirm, clearCancelRequested, markCancelRequested, readShopifyCharge, SHOPIFY_PENDING_HOLD_MS, ShopifyChargeError } from "@/lib/billing/shopify-charge";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
@@ -237,15 +238,17 @@ async function ownShopsOf(tx: Tx | Db, siteIds: string[]): Promise<string[]> {
 
 /**
  * Account deletion only: cancels, by id and without proration, the active HUI charge of every store
- * whose installation the deletion drops (`ownShopsOf`, a disconnected store included). Each must be over (`cancelAndConfirm`), else `ShopifyCancelNotConfirmed` and nothing is
- * deleted. Each active charge's cancel is recorded first, as Cancel plan does: if the deletion stops
- * after it, the next read of the store still keeps the paid time. A store HUI was uninstalled from
- * has no charge left (Shopify ends it) and is not asked. A stored charge that is no longer active
- * may be frozen and resume, so it is cancelled too, best effort. A change the merchant hasn't
- * approved is left to expire (Shopify can't cancel it, ruling R23), but when one is on record Shopify
- * is asked first whether a charge HUI hasn't read yet is active: that one is cancelled as well. With
- * no answer, the deletion stops while the change is recent enough to have been approved
- * (`SHOPIFY_PENDING_HOLD_MS`, ruling R27); an older one blocks nothing.
+ * whose installation the deletion drops (`ownShopsOf`, a disconnected store included). Shopify is
+ * asked which charge is active in each, whatever HUI stored: a duplicate HUI stored as none, or a page
+ * approved since HUI last read the store, would otherwise bill on with no token left to cancel it.
+ * Whatever is active must be over (`cancelAndConfirm`), else `ShopifyCancelNotConfirmed` and nothing
+ * is deleted. A store that can't be read stops the deletion only while a charge may exist
+ * (`chargeMayExist`). The stored charge's cancel is recorded first, as Cancel plan does: if the
+ * deletion stops after it, the next read of the store still keeps the paid time.
+ *
+ * A store HUI was uninstalled from has no charge left (Shopify ends it) and is not asked. A stored
+ * charge that is no longer active may be frozen and resume, so it is cancelled too, best effort. A
+ * change the merchant hasn't approved is left to expire (Shopify can't cancel it, ruling R23).
  */
 async function cancelShopifyCharges(db: Db, siteIds: string[], fetchImpl: FetchLike | undefined): Promise<void> {
   const shops = await ownShopsOf(db, siteIds);
@@ -257,34 +260,65 @@ async function cancelShopifyCharges(db: Db, siteIds: string[], fetchImpl: FetchL
     .orderBy(shopifyInstallations.installedAt, shopifyInstallations.shopDomain);
   const deps = { fetch: fetchImpl };
   for (const row of rows) {
-    const { shopDomain, billingSubscriptionId: charge, billingPendingSubscriptionId: pending } = row;
+    const { shopDomain, billingSubscriptionId: charge } = row;
     const notConfirmed = new ShopifyCancelNotConfirmed(row.shopName || shopDomain);
-    if (pending && pending !== charge) {
-      const active = await activeChargeId(db, shopDomain, pending, deps);
-      const created = row.billingPendingCreatedAt?.getTime() ?? 0;
-      if (active === undefined && Date.now() - created < SHOPIFY_PENDING_HOLD_MS) throw notConfirmed;
-      if (active && active !== charge && (await cancelAndConfirm(db, shopDomain, active, { prorate: false }, deps)) !== "over") throw notConfirmed;
-    }
-    if (row.billingStatus !== "active") {
+    const active = await activeChargeId(db, row, deps);
+    if (active === undefined && chargeMayExist(row)) throw notConfirmed;
+    if (active && active !== charge && (await cancelAndConfirm(db, shopDomain, active, { prorate: false }, deps)) !== "over") throw notConfirmed;
+    if (row.billingStatus !== "active" && active !== charge) {
       if (charge) await cancelAndConfirm(db, shopDomain, charge, { prorate: false }, deps);
       continue;
     }
-    if (!charge || !(await markCancelRequested(db, shopDomain, charge))) throw notConfirmed;
+    if (!charge) {
+      if (row.billingStatus === "active") throw notConfirmed;
+      continue;
+    }
+    if (!(await markCancelRequested(db, shopDomain, charge))) throw notConfirmed;
     const cancelled = await cancelAndConfirm(db, shopDomain, charge, { prorate: false }, deps);
     if (cancelled === "refused") await clearCancelRequested(db, shopDomain, charge);
     if (cancelled !== "over") throw notConfirmed;
   }
 }
 
+/**
+ * Whether the store may hold a live HUI charge when Shopify can't be asked: one is stored as active,
+ * a charge HUI created was still open to approval within `SHOPIFY_PENDING_HOLD_MS` (ruling R27), a
+ * cancel was asked for and never confirmed, or a duplicate isn't known to have ended. Anything else
+ * must not block a deletion for good.
+ */
+function chargeMayExist(row: typeof shopifyInstallations.$inferSelect): boolean {
+  const pending = row.billingPendingSubscriptionId !== null && Date.now() - (row.billingPendingCreatedAt?.getTime() ?? 0) < SHOPIFY_PENDING_HOLD_MS;
+  return row.billingStatus === "active" || pending || row.billingCancelRequestedId !== null || row.billingDuplicateId !== null;
+}
+
 /** The store's active HUI charge by Shopify's answer now; null when there is none, undefined when Shopify can't be asked. */
-async function activeChargeId(db: Db, shopDomain: string, pendingId: string, deps: { fetch?: FetchLike }): Promise<string | null | undefined> {
+async function activeChargeId(db: Db, row: typeof shopifyInstallations.$inferSelect, deps: { fetch?: FetchLike }): Promise<string | null | undefined> {
   try {
-    const { subject } = await readShopifyCharge(db, shopDomain, { ...deps, statusOf: pendingId });
-    return subject?.activeId;
+    // Asked about by id, a test charge counts too, whatever kind of store this is now.
+    const statusOf = row.billingPendingSubscriptionId ?? row.billingSubscriptionId;
+    const { charge, subject } = await readShopifyCharge(db, row.shopDomain, { ...deps, statusOf });
+    return subject ? subject.activeId : (charge?.id ?? null);
   } catch (err) {
     if (!(err instanceof ShopifyChargeError)) throw err;
     return undefined;
   }
+}
+
+/**
+ * Site removal only: what Shopify says about the store live-linked to `siteId`, read again and
+ * stored, so a charge HUI hadn't read shows on the Billing page, where it can be cancelled, and a
+ * duplicate is cancelled by the read itself. `unchecked`: Shopify can't be asked, or the duplicate's
+ * cancel failed, while a charge may exist (`chargeMayExist`).
+ */
+async function storeChargeNow(db: Db, siteId: string, fetchImpl: FetchLike | undefined): Promise<"none" | "unchecked"> {
+  const [link] = await db.select({ shop: connections.shopDomain }).from(connections).where(and(eq(connections.siteId, siteId), liveShopifyLink()));
+  if (!link?.shop) return "none";
+  const installed = async () =>
+    (await db.select().from(shopifyInstallations).where(and(eq(shopifyInstallations.shopDomain, link.shop!), ne(shopifyInstallations.status, "uninstalled"))))[0];
+  if (!(await installed())) return "none";
+  const answer = await refreshShopifyBilling(db, link.shop, { fetch: fetchImpl, maxAgeMs: 0, planChanged: true });
+  const row = await installed();
+  return row && (answer === "unknown" ? chargeMayExist(row) : row.billingDuplicateId !== null) ? "unchecked" : "none";
 }
 
 /** Whether the store live-linked to `siteId` holds an active HUI charge. With `lock`, its installation row stays locked. */
@@ -330,20 +364,21 @@ async function dropUnreferencedShopifyInstallations(tx: Tx, shops: string[]): Pr
   await tx.delete(shopifyInstallations).where(inArray(shopifyInstallations.shopDomain, toDelete));
 }
 
-export type DeleteSiteResult = { deleted: true; gscTokensRevoked: number } | { deleted: false; reason: "not_found" | "busy" | "store_billed" };
+export type DeleteSiteResult = { deleted: true; gscTokensRevoked: number } | { deleted: false; reason: "not_found" | "busy" | "store_billed" | "store_unchecked" };
 
 /**
  * Removes one site from its owner's account: revokes its Search Console token at Google (unless
  * another site uses the same Google account) and deletes the site and everything hanging off it.
  * A Shopify store whose only connection row was this site's loses its installation (tokens) and
- * webhook ids too; nothing is sent to Shopify.
+ * webhook ids too; nothing in the store changes.
  * Refused while one of its runs is queued or running, so no worker writes to rows being deleted, and
  * while its store holds a live HUI charge (`store_billed`, ruling R20): without the store's tokens
- * HUI could not cancel it any more.
+ * HUI could not cancel it any more. Shopify is asked first, whatever HUI stored; when it can't be
+ * asked and a charge may exist, refused too (`store_unchecked`).
  *
  * Ownership: deletes `siteId` only when `userId` owns it. Callers must pass the signed-in user's own id.
  */
-export async function deleteSite(db: Db, userId: string, siteId: string, deps: Pick<DeleteAccountDeps, "fetch"> = {}): Promise<DeleteSiteResult> {
+export async function deleteSite(db: Db, userId: string, siteId: string, deps: Pick<DeleteAccountDeps, "fetch" | "shopifyFetch"> = {}): Promise<DeleteSiteResult> {
   const [site] = await db.select({ id: sites.id }).from(sites).where(and(eq(sites.id, siteId), eq(sites.accountId, userId)));
   if (!site) return { deleted: false, reason: "not_found" };
   const [active] = await db
@@ -353,6 +388,9 @@ export async function deleteSite(db: Db, userId: string, siteId: string, deps: P
     .limit(1);
   if (active) return { deleted: false, reason: "busy" };
   if (await storeHoldsCharge(db, siteId)) return { deleted: false, reason: "store_billed" };
+  const unchecked = (await storeChargeNow(db, siteId, deps.shopifyFetch)) === "unchecked";
+  if (await storeHoldsCharge(db, siteId)) return { deleted: false, reason: "store_billed" };
+  if (unchecked) return { deleted: false, reason: "store_unchecked" };
   const gscTokensRevoked = await revokeGscTokens(db, [siteId], deps.fetch ?? fetch, "site removal");
   const refused = await db.transaction(async (tx): Promise<"busy" | "store_billed" | null> => {
     // The account's charge lock, then the store's row: a charge being created or stored finishes first.

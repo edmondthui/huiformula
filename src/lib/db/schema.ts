@@ -1,4 +1,5 @@
 import {
+  foreignKey,
   type AnyPgColumn,
   bigint,
   boolean,
@@ -15,7 +16,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 import type { PageSnapshot } from "@/lib/crawl/types";
-import type { Interval, PlanId } from "@/lib/billing/plans";
+import type { Interval, PlanId, ShopifyReplacementBehavior } from "@/lib/billing/plans";
 import type { ProviderId } from "@/lib/ai/providers";
 import type { Intent, TopicKind, TopicStatus } from "@/lib/topics/types";
 import type { ArticleStatus } from "@/lib/articles/types";
@@ -525,8 +526,45 @@ export const shopifyInstallations = pgTable("shopify_installations", {
    * interrupted cancel didn't write is kept. Never set for a duplicate store's charge.
    */
   billingCancelRequestedId: text("billing_cancel_requested_id"),
+  /**
+   * When Shopify first bills the active charge, when that was later than its approval (it waits for
+   * the charge it replaced to run out); null when it was billed on approval. Until then the charge
+   * gives no tier.
+   */
+  billingBillsFrom: timestamp("billing_bills_from", { withTimezone: true }),
+  /**
+   * The id of a duplicate charge (stored as none) HUI has not seen end yet: cleared when its cancel
+   * is accepted, or when a later read doesn't find it active.
+   */
+  billingDuplicateId: text("billing_duplicate_id"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Every charge HUI created in a store. Shopify fixes how a charge replaces another when its approval
+ * page is made, and several pages can be open at once, so this is what says when a charge approved
+ * later is first billed. Grants nothing. Deleted when HUI is uninstalled (Shopify ends the charges)
+ * and with the installation.
+ */
+export const shopifyCreatedCharges = pgTable(
+  "shopify_created_charges",
+  {
+    /** The `AppSubscription` id. */
+    id: text("id").primaryKey(),
+    shopDomain: text("shop_domain").notNull(),
+    plan: text("plan").$type<PlanId>().notNull(),
+    interval: text("interval").$type<Interval>().notNull(),
+    replacementBehavior: text("replacement_behavior").$type<ShopifyReplacementBehavior>().notNull(),
+    /** The store's active charge when the page was made, the one it was meant to replace; null when it had none. */
+    replacesId: text("replaces_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("shopify_created_charges_shop_idx").on(t.shopDomain),
+    // Named: the generated name is longer than Postgres keeps.
+    foreignKey({ name: "shopify_created_charges_shop_fk", columns: [t.shopDomain], foreignColumns: [shopifyInstallations.shopDomain] }).onDelete("cascade"),
+  ],
+);
 
 /**
  * Time left on a Shopify plan that was paid for: after its store was uninstalled, after Cancel

@@ -1,5 +1,5 @@
 {
-  "id": "2d5e4db4-6f1b-49fa-bb8d-2843fae27a7e",
+  "id": "578921ea-64bb-4ddd-bcc9-f2de86b7ed4b",
   "prevId": "8ad46f7b-61d8-4163-b12a-950355bb1b09",
   "version": "7",
   "dialect": "postgresql",
@@ -2727,6 +2727,92 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.shopify_created_charges": {
+      "name": "shopify_created_charges",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "shop_domain": {
+          "name": "shop_domain",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "plan": {
+          "name": "plan",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "interval": {
+          "name": "interval",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "replacement_behavior": {
+          "name": "replacement_behavior",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "replaces_id": {
+          "name": "replaces_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "shopify_created_charges_shop_idx": {
+          "name": "shopify_created_charges_shop_idx",
+          "columns": [
+            {
+              "expression": "shop_domain",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "shopify_created_charges_shop_fk": {
+          "name": "shopify_created_charges_shop_fk",
+          "tableFrom": "shopify_created_charges",
+          "tableTo": "shopify_installations",
+          "columnsFrom": [
+            "shop_domain"
+          ],
+          "columnsTo": [
+            "shop_domain"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.shopify_installations": {
       "name": "shopify_installations",
       "schema": "",
@@ -2880,6 +2966,18 @@
         },
         "billing_cancel_requested_id": {
           "name": "billing_cancel_requested_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "billing_bills_from": {
+          "name": "billing_bills_from",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "billing_duplicate_id": {
+          "name": "billing_duplicate_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false

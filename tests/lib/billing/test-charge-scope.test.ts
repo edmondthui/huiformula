@@ -21,7 +21,7 @@ import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import { addSite } from "@/lib/dashboard/add-site";
 import { isSiteEntitled } from "@/lib/daily/entitlement";
 import type { Db } from "@/lib/db/client";
-import { connections, runs, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
+import { connections, runs, shopifyCreatedCharges, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 
@@ -309,7 +309,8 @@ describe("the duplicate check of a read", () => {
     const shop = await store(REAL, false, paying("pro", true));
     await enforceSiteLimit(db, "acct");
     expect(await active()).toEqual([shop]);
-    charge(REAL, "pro", "month", false);
+    const real = charge(REAL, "pro", "month", false);
+    await db.insert(shopifyCreatedCharges).values({ id: real.id, shopDomain: REAL, plan: "pro", interval: "month", replacementBehavior: "STANDARD" });
     expect(await refresh(REAL)).toBe("active");
     expect(await active()).toEqual([old, shop].sort());
   });

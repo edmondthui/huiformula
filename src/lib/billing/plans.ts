@@ -91,6 +91,9 @@ export type ShopifyChargeInterval = "EVERY_30_DAYS" | "ANNUAL";
 
 const CHARGE_INTERVAL: Record<Interval, ShopifyChargeInterval> = { month: "EVERY_30_DAYS", year: "ANNUAL" };
 
+/** The Billing API's `AppSubscriptionReplacementBehavior`. */
+export type ShopifyReplacementBehavior = "STANDARD" | "APPLY_IMMEDIATELY" | "APPLY_ON_NEXT_BILLING_CYCLE";
+
 /** A tier and how often it is billed; the interval is null when Shopify's answer had none HUI knows. */
 export type PlanLevel = { plan: PlanId; interval: Interval | null };
 
@@ -104,6 +107,21 @@ export function isShopifyDowngrade(from: PlanLevel, to: PlanLevel): boolean {
   return from.interval === "year" && to.interval === "month";
 }
 
+/**
+ * Whether Shopify waits for the end of `from`'s cycle before it bills `to` (shopify.dev):
+ * `APPLY_ON_NEXT_BILLING_CYCLE` always, `APPLY_IMMEDIATELY` never, `STANDARD` from an annual plan to
+ * any 30-day one and to a cheaper annual one.
+ */
+export function shopifyDefers(behavior: ShopifyReplacementBehavior, from: PlanLevel, to: PlanLevel): boolean {
+  if (behavior !== "STANDARD") return behavior === "APPLY_ON_NEXT_BILLING_CYCLE";
+  return from.interval === "year" && (to.interval !== "year" || PLANS[to.plan].annualCents < PLANS[from.plan].annualCents);
+}
+
+/** Whether Shopify hasn't billed the store's active charge yet at `now`. */
+export function billsLater(row: { billingBillsFrom: Date | null }, now: Date): boolean {
+  return row.billingBillsFrom !== null && row.billingBillsFrom.getTime() > now.getTime();
+}
+
 /** Subscription statuses that grant paid access (`past_due` = Stripe is still retrying the card). */
 export const ACCESS_STATUSES = ["active", "trialing", "past_due"] as const;
 
@@ -113,23 +131,28 @@ export type ShopifyPlanState = {
   live: PlanLevel | null;
   /** The store's unexpired remainder: paid time left. */
   kept: PlanLevel | null;
+  /** True while Shopify hasn't billed the live charge yet (it waits for the charge it replaced to run out). */
+  unbilled?: boolean;
 };
 
 /** What choosing a plan does (`shopifyPlanMove`). */
 export type ShopifyPlanMove =
   /** Already the store's charge. */
   | { when: "current" }
-  /** Already the lower plan a waiting downgrade moves to. */
+  /** Already the plan a waiting change moves to. */
   | { when: "scheduled" }
   /** Starts when the paid cycle ends; until then the account keeps `keeps`. */
   | { when: "cycle_end"; behavior: "APPLY_ON_NEXT_BILLING_CYCLE"; keeps: PlanId }
   /** Refused: the change to `to` already waits for the paid time to end. */
-  | { when: "locked"; to: PlanId }
+  | { when: "locked"; to: PlanLevel; from: PlanLevel }
   /** Starts, and is charged, on approval. `forfeits`: the tier whose paid time left is not credited. */
   | { when: "now"; behavior: "STANDARD" | "APPLY_IMMEDIATELY"; forfeits: PlanId | null };
 
-/** Why a change waits (`locked`): what the server answers and the picker shows. */
-export const shopifyPlanLockedMessage = (to: PlanId, date: string) => `Your plan changes to ${PLANS[to].name} on ${date}. You can choose another plan then.`;
+/** Why a change waits (`locked`): what the server answers and the picker shows. Names the interval when only that changes. */
+export const shopifyPlanLockedMessage = ({ from, to }: { from: PlanLevel; to: PlanLevel }, date: string) => {
+  const billed = from.plan === to.plan && to.interval ? `, billed ${to.interval === "year" ? "annually" : "monthly"}` : "";
+  return `Your plan changes to ${PLANS[to.plan].name} on ${date}${billed}. You can choose another plan then.`;
+};
 
 const sameLevel = (a: PlanLevel, b: PlanLevel) => a.plan === b.plan && a.interval === b.interval;
 
@@ -142,20 +165,26 @@ const sameLevel = (a: PlanLevel, b: PlanLevel) => a.plan === b.plan && a.interva
  * R26). Shopify would start it at the end of the live charge's own period, counted from its approval:
  * inside the paid time, or after it, with the plan unpaid in between.
  *
+ * A live charge Shopify hasn't billed yet (`unbilled`) waits too, whatever its tier (an old page
+ * approved late can be a higher one). With no paid time left beside it, nothing is paid for now, so
+ * any other plan starts now.
+ *
  * Shopify's `STANDARD` defers annual to 30-day at any price, so a higher tier from annual to
  * monthly asks for `APPLY_IMMEDIATELY` (the unused annual value is subtracted, any excess credited).
  */
-export function shopifyPlanMove({ live, kept }: ShopifyPlanState, target: { plan: PlanId; interval: Interval }): ShopifyPlanMove {
+export function shopifyPlanMove({ live, kept, unbilled = false }: ShopifyPlanState, target: { plan: PlanId; interval: Interval }): ShopifyPlanMove {
   if (!live) return { when: "now", behavior: "STANDARD", forfeits: kept && isShopifyDowngrade(target, kept) ? kept.plan : null };
-  const waiting = kept !== null && isShopifyDowngrade(kept, live);
-  if (sameLevel(live, target)) return { when: waiting ? "scheduled" : "current" };
+  const waiting = kept !== null && (unbilled || isShopifyDowngrade(kept, live));
+  if (sameLevel(live, target)) return { when: waiting || unbilled ? "scheduled" : "current" };
+  // Never a behavior under which Shopify would wait for the live charge's cycle.
+  const now = shopifyDefers("STANDARD", live, target) ? "APPLY_IMMEDIATELY" : "STANDARD";
+  if (unbilled && !kept) return { when: "now", behavior: now, forfeits: null };
   const baseline = waiting ? kept : live;
   if (sameLevel(baseline, target) || isShopifyDowngrade(baseline, target)) {
-    if (waiting) return { when: "locked", to: live.plan };
+    if (waiting) return { when: "locked", to: live, from: baseline };
     return { when: "cycle_end", behavior: "APPLY_ON_NEXT_BILLING_CYCLE", keeps: live.plan };
   }
-  const fromAnnual = live.interval === "year" || baseline.interval === "year";
-  return { when: "now", behavior: fromAnnual && target.interval === "month" ? "APPLY_IMMEDIATELY" : "STANDARD", forfeits: kept?.plan ?? null };
+  return { when: "now", behavior: baseline.interval === "year" && target.interval === "month" ? "APPLY_IMMEDIATELY" : now, forfeits: kept?.plan ?? null };
 }
 
 function chargeName(plan: PlanId, interval: Interval): string {

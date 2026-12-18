@@ -466,7 +466,7 @@ async function storePlan(db: Db, siteId: string, shopDomain: string): Promise<Sh
       billingShopName: billing.shopName || billing.shopDomain || "another store",
       test: billing.test,
       ...(own && billing.source === "remainder" && !shopify.others.some((o) => o.source === "store" && o.shopDomain === shopDomain) ? { paidTimeOnly: true } : {}),
-      ...(own && shopify.changesTo ? { paidUntil: shopify.changesTo.on } : {}),
+      ...(own && shopify.changesTo ? { paidUntil: billing.endsAt ?? shopify.changesTo.on } : {}),
     };
   }
   // The rule the writes themselves follow.

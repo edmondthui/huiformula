@@ -677,10 +677,22 @@ describe("Shopify connection actions", () => {
       await expect(removeSite(siteId, {}, confirmShop())).rejects.toThrow("REDIRECT:/dashboard");
       expect(await db.select().from(sites).where(eq(sites.id, siteId))).toHaveLength(0);
       expect(await db.select().from(connections).where(eq(connections.shopDomain, SHOP))).toHaveLength(0);
-      // HUI asked Shopify nothing (no write, no uninstall). With no link left anywhere, the
+      // HUI only asked Shopify whether a charge is active (no write, no uninstall). With no link left anywhere, the
       // installation and its tokens go: opening the app from Shopify admin installs it afresh.
-      expect(shop.calls).toHaveLength(0);
+      expect(shop.calls.map((c) => c.operation)).toEqual(["HuiAppSubscriptions"]);
       expect(await db.select().from(shopifyInstallations)).toHaveLength(0);
+    });
+
+    it("Shopify can't say whether a waiting charge was approved: the site stays, with the reason", async () => {
+      await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: new Date(Date.now() + 86_400_000) });
+      await db.update(shopifyInstallations).set({ billingPendingSubscriptionId: "gid://shopify/AppSubscription/9", billingPendingCreatedAt: new Date() });
+      shop.store.graphqlStatuses = [503, 503, 503];
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+      expect(await removeSite(siteId, {}, confirmShop())).toEqual({
+        error: "HUI couldn't check with Shopify whether this store still has a charge. Nothing was removed. Try again in a minute.",
+      });
+      expect(await db.select().from(sites).where(eq(sites.id, siteId))).toHaveLength(1);
     });
 
     it("a Shopify-only merchant whose store has no plan can't remove it", async () => {

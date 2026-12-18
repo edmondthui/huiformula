@@ -104,7 +104,7 @@ export function PlanPicker(props: PlanPickerProps) {
   const confirmPause = shopify && !onTest && pauseWarning !== null && plan === "agency";
   // Another change already waits for the paid time to end: the server refuses these too (ruling R26).
   const isLocked = (id: PlanId) => shopify && change !== null && shopifyPlanMove(change, { plan: id, interval }).when === "locked";
-  const anyLocked = plans.some((p) => isLocked(p.id));
+  const lock = shopify && change ? plans.map((p) => shopifyPlanMove(change, { plan: p.id, interval })).find((m) => m.when === "locked") : undefined;
   const button = shopify ? "Continue to Shopify" : current ? "Change plan" : "Continue to checkout";
 
   return (
@@ -186,8 +186,8 @@ export function PlanPicker(props: PlanPickerProps) {
       ) : null}
 
       <div className="space-y-2">
-        {anyLocked && change?.live && change.keptUntil ? (
-          <p className={NOTE}>{shopifyPlanLockedMessage(change.live.plan, change.keptUntil)}</p>
+        {lock?.when === "locked" && change?.keptUntil ? (
+          <p className={NOTE}>{shopifyPlanLockedMessage(lock, change.keptUntil)}</p>
         ) : shopify && changesTo ? (
           <p className={NOTE}>Your plan changes to {PLANS[changesTo.plan].name} on {changesTo.date}. Choosing another plan replaces that change.</p>
         ) : null}

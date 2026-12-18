@@ -12,7 +12,7 @@
 import { and, count, eq, gt, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
+import { connections, shopifyCreatedCharges, shopifyInstallations, sites } from "@/lib/db/schema";
 import { isShopDomain } from "@/lib/connectors/shopify-oauth";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { shopifyStoreClient } from "@/lib/connectors/shopify-tokens";
@@ -306,7 +306,8 @@ type Outcome = { ok: true; result: ShopifyChargeResult } | { ok: false; error: u
  * When the charge starts follows `shopifyPlanMove`: at or below what the store has paid for, at the
  * next billing cycle; above it, now. A development store's charge is a test charge.
  * Every created charge (a first one too) records its subscription id and creation time as pending,
- * over an earlier one. HUI never cancels an unapproved charge (Shopify refuses to, and it bills
+ * over an earlier one, and gets its own row in `shopify_created_charges` (its plan, how it replaces
+ * another and the charge it was meant to replace), so a page approved late is read right. HUI never cancels an unapproved charge (Shopify refuses to, and it bills
  * nothing and expires, ruling R23). Choosing the plan the store is already charged for (the lower one
  * of a waiting downgrade included) changes nothing: `{ kept }` while a change waits for approval,
  * else refused. While an approved change waits for the paid time to end, every other change at or
@@ -394,7 +395,7 @@ export async function createShopifyCharge(
       if (!unapproved) return fail(new ShopifyChargeError("refused", scheduled ?? SHOPIFY_CURRENT_PLAN_MESSAGE));
       return { ok: true, result: { kept: plan, message: scheduled ? `${scheduled} ${UNAPPROVED_EXPIRES}` : shopifyPlanKeptMessage(plan) } };
     }
-    if (move.when === "locked") return fail(new ShopifyChargeError("refused", state.keptUntil ? shopifyPlanLockedMessage(move.to, formatDay(state.keptUntil)) : undefined));
+    if (move.when === "locked") return fail(new ShopifyChargeError("refused", state.keptUntil ? shopifyPlanLockedMessage(move, formatDay(state.keptUntil)) : undefined));
 
     if (plan === "agency" && args.confirmPause !== true) {
       const [{ n }] = await t
@@ -438,6 +439,18 @@ export async function createShopifyCharge(
       .update(shopifyInstallations)
       .set({ billingPendingSubscriptionId: created.id, billingPendingCreatedAt: now, updatedAt: new Date() })
       .where(eq(shopifyInstallations.shopDomain, shopDomain));
+    await t
+      .insert(shopifyCreatedCharges)
+      .values({
+        id: created.id,
+        shopDomain,
+        plan,
+        interval,
+        replacementBehavior: move.behavior,
+        replacesId: row.billingStatus === "active" ? row.billingSubscriptionId : null,
+        createdAt: now,
+      })
+      .onConflictDoNothing();
     return { ok: true, result: { confirmationUrl: created.confirmationUrl } };
   });
 

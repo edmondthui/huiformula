@@ -297,9 +297,11 @@ describe("deleteAccount cancels the HUI charges of the account's Shopify stores"
     });
 
     it("past the two days it can be approved in, it blocks nothing", async () => {
-      await pending(new Date(Date.now() - 49 * 3_600_000));
+      const a = await pending(new Date(Date.now() - 49 * 3_600_000));
+      a.status = "EXPIRED";
       shop.store.graphqlStatuses = [503, 503, 503];
       expect((await remove()).deleted).toBe(true);
+      expect(shop.graphqlCalls().length).toBeGreaterThan(0);
       expect(cancels(shop)).toEqual([]);
     });
   });
@@ -308,13 +310,14 @@ describe("deleteAccount cancels the HUI charges of the account's Shopify stores"
     await seedUser("alice");
     const a = await store(shop);
     const fetchImpl = google();
-    shop.store.graphqlStatuses = [503, 503];
+    shop.store.userErrors.HuiAppSubscriptionCancel = [{ field: ["id"], message: "no" }];
     const err = await deleteAccount(db, "alice", { fetch: fetchImpl, stripe: null, shopifyFetch: net }).then(() => null, (e: Error) => e);
     expect(err).toMatchObject({ name: "ShopifyCancelNotConfirmed", store: "Store A" });
     expect(await db.select().from(user)).toHaveLength(1);
     expect(await db.select().from(shopifyInstallations)).toHaveLength(1);
     expect(shop.appSubscription(a.id)!.status).toBe("ACTIVE");
     expect(fetchImpl).not.toHaveBeenCalled();
+    shop.store.userErrors = {};
     expect((await remove()).deleted).toBe(true);
     expect(shop.appSubscription(a.id)!.status).toBe("CANCELLED");
   });
@@ -353,11 +356,108 @@ describe("deleteAccount cancels the HUI charges of the account's Shopify stores"
     expect(shop.appSubscription(a.id)!.status).toBe("ACTIVE");
   });
 
-  it("a store with no charge is not asked anything", async () => {
-    await seedUser("alice");
-    await store(shop, "alice", { billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null, billingSubscriptionId: null });
-    expect((await remove()).deleted).toBe(true);
-    expect(shop.calls).toHaveLength(0);
+  describe("a store HUI has stored as having no charge", () => {
+    const NONE = { billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null, billingSubscriptionId: null } as const;
+    beforeEach(async () => {
+      await seedUser("alice");
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+    });
+
+    it("is asked, and with nothing active nothing is cancelled", async () => {
+      (await store(shop, "alice", NONE)).status = "CANCELLED";
+      expect((await remove()).deleted).toBe(true);
+      expect(shop.graphqlCalls()).toHaveLength(1);
+      expect(cancels(shop)).toEqual([]);
+    });
+
+    it("a charge Shopify says is active is cancelled, whatever HUI stored", async () => {
+      const a = await store(shop, "alice", NONE);
+      expect((await remove()).deleted).toBe(true);
+      expect(cancels(shop)).toEqual([{ id: a.id, prorate: false }]);
+      expect(a.status).toBe("CANCELLED");
+    });
+
+    it("that cancel not confirmed stops the deletion", async () => {
+      const a = await store(shop, "alice", NONE);
+      shop.store.userErrors.HuiAppSubscriptionCancel = [{ field: ["id"], message: "no" }];
+      await expect(remove()).rejects.toMatchObject({ name: "ShopifyCancelNotConfirmed", store: "Store A" });
+      expect(a.status).toBe("ACTIVE");
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(1);
+    });
+
+    it("can't be read and nothing says a charge may exist: it never blocks", async () => {
+      (await store(shop, "alice", { ...NONE, status: "error" })).status = "CANCELLED";
+      expect((await remove()).deleted).toBe(true);
+    });
+
+    it.each([
+      ["a cancel that was never confirmed", { billingCancelRequestedId: "gid://shopify/AppSubscription/8" }],
+      ["a duplicate charge HUI has not seen end", { billingDuplicateId: "gid://shopify/AppSubscription/8" }],
+    ])("can't be read and %s is on record: nothing is deleted", async (_what, over) => {
+      await store(shop, "alice", { ...NONE, ...over });
+      shop.store.graphqlStatuses = [503, 503, 503];
+      await expect(remove()).rejects.toMatchObject({ name: "ShopifyCancelNotConfirmed" });
+      expect(await db.select().from(user)).toHaveLength(1);
+      shop.store.graphqlStatuses = [];
+      expect((await remove()).deleted).toBe(true);
+    });
+
+    it("a duplicate HUI could not cancel is cancelled before the tokens go", async () => {
+      await store(shopB);
+      const a = await store(shop, "alice", NONE);
+      shop.store.userErrors.HuiAppSubscriptionCancel = [{ field: ["id"], message: "no" }];
+      await refreshShopifyBilling(db, SHOP, { fetch: net, maxAgeMs: 0, planChanged: true, sendEmail: async () => undefined });
+      expect((await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, SHOP)))[0]).toMatchObject({ billingStatus: "none", billingDuplicateId: a.id });
+      shop.store.userErrors = {};
+      expect((await remove()).deleted).toBe(true);
+      expect(a.status).toBe("CANCELLED");
+    });
+  });
+
+  describe("deleteSite", () => {
+    const NONE = { billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null, billingSubscriptionId: null } as const;
+    const removeSite = async () => {
+      await db.update(runs).set({ status: "succeeded" });
+      const [site] = await db.select().from(sites).where(eq(sites.domain, SHOP));
+      return deleteSite(db, "alice", site.id, { fetch: google(), shopifyFetch: net });
+    };
+    beforeEach(async () => {
+      await seedUser("alice");
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    });
+
+    it("a charge HUI hasn't read is stored, and the site is refused until the plan is cancelled", async () => {
+      const a = await store(shop, "alice", NONE);
+      expect(await removeSite()).toEqual({ deleted: false, reason: "store_billed" });
+      // Stored now, so the Billing page shows it and can cancel it.
+      expect((await db.select().from(shopifyInstallations))[0]).toMatchObject({ billingStatus: "active", billingPlan: "pro", billingSubscriptionId: a.id });
+      expect(cancels(shop)).toEqual([]);
+    });
+
+    it("no charge in Shopify: the site goes", async () => {
+      (await store(shop, "alice", NONE)).status = "CANCELLED";
+      expect((await removeSite()).deleted).toBe(true);
+    });
+
+    it("a duplicate is cancelled first; while Shopify refuses, the site stays", async () => {
+      await store(shopB);
+      const a = await store(shop, "alice", NONE);
+      shop.store.userErrors.HuiAppSubscriptionCancel = [{ field: ["id"], message: "no" }];
+      expect(await removeSite()).toEqual({ deleted: false, reason: "store_unchecked" });
+      shop.store.userErrors = {};
+      expect((await removeSite()).deleted).toBe(true);
+      expect(a.status).toBe("CANCELLED");
+    });
+
+    it("can't be read: refused only when a charge may exist", async () => {
+      await store(shop, "alice", { ...NONE, billingPendingSubscriptionId: "gid://shopify/AppSubscription/9", billingPendingCreatedAt: new Date() });
+      shop.store.graphqlStatuses = [503, 503, 503];
+      expect(await removeSite()).toEqual({ deleted: false, reason: "store_unchecked" });
+      await db.update(shopifyInstallations).set({ billingPendingCreatedAt: new Date(Date.now() - 49 * 3_600_000), billingAttemptedAt: null });
+      shop.store.graphqlStatuses = [503, 503, 503];
+      expect((await removeSite()).deleted).toBe(true);
+    });
   });
 
   it("a stopped charge that could resume (frozen) is cancelled when Shopify allows it, and never blocks", async () => {

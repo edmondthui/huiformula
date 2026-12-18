@@ -22,12 +22,12 @@ import { and, eq, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
 import { afterShopifyLinkChange, type StartAudit } from "@/lib/billing/shopify-billing";
 import { enforceSiteLimit } from "@/lib/billing/site-limit";
-import { clearRemaindersForLink, grantRemainder, remainderFromStored } from "@/lib/billing/shopify-remainder";
+import { clearRemaindersForLink, grantRemainder, remainderFromStored, rolledCycleEnd } from "@/lib/billing/shopify-remainder";
 import { safeFetch, type FetchLike } from "@/lib/crawl/safe-fetch";
 import { asciiHostName } from "@/lib/crawl/url";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, sites } from "@/lib/db/schema";
+import { connections, shopifyCreatedCharges, shopifyInstallations, sites } from "@/lib/db/schema";
 import { keepAllowedAutoTypes } from "./connections";
 import { shopifyCapabilities } from "./shopify";
 import { shopifyClient } from "./shopify-client";
@@ -343,9 +343,11 @@ function liveLinkAccount(t: Db, shop: string) {
 
 /**
  * The app was removed in Shopify admin: both tokens wiped, plan cleared, the linked site
- * disconnected. When the store's stored charge was active with a cycle end ahead (at most
- * `REMAINDER_MAX_MS`), the account of its live link keeps that plan as a remainder to that end
- * (`grantRemainder`, which keeps a better one). A store installed again after `at` (or in any state but uninstalled) is left
+ * disconnected, and the charges HUI created there forgotten (Shopify ends them). When the store's stored
+ * charge was active with a cycle end ahead (at most `REMAINDER_MAX_MS`), the account of its live link
+ * keeps that plan as a remainder to that end (`grantRemainder`, which keeps a better one). A stored end
+ * that has passed is rolled forward first (`rolledCycleEnd`): Shopify renewed the charge since HUI last
+ * read it. Not when a cancel of that charge was asked for, since it may have ended before the renewal. A store installed again after `at` (or in any state but uninstalled) is left
  * alone. For a store already marked uninstalled the installation row is not written again, but
  * any of its connections still not disconnected are disconnected now: an earlier call that
  * failed after wiping the tokens is finished by the next one. `onlyIf` limits it to the
@@ -387,8 +389,10 @@ export async function markUninstalled(
       // Shopify cancels the charge on an uninstall and credits nothing, so the account keeps the
       // store's plan to the cycle end HUI stored at its last Admin API read (spec D4). Only for the
       // account still linked under the lock it holds; nothing is asked of Shopify.
+      const cancelled = row.billingCancelRequestedId !== null && row.billingCancelRequestedId === row.billingSubscriptionId;
+      const end = cancelled ? row.billingPeriodEnd : rolledCycleEnd(row.billingPeriodEnd, row.billingInterval, now);
       const [still] = owner ? await liveLinkAccount(t, domain) : [];
-      const kept = still && still.accountId === owner?.accountId ? remainderFromStored(row, now) : null;
+      const kept = still && still.accountId === owner?.accountId ? remainderFromStored({ ...row, billingPeriodEnd: end }, now) : null;
       if (still && kept) await grantRemainder(t, { accountId: still.accountId, shopDomain: domain, shopName: row.shopName, ...kept }, now);
       await t
         .update(shopifyInstallations)
@@ -402,10 +406,16 @@ export async function markUninstalled(
           billingPlan: null,
           // The paid time is settled here; an interrupted Cancel plan has nothing left to grant.
           billingCancelRequestedId: null,
+          billingBillsFrom: null,
+          billingDuplicateId: null,
+          // A page never approved died with the app: after a reinstall it must hold no other store back.
+          billingPendingSubscriptionId: null,
+          billingPendingCreatedAt: null,
           uninstalledAt: at,
           updatedAt: new Date(),
         })
         .where(eq(shopifyInstallations.shopDomain, domain));
+      await t.delete(shopifyCreatedCharges).where(eq(shopifyCreatedCharges.shopDomain, domain));
     }
     // Only a store that is uninstalled now has its links cut, so a reinstall (active or error)
     // keeps its connection. A store already uninstalled whose link is still live (an earlier call

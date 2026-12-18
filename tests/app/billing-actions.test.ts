@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { billingCustomers, connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
+import { billingCustomers, connections, shopifyCreatedCharges, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import { getAccountEntitlementById } from "@/lib/billing/entitlement";
 import { linkShopifyStore, markUninstalled, unlinkShopifyStore } from "@/lib/connectors/shopify-installation";
@@ -1379,6 +1379,7 @@ describe("Cancel plan and a duplicate charge's cancel (spec D4, D1)", () => {
     await db.update(shopifyInstallations).set({ billingCancelRequestedId: old.id });
     old.status = "CANCELLED";
     const next = shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", currentPeriodEnd: end.toISOString() });
+    await db.insert(shopifyCreatedCharges).values({ id: next.id, shopDomain: SHOP, plan: "agency", interval: "month", replacementBehavior: "STANDARD" });
     await refreshShopifyBilling(db, SHOP, WEBHOOK);
     expect(await row()).toMatchObject({ billingPlan: "agency", billingSubscriptionId: next.id, billingCancelRequestedId: null });
     expect(await remainders()).toEqual([]);

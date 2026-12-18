@@ -131,6 +131,34 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     expectNoStripeControls();
   });
 
+  it("a higher plan Shopify bills later shows as the change to come; the paid plan is the plan, and what a cancel keeps", async () => {
+    const paidUntil = new Date(Date.now() + 200 * 86_400_000);
+    const day = paidUntil.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+    await store(SHOP, { plan: "agency", interval: "month", periodEnd: new Date(Date.now() + 30 * 86_400_000) });
+    await db.update(shopifyInstallations).set({ billingBillsFrom: paidUntil });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "starter", interval: "year", endsAt: paidUntil });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(row("Plan")).toBe("Starter");
+    expect(row("Sites")).toBe("1 of 1 site");
+    expect(screen.getByText(`Changes to Agency on ${day}, billed monthly`)).toBeTruthy();
+    expect(screen.getByText(`Cancelling stops the Shopify charge. Nothing is charged again. You keep Starter until ${day}.`)).toBeTruthy();
+  });
+
+  it("an approved plan with nothing paid for until Shopify bills it: no plan yet, when it starts, and a way to cancel it", async () => {
+    await store(SHOP, { plan: "pro", interval: "month" });
+    const from = new Date(Date.now() + 10 * 86_400_000);
+    await db.update(shopifyInstallations).set({ billingBillsFrom: from });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.getByText("You don't have a plan yet.")).toBeTruthy();
+    const day = from.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+    expect(screen.getByRole("heading", { name: `Pro starts on ${day}` })).toBeTruthy();
+    expect(screen.getByText("Shopify charges Dev Test for it that day. To start sooner, choose another plan.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel Pro" })).toBeTruthy();
+    expectNoStripeControls();
+  });
+
   it("a waiting change of interval says how it is billed", async () => {
     await store(SHOP, { plan: "pro", interval: "month" });
     await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "year", endsAt: END });

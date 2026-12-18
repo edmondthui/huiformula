@@ -14,6 +14,7 @@ import {
   changeItems,
   connections,
   shopifyInstallations,
+  shopifyCreatedCharges,
   shopifyPlanRemainders,
   shopifyWebhookEvents,
   siteSettings,
@@ -314,6 +315,34 @@ describe("app/uninstalled and the paid remainder", () => {
     expect(await handle(delivery({ topic: "shop/redact" }), new Date(NOW.getTime() + 48 * HOUR))).toBe("handled");
     expect(await installation()).toBeUndefined();
     expect(await remainders()).toMatchObject([{ accountId: "acc1", shopDomain: null, shopName: null, plan: "pro", endsAt: END }]);
+  });
+
+  it("removed after a renewal HUI hadn't read: the renewed cycle is kept, for a store whose token broke too", async () => {
+    const ended = new Date(NOW.getTime() - 2 * DAY);
+    await db.update(shopifyInstallations).set({ billingInterval: "year", billingPeriodEnd: ended, status: "error" });
+    expect(await handle(delivery())).toBe("handled");
+    const renewed = new Date(ended);
+    renewed.setUTCFullYear(ended.getUTCFullYear() + 1);
+    expect(await remainders()).toMatchObject([{ plan: "pro", interval: "year", endsAt: renewed }]);
+  });
+
+  it.each([
+    ["a cancel was asked for", { billingCancelRequestedId: "gid://shopify/AppSubscription/1" }],
+    ["a test charge", { billingTest: true }],
+  ])("%s: a cycle end that has passed is not rolled forward", async (_what, over) => {
+    await db.update(shopifyInstallations).set({ billingPeriodEnd: new Date(NOW.getTime() - 2 * DAY), ...over });
+    expect(await handle(delivery())).toBe("handled");
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("removed while a plan waits for its first bill: only the paid plan is kept, and the unapproved page is forgotten", async () => {
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acc1", shopDomain: SHOP, shopName: "HUI Dev Test", plan: "starter", interval: "year", endsAt: END });
+    await db.update(shopifyInstallations).set({ billingPlan: "agency", billingPeriodEnd: new Date(NOW.getTime() + 5 * DAY), billingBillsFrom: END, billingPendingSubscriptionId: "gid://shopify/AppSubscription/2", billingPendingCreatedAt: NOW });
+    await db.insert(shopifyCreatedCharges).values({ id: "gid://shopify/AppSubscription/2", shopDomain: SHOP, plan: "pro", interval: "month", replacementBehavior: "STANDARD", replacesId: "gid://shopify/AppSubscription/1" });
+    expect(await handle(delivery())).toBe("handled");
+    expect(await remainders()).toMatchObject([{ plan: "starter", endsAt: END }]);
+    expect(await installation()).toMatchObject({ billingPendingSubscriptionId: null, billingPendingCreatedAt: null, billingBillsFrom: null });
+    expect(await db.select().from(shopifyCreatedCharges)).toEqual([]);
   });
 
   it("uninstalling a store that never paid leaves no remainder", async () => {

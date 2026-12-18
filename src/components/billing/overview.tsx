@@ -10,7 +10,7 @@ import { extraSitesFor, PLAN_RANK, PLANS, type Interval, type PlanId } from "@/l
 import { PLAN_LINK_LABEL, signedInPlanDestination } from "@/lib/billing/plan-destination";
 import { PLAN_PICKER_PATH } from "@/lib/billing/plan-links";
 import { planRoute } from "@/lib/billing/plan-route";
-import { billingStoreOf, duplicateStores, getShopifyAccountPlan, realChargeOf, remainderStoreRemoved, shopifyTestStores, type ShopifyPayingStore } from "@/lib/billing/shopify-account-plan";
+import { billingStoreOf, duplicateStores, getShopifyAccountPlan, realChargeOf, remainderStoreRemoved, shopifyStartingLater, shopifyTestStores, type ShopifyPayingStore } from "@/lib/billing/shopify-account-plan";
 import { remainderFromStored } from "@/lib/billing/shopify-remainder";
 import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
@@ -81,6 +81,7 @@ async function billingStoreRow(plan: ShopifyAccountPlan) {
       billingInterval: shopifyInstallations.billingInterval,
       billingPeriodEnd: shopifyInstallations.billingPeriodEnd,
       billingTest: shopifyInstallations.billingTest,
+      billingBillsFrom: shopifyInstallations.billingBillsFrom,
     })
     .from(shopifyInstallations)
     .where(eq(shopifyInstallations.shopDomain, store.shopDomain));
@@ -278,6 +279,34 @@ function DuplicateCharges({ plan }: { plan: ShopifyAccountPlan }) {
   );
 }
 
+/** An approved plan Shopify bills later, with nothing paid for through Shopify until then: when it starts, and how to drop it. */
+function StartsLater({ store }: { store: ShopifyPayingStore & { startsAt: Date } }) {
+  const plan = PLANS[store.plan].name;
+  return (
+    <section aria-label="Plan starting later" className={CARD}>
+      <h2 className={CARD_TITLE}>
+        {plan} starts on {formatDate(store.startsAt)}
+      </h2>
+      <p className="mt-2 text-sm text-fog-300">
+        Shopify charges {storeName(store)} for it that day. To start sooner, choose another plan.
+      </p>
+      <div className="mt-4 flex flex-wrap items-center gap-5">
+        <Link href={PLAN_PICKER_PATH} className="text-sm font-medium text-accent-400 underline-offset-4 hover:underline">
+          Choose another plan
+        </Link>
+        <ConfirmForm
+          action={cancelShopifyPlan}
+          shopDomain={store.shopDomain}
+          label={`Cancel ${plan}`}
+          question={`Cancel ${plan}? Shopify hasn't charged you for it yet.`}
+          keepLabel={`Keep ${plan}`}
+          className="text-sm font-medium text-fog-300 underline-offset-4 hover:text-fog-100 hover:underline"
+        />
+      </div>
+    </section>
+  );
+}
+
 /**
  * Development stores on a test charge beside the account's own plan (ruling R22): each covers its
  * own store only and changes nothing about that plan. Change plan is left out when another Shopify
@@ -369,9 +398,10 @@ const PLAN_NOTICE: Record<string, string> = {
 export async function BillingOverview({ searchParams }: { searchParams?: Promise<{ plan?: string }> } = {}) {
   const user = await getSessionUser(await headers());
   if (!user) redirect("/sign-in?next=/dashboard/billing");
-  const [entitlement, shopifyPlan, testStores, sub, activeSites, params] = await Promise.all([
+  const [entitlement, shopifyPlan, startsLater, testStores, sub, activeSites, params] = await Promise.all([
     getAccountEntitlement(db, user),
     getShopifyAccountPlan(db, user.id),
+    shopifyStartingLater(db, user.id),
     shopifyTestStores(db, user.id),
     currentAccessSubscription(db, user.id),
     activeSiteCount(db, user.id),
@@ -381,11 +411,12 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
   // A test charge that is itself the account's plan has the plan card; any other gets its own.
   const beside = shopifyPlan?.billing.test ? [] : testStores;
   const withTestCharges = (page: React.ReactElement) =>
-    beside.length === 0 ? (
+    beside.length === 0 && !startsLater ? (
       page
     ) : (
       <div className="space-y-6">
         {page}
+        {startsLater ? <StartsLater store={startsLater} /> : null}
         <TestCharges stores={beside} changeable={shopifyPlan === null} />
       </div>
     );
@@ -431,7 +462,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
   if (!sub) {
     // A Shopify-route account chooses in HUI's picker; anyone else on the pricing page (spec D10).
     const { href } = await signedInPlanDestination(db, user.id);
-    return (
+    return withTestCharges(
       <section className={CARD}>
         <h1 className={TITLE}>Billing</h1>
         <Notice text={notice} />
@@ -439,7 +470,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
         <Link href={href} className={`mt-4 ${CTA}`}>
           {PLAN_LINK_LABEL.choose}
         </Link>
-      </section>
+      </section>,
     );
   }
 

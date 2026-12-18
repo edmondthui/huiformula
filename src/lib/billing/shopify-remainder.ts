@@ -19,7 +19,7 @@ import { and, eq, inArray, lte, ne } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { shopifyPlanRemainders } from "@/lib/db/schema";
 import { errName } from "@/lib/err-name";
-import { isShopifyDowngrade, PLAN_RANK, tierOrStarter, type Interval, type PlanId, type PlanLevel } from "./plans";
+import { billsLater, isShopifyDowngrade, PLAN_RANK, tierOrStarter, type Interval, type PlanId, type PlanLevel } from "./plans";
 import { enforceSiteLimit } from "./site-limit";
 
 /** A remainder never reaches further ahead than this (a yearly plan's cycle, with a day to spare). */
@@ -35,13 +35,14 @@ export function cycleEndAhead(end: Date | null, now: Date): end is Date {
 /**
  * The remainder a stored installation row would leave: its tier, interval and cycle end. Null
  * unless the row's status is `active`, its tier is one HUI knows, and its cycle end is usable
- * (`cycleEndAhead`). A test charge leaves none (ruling R21): nothing was paid.
+ * (`cycleEndAhead`). A test charge leaves none (ruling R21), nor does a charge Shopify hasn't billed
+ * yet (`billingBillsFrom` ahead): nothing was paid.
  */
 export function remainderFromStored(
-  row: { billingStatus: string; billingPlan: string | null; billingInterval: Interval | null; billingPeriodEnd: Date | null; billingTest: boolean },
+  row: { billingStatus: string; billingPlan: string | null; billingInterval: Interval | null; billingPeriodEnd: Date | null; billingTest: boolean; billingBillsFrom: Date | null },
   now: Date,
 ): { plan: PlanId; interval: Interval | null; endsAt: Date } | null {
-  if (row.billingStatus !== "active" || row.billingTest) return null;
+  if (row.billingStatus !== "active" || row.billingTest || billsLater(row, now)) return null;
   if (row.billingPlan === null || !Object.hasOwn(PLAN_RANK, row.billingPlan)) return null;
   if (!cycleEndAhead(row.billingPeriodEnd, now)) return null;
   return { plan: row.billingPlan as PlanId, interval: row.billingInterval, endsAt: row.billingPeriodEnd };
@@ -106,8 +107,8 @@ export async function clearRemaindersBelow(tx: Db, accountId: string, level: Pla
 }
 
 /**
- * A charge that started, and was paid, with no active charge to wait for (a plan chosen again after
- * a cancel) covers the store's remainder on its own tier that ends no later: that row is deleted, so
+ * A charge billed on approval (a plan chosen again after a cancel, or one that replaced the live
+ * charge at once) covers the store's remainder on its own tier that ends no later: that row is deleted, so
  * a later cancel keeps the new charge's paid time. Returns whether one was.
  */
 export async function clearSupersededRemainder(tx: Db, accountId: string, shopDomain: string, charge: { plan: PlanId; periodEnd: Date | null }): Promise<boolean> {
