@@ -3,14 +3,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DashboardContent } from "@/components/dashboard/dashboard-content";
 import type { Db } from "@/lib/db/client";
 import type { SiteCard } from "@/lib/dashboard/sites";
-import { subscriptions } from "@/lib/db/schema";
+import { connections, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 
 const state = vi.hoisted(() => ({ db: null as unknown }));
 const getSessionUser = vi.fn();
 const listSiteCards = vi.fn<() => Promise<SiteCard[]>>();
 class Redirect extends Error { constructor(readonly to: string) { super(to); } }
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); }, usePathname: () => "/dashboard" }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: (h: Headers) => getSessionUser(h) }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
@@ -72,6 +72,17 @@ describe("DashboardContent", () => {
     expect(screen.queryByRole("button", { name: "Add a site" })).toBeNull();
     expect(screen.getByText(/Your plan is inactive\. Your data is kept\./)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Reactivate" }).getAttribute("href")).toBe("/dashboard/billing");
+  });
+
+  it("a Shopify-route account's Reactivate goes to the picker", async () => {
+    getSessionUser.mockResolvedValue({ id: "u9", email: "merchant@example.com", emailVerified: true });
+    listSiteCards.mockResolvedValue([site]);
+    await db.insert(subscriptions).values({ id: "sub_9", accountId: "u9", status: "canceled", plan: "starter", interval: "month" });
+    const [s] = await db.insert(sites).values({ accountId: "u9", url: "https://store.example/", domain: "store.example" }).returning();
+    await db.insert(shopifyInstallations).values({ shopDomain: "dash.myshopify.com", appId: "app", status: "active", installedAt: new Date() });
+    await db.insert(connections).values({ siteId: s!.id, platform: "shopify", status: "active", shopDomain: "dash.myshopify.com", secretEnc: "", capabilities: [] });
+    render(await DashboardContent());
+    expect(screen.getByRole("link", { name: "Reactivate" }).getAttribute("href")).toBe("/dashboard/billing/plan");
   });
 
   it("lists a card per site, linking to the site page", async () => {

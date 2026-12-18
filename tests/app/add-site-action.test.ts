@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
-import { runs, sites, subscriptions } from "@/lib/db/schema";
+import { connections, runs, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
 import { createTestDb } from "../helpers/db";
 import { fakeStripeSubscription } from "../helpers/fake-stripe";
 
@@ -9,7 +9,7 @@ const trigger = vi.hoisted(() => vi.fn());
 const stripeState = vi.hoisted(() => ({ stripe: null as unknown }));
 vi.mock("@/lib/billing/stripe", () => ({ getStripe: () => stripeState.stripe }));
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 vi.mock("next/navigation", () => ({
@@ -52,7 +52,7 @@ describe("addSite action", () => {
 
   it("denials come back as state, with the existing site for already_added", async () => {
     state.user = { id: "acct", email: "other@example.com", emailVerified: true };
-    expect(await addSite(form("example.com"))).toEqual({ notice: { reason: "no_plan" } });
+    expect(await addSite(form("example.com"))).toEqual({ notice: { reason: "no_plan", destination: { route: "stripe", href: "/pricing" } } });
     state.user = { id: "acct", email: "beta@example.com", emailVerified: true };
     expect(await addSite(form("http://localhost"))).toEqual({ notice: { reason: "invalid_url" } });
     await expect(addSite(form("example.com"))).rejects.toThrow(/REDIRECT:\/sites\//);
@@ -68,7 +68,18 @@ describe("addSite action", () => {
     state.user = { id: "acct", email: "payer@example.com", emailVerified: true };
     await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
     await db.insert(sites).values({ accountId: "acct", url: "https://a.com", domain: "a.com" });
-    expect(await addSite(form("b.com"))).toEqual({ notice: { reason: "site_limit", limit: 1, billedBy: "stripe" } });
+    expect(await addSite(form("b.com"))).toEqual({ notice: { reason: "site_limit", limit: 1, billedBy: "stripe", destination: { route: "stripe", href: "/pricing" } } });
+  });
+
+  it("a Shopify-route account's refusals carry the picker", async () => {
+    state.user = { id: "acct", email: "merchant@example.com", emailVerified: true };
+    const [s] = await db.insert(sites).values({ accountId: "acct", url: "https://a.com", domain: "a.com" }).returning();
+    await db.insert(shopifyInstallations).values({ shopDomain: "a.myshopify.com", appId: "app", status: "active", installedAt: new Date() });
+    await db.insert(connections).values({ siteId: s!.id, platform: "shopify", status: "active", shopDomain: "a.myshopify.com", secretEnc: "", capabilities: [] });
+    const destination = { route: "shopify", href: "/dashboard/billing/plan" };
+    expect(await addSite(form("b.com"))).toEqual({ notice: { reason: "no_plan", destination } });
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingInterval: "month" });
+    expect(await addSite(form("b.com"))).toEqual({ notice: { reason: "site_limit", limit: 1, billedBy: "shopify", destination } });
   });
 
   it("Agency at 10 asks to confirm (echoing the url), then a confirmed submit adds the site and bills 1 extra", async () => {

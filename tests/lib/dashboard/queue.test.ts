@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
+import { SHOPIFY_MOVE_PLAN_MESSAGE, SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
 import type { Db } from "@/lib/db/client";
 import { changeItems, findings, pageSnapshots, runs, sites } from "@/lib/db/schema";
 import {
@@ -100,9 +100,14 @@ describe("buildQueueView", () => {
 
   it("an item that failed for want of a Shopify plan is marked so the plan link shows", async () => {
     const noPlan = await item({ mode: "shopify", status: "failed", error: SHOPIFY_PLAN_NEEDED_MESSAGE });
+    // Stored before the plan moved to HUI's own picker.
+    const old = await item({ mode: "shopify", status: "failed", error: "This store has no HUI plan yet. Choose a plan in Shopify, then Refresh this item." });
+    const move = await item({ mode: "shopify", status: "failed", error: SHOPIFY_MOVE_PLAN_MESSAGE });
     const other = await item({ mode: "shopify", status: "failed", error: "Shopify refused the change." });
     const view = await buildQueueView(db, siteId);
     expect(view.items.find((i) => i.id === noPlan.id)?.planNeeded).toBe(true);
+    expect(view.items.find((i) => i.id === old.id)?.planNeeded).toBe(true);
+    expect(view.items.find((i) => i.id === move.id)?.planNeeded).toBe(true);
     expect(view.items.find((i) => i.id === other.id)?.planNeeded).toBe(false);
   });
 

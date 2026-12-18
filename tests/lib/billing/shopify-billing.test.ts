@@ -3,7 +3,6 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   afterShopifyLinkChange,
-  planSelectionUrl,
   refreshShopifyBilling,
   refreshStaleShopifyBilling,
   SHOPIFY_BILLING_MIN_GAP_MS,
@@ -695,12 +694,6 @@ describe("a second store's charge while another store bills the account", () => 
     expect(await refresh()).toBe("active");
     expect(fake.billingCalls("HuiAppSubscriptionCancel")).toHaveLength(0);
     expect(sent).toEqual([]);
-  });
-});
-
-describe("planSelectionUrl", () => {
-  it("the plan page URL uses the store handle and the app handle", () => {
-    expect(planSelectionUrl(SHOP, "hui-seo")).toBe("https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans");
   });
 });
 

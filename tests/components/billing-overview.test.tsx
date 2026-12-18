@@ -8,7 +8,7 @@ import { createTestDb } from "../helpers/db";
 const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null }));
 class Redirect extends Error { constructor(readonly to: string) { super(to); } }
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); } }));
 vi.mock("@/app/billing/actions", () => ({ openBillingPortal: async () => {}, changePlan: async () => {}, cancelShopifyPlan: async () => {}, cancelDuplicateCharge: async () => {} }));

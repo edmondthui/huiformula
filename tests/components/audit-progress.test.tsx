@@ -253,6 +253,11 @@ describe("AuditProgress skipped (site paused)", () => {
     expect(within(box).getByRole("link", { name: "Back to HUI" })).toHaveAttribute("href", "/dashboard");
   });
 
+  it("a Shopify-route account's See plans goes to the picker", () => {
+    render(<AuditProgress {...props} mode="paid" initialStatus="skipped" initialError={PAUSED} realtime={null} plansHref="/dashboard/billing/plan" />);
+    expect(screen.getByRole("link", { name: "See plans" })).toHaveAttribute("href", "/dashboard/billing/plan");
+  });
+
   it("a poll that finds the run skipped shows the skipped copy without refreshing", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async () => ok({ status: "skipped", error: PAUSED }));

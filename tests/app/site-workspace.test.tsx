@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
   site: null as OwnedSite | null,
   pathname: "/sites/s1",
 }));
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => { throw new Error(`REDIRECT:${to}`); },
   notFound: () => { throw new Error("NOT_FOUND"); },

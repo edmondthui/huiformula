@@ -2,16 +2,22 @@ import { Lock } from "lucide-react";
 import Link from "next/link";
 import { buttonVariants } from "@/components/ui/button";
 import { INACTIVE_COPY } from "@/lib/billing/copy";
-import { ShopifyPlanLink, SHOPIFY_NO_PLAN } from "./shopify-plan";
+import { billingHref, PLAN_LINK_LABEL, type PlanDestination } from "@/lib/billing/plan-links";
+import { SHOPIFY_NO_PLAN } from "./shopify-plan";
 
 export const LOCKED_COPY = "This is part of a paid plan.";
 
 /**
- * Shown in place of a paid tab to a signed-in user without paid access. `inactive`: they had a plan
- * that ended, so offer Reactivate. `shopify`: the site is linked to a store without a HUI plan, which
- * is billed by Shopify: the store's plan page, never HUI's pricing or billing.
+ * Shown in place of a paid tab to a signed-in user without paid access. `destination`: where the
+ * account chooses a plan (`planDestination`). `inactive`: they had a plan that ended, so offer
+ * Reactivate. `store`: the site is linked to a Shopify store, which HUI can't change without a plan.
  */
-export function LockedTab({ title, inactive = false, shopify }: { title: string; inactive?: boolean; shopify?: { planUrl: string | null } }) {
+export function LockedTab({ title, destination, inactive = false, store = false }: { title: string; destination: PlanDestination; inactive?: boolean; store?: boolean }) {
+  const [copy, href, label] = store
+    ? [SHOPIFY_NO_PLAN, destination.href, PLAN_LINK_LABEL.choose]
+    : inactive
+      ? [INACTIVE_COPY, billingHref(destination), "Reactivate"]
+      : [LOCKED_COPY, destination.href, PLAN_LINK_LABEL.see];
   return (
     <section className="space-y-4">
       <h2 className="text-lg font-semibold tracking-[-0.01em]">{title}</h2>
@@ -19,20 +25,10 @@ export function LockedTab({ title, inactive = false, shopify }: { title: string;
         <span className="flex size-9 items-center justify-center rounded-lg border border-ink-600 bg-ink-800 text-fog-300">
           <Lock aria-hidden className="size-4" />
         </span>
-        {shopify ? (
-          <p className="max-w-xl text-sm text-fog-300">
-            {SHOPIFY_NO_PLAN} <ShopifyPlanLink href={shopify.planUrl} active={false} variant="default" />
-          </p>
-        ) : (
-          <p className="max-w-xl text-sm text-fog-300">
-            {inactive ? INACTIVE_COPY : LOCKED_COPY}{" "}
-            {inactive ? (
-              <Link href="/dashboard/billing" className={buttonVariants({ variant: "default", size: "sm" })}>Reactivate</Link>
-            ) : (
-              <Link href="/pricing" className={buttonVariants({ variant: "default", size: "sm" })}>See plans</Link>
-            )}
-          </p>
-        )}
+        <p className="max-w-xl text-sm text-fog-300">
+          {copy}{" "}
+          <Link href={href} className={buttonVariants({ variant: "default", size: "sm" })}>{label}</Link>
+        </p>
       </div>
     </section>
   );

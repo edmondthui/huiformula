@@ -33,6 +33,7 @@ vi.mock("@/lib/db/client", () => ({
 vi.mock("@/lib/billing/entitlement", () => ({
   getPaidState: async (_db: unknown, u: { email: string }) => ({ paid: u.email === "beta@example.com", inactive: false }),
 }));
+vi.mock("@/lib/billing/plan-destination", () => ({ signedInPlanDestination: async () => ({ route: "stripe", href: "/pricing" }) }));
 vi.mock("@/lib/dashboard/owned-site", () => ({ getOwnedSite: async () => state.site }));
 vi.mock("@/lib/ai/credentials", () => ({
   getCredentialSummary: async () => state.credential,

@@ -13,14 +13,16 @@ import { getActiveKey } from "@/lib/ai/credentials";
 import { getSessionUser } from "@/lib/auth/auth";
 import { INACTIVE_COPY } from "@/lib/billing/copy";
 import { getPaidState } from "@/lib/billing/entitlement";
+import { signedInPlanDestination } from "@/lib/billing/plan-destination";
+import { billingHref } from "@/lib/billing/plan-links";
 import { listSiteCards, type SiteCard as SiteCardData } from "@/lib/dashboard/sites";
 import { db } from "@/lib/db/client";
 
-function InactiveNotice() {
+function InactiveNotice({ href }: { href: string }) {
   return (
     <Notice tone="warning">
       {INACTIVE_COPY}{" "}
-      <Link href="/dashboard/billing" className={TEXT_LINK}>Reactivate</Link>
+      <Link href={href} className={TEXT_LINK}>Reactivate</Link>
     </Notice>
   );
 }
@@ -61,18 +63,21 @@ export function DashboardView({
   paid,
   inactive = false,
   houseKey = false,
+  reactivateHref = billingHref(undefined),
 }: {
   cards: SiteCardData[];
   paid: boolean;
   inactive?: boolean;
   /** Paying, with no AI key of their own: the work runs on HUI's free key. */
   houseKey?: boolean;
+  /** Where Reactivate leads: HUI's plan picker for an account on the Shopify route, else Billing. */
+  reactivateHref?: string;
 }) {
   if (cards.length === 0) {
     return (
       <div className="space-y-6">
         <AppPageHeader title="Add your first site" description="HUI audits it straight away, scores it and shows what to fix first." />
-        {inactive ? <InactiveNotice /> : null}
+        {inactive ? <InactiveNotice href={reactivateHref} /> : null}
         {paid && houseKey ? <HouseKeyNotice /> : null}
         {paid ? (
           <div className="space-y-4">
@@ -109,7 +114,7 @@ export function DashboardView({
           ) : null
         }
       />
-      {inactive ? <InactiveNotice /> : null}
+      {inactive ? <InactiveNotice href={reactivateHref} /> : null}
       {paid && houseKey ? <HouseKeyNotice /> : null}
       <Summary cards={cards} />
       <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -131,6 +136,7 @@ export async function DashboardContent() {
   const user = await getSessionUser(await headers());
   if (!user) redirect(`/sign-in?next=${encodeURIComponent("/dashboard")}`);
   const { paid, inactive } = await getPaidState(db, user);
+  const reactivateHref = inactive ? billingHref(await signedInPlanDestination(db, user.id)) : undefined;
   const [cards, key] = await Promise.all([listSiteCards(db, user.id, new Date(), paid), paid ? getActiveKey(db, user.id) : null]);
-  return <DashboardView cards={cards} paid={paid} inactive={inactive} houseKey={key?.source === "house"} />;
+  return <DashboardView cards={cards} paid={paid} inactive={inactive} houseKey={key?.source === "house"} reactivateHref={reactivateHref} />;
 }

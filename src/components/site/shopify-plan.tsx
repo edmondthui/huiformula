@@ -1,4 +1,3 @@
-import { buttonVariants } from "@/components/ui/button";
 import { PLANS, type Interval, type PlanId } from "@/lib/billing/plans";
 
 /**
@@ -29,17 +28,3 @@ export const shopifyPlanCovered = (tier: PlanId, store: string) => `Covered by y
 /** The account's plan is billed by card (Stripe): HUI writes to the store only once it moves to Shopify. */
 export const shopifyMovePlan = (tier: PlanId) =>
   `Your ${PLANS[tier].name} plan is billed by card. To apply fixes to this store, move your plan to Shopify. Your card plan then ends at the end of its period.`;
-
-/**
- * Shopify's plan page for the store, in the same tab (a standalone app: nothing to break out of).
- * `active`: "Change plan in Shopify"; else "Choose a plan in Shopify". Nothing when there is no address.
- */
-export function ShopifyPlanLink({ href, active, variant = "outline" }: { href: string | null; active: boolean; variant?: "default" | "outline" | "link" }) {
-  if (!href) return null;
-  const label = active ? "Change plan in Shopify" : "Choose a plan in Shopify";
-  return variant === "link" ? (
-    <a href={href} className="font-medium text-accent-400 underline-offset-4 hover:underline">{label}</a>
-  ) : (
-    <a href={href} className={buttonVariants({ variant, size: "sm" })}>{label}</a>
-  );
-}

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
-import { aiCredentials, connections, shopifyInstallations, siteSettings, siteWritingProfiles, sites } from "@/lib/db/schema";
+import { aiCredentials, connections, shopifyInstallations, siteSettings, siteWritingProfiles, sites, subscriptions } from "@/lib/db/schema";
 import type { OwnedSite } from "@/lib/dashboard/owned-site";
 import { createTestDb } from "../helpers/db";
 import { fakeShopify, type FakeShopify } from "../helpers/fake-shopify";
@@ -158,7 +158,6 @@ describe("Settings tab", () => {
 
 describe("Settings for a Shopify-connected site", () => {
   const SHOP = "hui-dev-test.myshopify.com";
-  const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
   const NO_PLAN = "No HUI plan on this store yet. HUI can't change this store until you choose one.";
   let fake: FakeShopify;
 
@@ -233,7 +232,29 @@ describe("Settings for a Shopify-connected site", () => {
     await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter", billingCheckedAt: new Date() });
     await page();
     expect(screen.getByRole("heading", { name: "Remove site" })).toBeTruthy();
-    expect(screen.getByText(/This doesn.t remove the HUI app from your Shopify store or cancel its Shopify charge\. Do that in Shopify admin → Apps\./)).toBeTruthy();
+    expect(screen.getByText(/This doesn.t remove the HUI app from your Shopify store or cancel its Shopify charge\. Cancel the charge on the Billing page before you remove the site, or remove HUI under Apps in your Shopify admin\./)).toBeTruthy();
+  });
+
+  it("Remove site on a store with no charge of its own says nothing about a charge", async () => {
+    // The account's plan is billed by card; the store has no HUI charge.
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "pro", interval: "month" });
+    await page();
+    expect(screen.getByText(/This doesn.t remove the HUI app from your Shopify store\. Do that in Shopify admin → Apps\./)).toBeTruthy();
+    expect(screen.queryByText(/Shopify charge/)).toBeNull();
+  });
+
+  it("another, unpaid site of a Shopify-route account: See plans and Reactivate go to the picker, in Settings and its gated tabs", async () => {
+    const [other] = await db.insert(sites).values({ accountId: "acct", url: "https://other.example/", domain: "other.example" }).returning();
+    state.site = { ...state.site!, id: other.id, domain: other.domain, url: other.url };
+    const gated = async () => render(await GatedTab({ params: Promise.resolve({ siteId: other.id }), slug: "loop", title: "Daily loop" }));
+    for (const name of ["See plans", "Reactivate"]) {
+      for (const show of [page, gated]) {
+        cleanup();
+        await show();
+        expect(screen.getByRole("link", { name }).getAttribute("href")).toBe("/dashboard/billing/plan");
+      }
+      await db.insert(subscriptions).values({ id: "sub_old", accountId: "acct", status: "canceled", plan: "pro", interval: "month" }).onConflictDoNothing();
+    }
   });
 
   it("Writing settings on a paid store say a hidden blog post, not a WordPress draft", async () => {
@@ -256,10 +277,10 @@ describe("Settings for a Shopify-connected site", () => {
     error.mockRestore();
   });
 
-  it("a gated tab on an unpaid store links to Shopify's plan page, not HUI's pricing", async () => {
+  it("a gated tab on an unpaid store links to HUI's picker, not /pricing", async () => {
     render(await GatedTab({ params: Promise.resolve({ siteId: state.site!.id }), slug: "loop", title: "Daily loop" }));
     expect(screen.getByText(NO_PLAN)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Choose a plan in Shopify" }).getAttribute("href")).toBe(PLAN_URL);
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
     expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Reactivate" })).toBeNull();
   });

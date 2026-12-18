@@ -2,6 +2,7 @@ import { and, count, eq, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { runs, shopifyInstallations, sites } from "@/lib/db/schema";
 import { currentAccessSubscription, getAccountEntitlement } from "@/lib/billing/entitlement";
+import type { PlanDestination } from "@/lib/billing/plan-links";
 import { PLANS } from "@/lib/billing/plans";
 import { siteLockKey } from "@/lib/billing/site-limit";
 import { BETA_SAMPLE_SIZE, estimateAuditTokens } from "@/lib/audit/estimate";
@@ -28,8 +29,11 @@ export type AddSiteDecision =
 
 export type AddSiteReason = Extract<AddSiteDecision, { kind: "denied" }>["reason"];
 
-/** A refused add, as the add-site form shows it. `url` is echoed back for confirm_extra_site. */
-export type AddSiteNotice = { reason: AddSiteReason; siteId?: string; limit?: number; billedBy?: "shopify" | "stripe"; url?: string };
+/**
+ * A refused add, as the add-site form shows it. `url` is echoed back for confirm_extra_site;
+ * `destination` is where the account's plan link leads, for no_plan and site_limit.
+ */
+export type AddSiteNotice = { reason: AddSiteReason; siteId?: string; limit?: number; billedBy?: "shopify" | "stripe"; url?: string; destination?: PlanDestination };
 
 /**
  * "Add a site": creates the site and its first audit run (mode 'beta', HUI's own key, until BYOK

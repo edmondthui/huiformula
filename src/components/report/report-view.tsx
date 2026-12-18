@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { STOREFRONT_LOCKED_MESSAGE } from "@/lib/crawl/storefront-password";
 import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
+import { PLAN_LINK_LABEL, type PlanDestination } from "@/lib/billing/plan-links";
 import type { AuditReportView, NoEvidenceKind } from "@/lib/report/view";
 import { ActionPlan, QuickWins } from "./action-plan";
 import { CategorySection } from "./category-section";
@@ -89,16 +90,19 @@ function NoEvidenceNotice({ report, kind, settingsHref }: { report: AuditReportV
  * `fixesHref`: the owner's fixes page when the account has paid access. The closing box then
  * sends them to apply the action plan instead of pitching the plans. `settingsHref`: the site's
  * Settings, given only where the viewer owns the site (the locked-storefront notice links there).
- * A locked storefront's report has no closing box: there is nothing to apply.
+ * `destination`: where a viewer without paid access chooses a plan; without one (a signed-out
+ * viewer) the public pricing page. A locked storefront's report has no closing box: there is nothing to apply.
  */
 export function ReportView({
   report,
   fixesHref = null,
   settingsHref = null,
+  destination = { route: "stripe", href: "/pricing" },
 }: {
   report: AuditReportView;
   fixesHref?: string | null;
   settingsHref?: string | null;
+  destination?: PlanDestination;
 }) {
   const entryFor = (category: (typeof CATEGORY_ORDER)[number]) => report.notMeasured.find((n) => n.category === category);
   return (
@@ -160,10 +164,10 @@ export function ReportView({
           </>
         )}
         <Link
-          href={fixesHref ?? "/pricing"}
+          href={fixesHref ?? destination.href}
           className="mt-6 inline-flex h-11 items-center rounded-full bg-accent-500 px-6 text-sm font-medium text-ink-950 transition-colors hover:bg-accent-400"
         >
-          {fixesHref ? "Review fixes" : "See what is coming"}
+          {fixesHref ? "Review fixes" : destination.route === "shopify" ? PLAN_LINK_LABEL.see : "See what is coming"}
         </Link>
         </div>
       </footer>

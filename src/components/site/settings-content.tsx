@@ -16,10 +16,13 @@ import { getActiveKey, getCredentialSummary } from "@/lib/ai/credentials";
 import { getConnectionSummary, liveShopifyDomain, type ConnectionSummary } from "@/lib/connectors/connections";
 import { refreshShopifyBilling, SHOPIFY_BILLING_STALE_MS, SHOPIFY_BILLING_UNPAID_RECHECK_MS } from "@/lib/billing/shopify-billing";
 import { enqueueAuditRunFromWeb, getDailyTokenCap } from "@/lib/free-audit/enqueue";
+import { shopifyLinkedSites } from "@/lib/connectors/shopify-links";
 import { EXPIRED_MESSAGE, WP_ERROR_COOKIE } from "@/lib/connectors/wp-authorize";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { buildSiteView } from "@/lib/daily/view";
 import { getPaidState } from "@/lib/billing/entitlement";
+import { signedInPlanDestination } from "@/lib/billing/plan-destination";
+import { billingHref, PLAN_LINK_LABEL } from "@/lib/billing/plan-links";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
 import { runs, shopifyInstallations, siteSettings, sites } from "@/lib/db/schema";
@@ -175,6 +178,10 @@ export async function SettingsContent({
   // Paid-plan sections. Every value passed down is secret-free (summaries and masks only).
   // A Shopify-connected site without a plan still shows its connection: the store's plan link and Disconnect.
   const unpaidShopify: ConnectionSummary | null = !paid && shop ? await getConnectionSummary(db, siteId) : null;
+  // An unpaid site with no store shows where the account chooses a plan.
+  const destination = !paid && !unpaidShopify ? await signedInPlanDestination(db, user.id) : null;
+  // Remove site: whether this store has a HUI charge of its own, which outlives the site.
+  const storeCharged = paid && shop ? (await shopifyLinkedSites(db, user.id)).some((s) => s.id === siteId && s.planActive) : false;
   const [connection, credential, settings, activeKey] = paid
     ? await Promise.all([
         getConnectionSummary(db, siteId),
@@ -269,11 +276,11 @@ export async function SettingsContent({
         <Section title="Connection">
           <p className="rounded-2xl border border-dashed border-ink-600 px-5 py-5 text-sm text-fog-300">
             {inactive ? INACTIVE_COPY : LOCKED_COPY}{" "}
-            {inactive ? (
-              <Link href="/dashboard/billing" className="font-medium text-accent-400 underline-offset-4 hover:underline">Reactivate</Link>
-            ) : (
-              <Link href="/pricing" className="font-medium text-accent-400 underline-offset-4 hover:underline">See plans</Link>
-            )}
+            {destination ? (
+              <Link href={inactive ? billingHref(destination) : destination.href} className="font-medium text-accent-400 underline-offset-4 hover:underline">
+                {inactive ? "Reactivate" : PLAN_LINK_LABEL.see}
+              </Link>
+            ) : null}
           </p>
         </Section>
       )}
@@ -296,7 +303,9 @@ export async function SettingsContent({
               articles, and its {shop ? "Shopify" : "WordPress"} and Search Console connections. Nothing on the site itself changes, and articles already
               published stay published. It can&apos;t be undone.{" "}
               {shop
-                ? "This doesn't remove the HUI app from your Shopify store or cancel its Shopify charge. Do that in Shopify admin → Apps."
+                ? storeCharged
+                  ? "This doesn't remove the HUI app from your Shopify store or cancel its Shopify charge. Cancel the charge on the Billing page before you remove the site, or remove HUI under Apps in your Shopify admin."
+                  : "This doesn't remove the HUI app from your Shopify store. Do that in Shopify admin → Apps."
                 : <>Remove the &ldquo;HUI&rdquo; Application Password in WordPress if you no longer want it there.</>}
             </p>
             <RemoveSiteForm siteId={siteId} domain={view.domain} />

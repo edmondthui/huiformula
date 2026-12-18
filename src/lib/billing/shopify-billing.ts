@@ -47,8 +47,6 @@ const BILLING_CHECKED_STATES: ("active" | "error" | "uninstalled")[] = ["active"
 /** How many stores one sweep checks. */
 export const SHOPIFY_BILLING_SWEEP_LIMIT = 200;
 
-export { planSelectionUrl, shopifyPlanPageUrl } from "./shopify-plan-url";
-
 export type StartAudit = { dailyTokenCap: number; enqueue: (runId: string) => Promise<void> };
 
 type RefreshOpts = {

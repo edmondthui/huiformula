@@ -15,8 +15,15 @@ export const SHOPIFY_RECONNECT_MESSAGE =
 
 /** An item for a store whose account has no HUI plan billed through Shopify (re-exported by `shopify-billing`). */
 export const SHOPIFY_PLAN_NEEDED_MESSAGE = "This store has no HUI plan yet. Choose a plan in Settings, then Refresh this item.";
+/** What `SHOPIFY_PLAN_NEEDED_MESSAGE` said before HUI had its own plan picker: items that failed then still carry it. */
+const SHOPIFY_PLAN_NEEDED_MESSAGE_OLD = "This store has no HUI plan yet. Choose a plan in Shopify, then Refresh this item.";
 /** An item for a store whose account's plan is billed by card (Stripe): it must move to Shopify first (spec D2). */
 export const SHOPIFY_MOVE_PLAN_MESSAGE = "Your plan is billed by card. Move it to Shopify in Settings to apply this, then Refresh this item.";
+
+/** Whether a failed item's stored message asks for a plan: to choose one, or to move the card plan to Shopify. */
+export function isPlanFailure(message: string | null): boolean {
+  return message === SHOPIFY_PLAN_NEEDED_MESSAGE || message === SHOPIFY_PLAN_NEEDED_MESSAGE_OLD || message === SHOPIFY_MOVE_PLAN_MESSAGE;
+}
 
 export function authFailedItemMessage(p: WritePlatform): string {
   return p === "shopify"

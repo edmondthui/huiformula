@@ -7,6 +7,7 @@ import { getSessionUser } from "@/lib/auth/auth";
 import { activeSiteCount } from "@/lib/billing/checkout";
 import { currentAccessSubscription, getAccountEntitlement, type SubscriptionRow } from "@/lib/billing/entitlement";
 import { extraSitesFor, PLAN_RANK, PLANS, type Interval, type PlanId } from "@/lib/billing/plans";
+import { PLAN_LINK_LABEL, signedInPlanDestination } from "@/lib/billing/plan-destination";
 import { planRoute } from "@/lib/billing/plan-route";
 import { billingStoreOf, duplicateStores, getShopifyAccountPlan, remainderStoreRemoved } from "@/lib/billing/shopify-account-plan";
 import { remainderFromStored } from "@/lib/billing/shopify-remainder";
@@ -367,14 +368,14 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
 
   if (!sub) {
     // A Shopify-route account chooses in HUI's picker; anyone else on the pricing page (spec D10).
-    const href = (await planRoute(db, user.id)).via === "shopify" ? PLAN_PICKER : "/pricing";
+    const { href } = await signedInPlanDestination(db, user.id);
     return (
       <section className={CARD}>
         <h1 className={TITLE}>Billing</h1>
         <Notice text={notice} />
         <p className="mt-2 text-sm text-fog-400">You don&apos;t have a plan yet.</p>
         <Link href={href} className={`mt-4 ${CTA}`}>
-          Choose a plan
+          {PLAN_LINK_LABEL.choose}
         </Link>
       </section>
     );

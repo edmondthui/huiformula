@@ -5,12 +5,13 @@ import { Button } from "@/components/ui/button";
 import { GatedTab } from "@/components/site/gated-tab";
 import { ProposeButton } from "@/components/site/propose-button";
 import { QueueItem } from "@/components/site/queue-item";
+import { MOVE_PLAN_LABEL, movePlanHref, PLAN_PICKER_PATH } from "@/components/site/shopify-plan";
 import { bulkApproveType } from "@/app/(app)/sites/[siteId]/queue/actions";
 import { HouseKeyNotice } from "@/components/app/house-key-notice";
 import { getActiveKey } from "@/lib/ai/credentials";
 import { PAUSED_SITE_LABEL } from "@/lib/billing/plans";
-import { shopifyPlanPageUrl } from "@/lib/billing/shopify-plan-url";
-import { liveShopifyDomain } from "@/lib/connectors/connections";
+import { PLAN_LINK_LABEL } from "@/lib/billing/plan-links";
+import { getConnectionSummary } from "@/lib/connectors/connections";
 import { buildProposeState, buildQueueView, parseQueueFilters, STATUS_LABEL, type QueueView } from "@/lib/dashboard/queue";
 import { requireSiteContext } from "@/lib/dashboard/site-context";
 import { db } from "@/lib/db/client";
@@ -138,13 +139,25 @@ function Filters({ siteId, view }: { siteId: string; view: QueueView }) {
   );
 }
 
+/**
+ * The plan step for items that failed for want of a plan billed through Shopify, from the account's
+ * plan now (an item's message can be older than it): a card plan is moved, with its tier and
+ * interval preselected, as on the connection card; else HUI's picker. Null without a linked store.
+ */
+async function storePlanLink(siteId: string): Promise<{ href: string; label: string } | null> {
+  const summary = await getConnectionSummary(db, siteId);
+  if (summary?.platform !== "shopify" || summary.status === "disconnected") return null;
+  const { state, tier, interval } = summary.plan;
+  if (state === "move_from_stripe" && tier && interval) return { href: movePlanHref(tier, interval), label: MOVE_PLAN_LABEL };
+  return { href: PLAN_PICKER_PATH, label: PLAN_LINK_LABEL.choose };
+}
+
 async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
   const filters = parseQueueFilters(query);
   // GatedTab already checked; this resolves the owner (whose account holds the AI key) and the site again.
   const { user, site } = await requireSiteContext(siteId, `/sites/${siteId}/queue`);
-  const [view, credential, shop] = await Promise.all([buildQueueView(db, siteId, filters), getActiveKey(db, user.id), liveShopifyDomain(db, siteId)]);
-  // Shopify's plan page for the site's store, for items that failed for want of a plan.
-  const planUrl = shop ? shopifyPlanPageUrl(shop) : null;
+  const [view, credential] = await Promise.all([buildQueueView(db, siteId, filters), getActiveKey(db, user.id)]);
+  const planLink = view.items.some((i) => i.planNeeded) ? await storePlanLink(siteId) : null;
   // The no-key notice and the estimate both come from this one credential summary.
   const propose = await buildProposeState(db, siteId, credential, site.url, new Date());
   const message = flash(typeof query.q === "string" ? query.q : undefined, typeof query.n === "string" ? query.n : undefined, typeof query.changed === "string" ? query.changed : undefined);
@@ -198,7 +211,7 @@ async function QueueBody({ siteId, query }: { siteId: string; query: Query }) {
       {view.items.length > 0 ? (
         <ul className="space-y-4">
           {view.items.map((item) => (
-            <QueueItem key={item.id} siteId={siteId} item={item} filters={itemFilters} planUrl={planUrl} />
+            <QueueItem key={item.id} siteId={siteId} item={item} filters={itemFilters} planLink={planLink} />
           ))}
         </ul>
       ) : filtered ? (

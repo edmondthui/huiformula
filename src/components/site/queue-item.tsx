@@ -2,11 +2,11 @@
 
 import { useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge, type Tone } from "@/components/app/ui";
 import { approve, markItemDone, refresh, reject, undo } from "@/app/(app)/sites/[siteId]/queue/actions";
 import { CANT_CHECK, MARKED_DONE_BY_YOU, STALE_COPY } from "@/lib/queue/copy";
-import { ShopifyPlanLink } from "./shopify-plan";
 import type { DiffLine, QueueItemView, Shown } from "@/lib/dashboard/queue";
 
 export interface ItemFilters {
@@ -167,8 +167,8 @@ function ActionButton({ action, children, variant = "outline" }: { action: () =>
   );
 }
 
-/** `planUrl`: Shopify's plan page for the site's store, shown beside Refresh when an item failed for want of a plan. */
-export function QueueItem({ siteId, item, filters, planUrl = null }: { siteId: string; item: QueueItemView; filters: ItemFilters; planUrl?: string | null }) {
+/** `planLink`: to HUI's plan picker, shown beside Refresh when an item failed for want of a plan billed through Shopify. */
+export function QueueItem({ siteId, item, filters, planLink = null }: { siteId: string; item: QueueItemView; filters: ItemFilters; planLink?: { href: string; label: string } | null }) {
   const [editing, setEditing] = useState(false);
   const { status, mode } = item;
   const manual = mode === "manual";
@@ -243,7 +243,9 @@ export function QueueItem({ siteId, item, filters, planUrl = null }: { siteId: s
           {status === "stale" || status === "failed" ? (
             <ActionButton action={refresh.bind(null, siteId, item.id, filters)}>Refresh</ActionButton>
           ) : null}
-          {status === "failed" && item.planNeeded ? <ShopifyPlanLink href={planUrl} active={false} /> : null}
+          {status === "failed" && item.planNeeded && planLink ? (
+            <Link href={planLink.href} className={buttonVariants({ variant: "outline", size: "sm" })}>{planLink.label}</Link>
+          ) : null}
           {status === "applied" && item.canUndo ? <ActionButton action={undo.bind(null, siteId, item.id, filters)}>Undo</ActionButton> : null}
           {status === "pending" || status === "stale" || status === "failed" || (status === "approved" && manual && !item.markedDone) ? (
             <ActionButton action={reject.bind(null, siteId, item.id, filters)} variant="destructive">

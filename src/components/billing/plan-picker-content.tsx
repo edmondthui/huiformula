@@ -8,6 +8,7 @@ import { getSessionUser } from "@/lib/auth/auth";
 import { activeSiteCount } from "@/lib/billing/checkout";
 import { currentAccessSubscription } from "@/lib/billing/entitlement";
 import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
+import { planDestination } from "@/lib/billing/plan-destination";
 import { planRoute } from "@/lib/billing/plan-route";
 import { PLANS, pickerPlans, type Interval, type PlanId } from "@/lib/billing/plans";
 import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
@@ -59,7 +60,7 @@ export async function PlanPickerContent({ searchParams }: { searchParams: Promis
   if (route.via === "stripe") {
     const pass = await storeFromPass(db, user.id, (await cookies()).get(SHOPIFY_PASS_COOKIE)?.value);
     if (pass && !pass.linkedSiteId) redirect(SHOPIFY_LINK_PATH);
-    if (!isBillingConfigured()) redirect("/pricing");
+    if (!isBillingConfigured()) redirect((await planDestination(db, user.id)).href);
   }
 
   const [shopifyPlan, sub, activeSites] = await Promise.all([

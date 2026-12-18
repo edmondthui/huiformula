@@ -144,7 +144,13 @@ describe("ReportView", () => {
     expect(within(screen.getByRole("alert")).queryByRole("link", { name: /free audit/i })).toBeNull();
   });
 
-  it("pitches the plans to an account without paid access", () => {
+  it("a Shopify-route account's unpaid report links to the picker", () => {
+    render(<ReportView report={baseReport} destination={{ route: "shopify", href: "/dashboard/billing/plan" }} />);
+    expect(screen.getByRole("link", { name: "See plans" }).getAttribute("href")).toBe("/dashboard/billing/plan");
+    expect(screen.queryByRole("link", { name: "See what is coming" })).toBeNull();
+  });
+
+  it("the public report still links to /pricing", () => {
     render(<ReportView report={baseReport} />);
     expect(screen.getByRole("heading", { name: "Fix these automatically with HUI" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "See what is coming" }).getAttribute("href")).toBe("/pricing");

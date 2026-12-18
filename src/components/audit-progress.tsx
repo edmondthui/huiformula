@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AuditScan } from "./audit-scan";
+import { PLAN_LINK_LABEL } from "@/lib/billing/plan-links";
 import type { RunMode } from "@/lib/db/schema";
 import { FREE_AUDIT_AGAIN_TEXT, freeAuditAgainHref } from "@/lib/free-audit/messages";
 
@@ -78,6 +79,7 @@ export function AuditProgress({
   initialStatus,
   initialError,
   realtime,
+  plansHref = "/pricing",
 }: {
   runId: string;
   domain: string;
@@ -87,6 +89,8 @@ export function AuditProgress({
   initialError: string | null;
   /** Read-only per-run credentials, or null while the run has no Trigger run yet. */
   realtime: RunRealtime | null;
+  /** Where "See plans" leads this account (`planDestination`); the public pricing page without one. */
+  plansHref?: string;
 }) {
   const router = useRouter();
   const [status, setStatus] = useState<Status>(initialStatus);
@@ -198,7 +202,7 @@ export function AuditProgress({
         {error ? <p className="mt-3 text-sm">{error}</p> : null}
         <p className="mt-3 text-sm">Nothing was spent on your AI key.</p>
         <p className="mt-5 flex flex-wrap gap-4 text-sm font-medium">
-          <Link href="/pricing" className="underline underline-offset-4">See plans</Link>
+          <Link href={plansHref} className="underline underline-offset-4">{PLAN_LINK_LABEL.see}</Link>
           <Link href="/dashboard" className="underline underline-offset-4">Back to HUI</Link>
         </p>
       </div>

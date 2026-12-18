@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
+import { planDestination, signedInPlanDestination } from "@/lib/billing/plan-destination";
 import { syncAgencyExtraSites } from "@/lib/billing/site-limit";
 import { getStripe } from "@/lib/billing/stripe";
 import { addSite as addSiteForAccount, type AddSiteNotice } from "@/lib/dashboard/add-site";
@@ -18,8 +19,8 @@ export interface AddSiteState {
  * useActionState action for "Add a site": runs the first audit on HUI's key. The session,
  * entitlement and verified email are re-checked here (the form is not trusted). Started/queued
  * open the audit inside the new site's workspace (sidebar stays); a denial comes back as state so
- * the form shows why next to the field (plus the plan's limit and who bills it for site_limit, and the submitted
- * url for confirm_extra_site so the confirmation can resubmit it).
+ * the form shows why next to the field (plus where a plan is chosen for no_plan and site_limit, the
+ * plan's limit and who bills it for site_limit, and the submitted url for confirm_extra_site so the confirmation can resubmit it).
  * `confirmExtraSite=1` is the Agency owner accepting the extra-site charge.
  */
 export async function addSite(_prev: AddSiteState, formData: FormData): Promise<AddSiteState> {
@@ -38,7 +39,10 @@ export async function addSite(_prev: AddSiteState, formData: FormData): Promise<
     syncExtraSites: (accountId) => syncAgencyExtraSites(db, accountId, { stripe: getStripe() }),
   });
   if (decision.kind === "denied") {
-    if (decision.reason === "site_limit") return { notice: { reason: "site_limit", limit: decision.limit, billedBy: decision.billedBy } };
+    // At its limit the account already has a plan: a store pass plays no part in how it upgrades.
+    if (decision.reason === "site_limit")
+      return { notice: { reason: "site_limit", limit: decision.limit, billedBy: decision.billedBy, destination: await planDestination(db, user.id) } };
+    if (decision.reason === "no_plan") return { notice: { reason: "no_plan", destination: await signedInPlanDestination(db, user.id) } };
     if (decision.reason === "confirm_extra_site") return { notice: { reason: "confirm_extra_site", url: rawUrl } };
     return { notice: { reason: decision.reason, siteId: decision.siteId } };
   }

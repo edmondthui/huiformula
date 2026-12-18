@@ -112,22 +112,17 @@ describe("QueueItem", () => {
   });
 
   it("a store without a plan: the failed item shows the plan link beside Refresh", () => {
-    const PLAN_URL = "https://admin.shopify.com/store/hui-dev-test/charges/hui-seo/pricing_plans";
     const failed = item({ mode: "shopify", status: "failed", statusLabel: "Failed", error: SHOPIFY_PLAN_NEEDED_MESSAGE, planNeeded: true });
-    render(<ul><QueueItem siteId="s1" item={failed} filters={{}} planUrl={PLAN_URL} /></ul>);
+    render(<ul><QueueItem siteId="s1" item={failed} filters={{}} planLink={{ href: "/dashboard/billing/plan", label: "Choose a plan" }} /></ul>);
     expect(screen.getByText(SHOPIFY_PLAN_NEEDED_MESSAGE)).toBeTruthy();
     expect(button("Refresh")).toBeTruthy();
-    const link = screen.getByRole("link", { name: "Choose a plan in Shopify" });
-    expect(link.getAttribute("href")).toBe(PLAN_URL);
-    // Same tab: no target, so no rel either.
-    expect(link.getAttribute("target")).toBeNull();
-    expect(link.getAttribute("rel")).toBeNull();
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
   });
 
   it("any other failure shows no plan link", () => {
     const failed = item({ mode: "shopify", status: "failed", statusLabel: "Failed", error: "Shopify refused the change.", planNeeded: false });
-    render(<ul><QueueItem siteId="s1" item={failed} filters={{}} planUrl="https://admin.shopify.com/store/x/charges/y/pricing_plans" /></ul>);
-    expect(screen.queryByRole("link", { name: "Choose a plan in Shopify" })).toBeNull();
+    render(<ul><QueueItem siteId="s1" item={failed} filters={{}} planLink={{ href: "/dashboard/billing/plan", label: "Choose a plan" }} /></ul>);
+    expect(screen.queryByRole("link", { name: "Choose a plan" })).toBeNull();
   });
 
   it("failed items show the reason as a failure, with Refresh", () => {

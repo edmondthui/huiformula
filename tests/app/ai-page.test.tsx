@@ -8,7 +8,7 @@ import { createTestDb } from "../helpers/db";
 const state = vi.hoisted(() => ({ db: null as unknown, user: null as { id: string; email: string; emailVerified: boolean } | null }));
 class Redirect extends Error { constructor(readonly to: string) { super(to); } }
 vi.mock("@/lib/db/client", () => ({ get db() { return state.db; } }));
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) }));
 vi.mock("@/lib/auth/auth", () => ({ getSessionUser: async () => state.user }));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => { throw new Redirect(to); }, useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/app/(app)/account/ai/actions", () => ({ saveAiKey: async () => ({}), removeAiKey: async () => {}, testAiKey: async () => ({ ok: true }) }));
@@ -61,5 +61,6 @@ describe("/account/ai: HUI's free key", () => {
     await page();
     expect(screen.queryByText(HOUSE_KEY_COPY)).toBeNull();
     expect(screen.queryByText(/free tokens used this month/)).toBeNull();
+    expect(screen.getByRole("link", { name: "See plans" }).getAttribute("href")).toBe("/dashboard/billing/plan");
   });
 });

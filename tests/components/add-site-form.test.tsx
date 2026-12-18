@@ -51,11 +51,21 @@ describe("AddSiteForm", () => {
 
   it("the upgrade link goes to the plan picker", async () => {
     render(<AddSiteForm />);
-    await submit({ notice: { reason: "site_limit", limit: 5, billedBy: "shopify" } });
+    await submit({ notice: { reason: "site_limit", limit: 5, billedBy: "shopify", destination: { route: "shopify", href: "/dashboard/billing/plan" } } });
     expect(screen.getByRole("alert").textContent).toBe("Your plan includes 5 sites. Upgrade to add more.");
     expect(screen.getByRole("link", { name: "Upgrade to add more" }).getAttribute("href")).toBe("/dashboard/billing/plan");
-    await submit({ notice: { reason: "site_limit", limit: 1, billedBy: "shopify" } });
+    // A card plan beside a Shopify plan: still HUI's picker, never the card plan's controls.
+    await submit({ notice: { reason: "site_limit", limit: 1, billedBy: "stripe", destination: { route: "shopify", href: "/dashboard/billing/plan" } } });
+    expect(screen.getByRole("link", { name: "Upgrade to add more" }).getAttribute("href")).toBe("/dashboard/billing/plan");
     expect(screen.getByRole("alert").textContent).toBe("Your plan includes 1 site. Upgrade to add more.");
+  });
+
+  it("no_plan: a Shopify-route account's link goes to the picker, anyone else's to /pricing", async () => {
+    render(<AddSiteForm />);
+    await submit({ notice: { reason: "no_plan", destination: { route: "shopify", href: "/dashboard/billing/plan" } } });
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/dashboard/billing/plan");
+    await submit({ notice: { reason: "no_plan", destination: { route: "stripe", href: "/pricing" } } });
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/pricing");
   });
 
   it("confirm_extra_site shows the price and a form that resubmits the url with confirmExtraSite=1", async () => {
