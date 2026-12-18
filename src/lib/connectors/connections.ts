@@ -83,6 +83,8 @@ export interface ShopifyStorePlan {
   test: boolean;
   /** On a `billing` store: true when it has only paid time left (a cancel) and no live charge of its own, so disconnecting it doesn't end the plan. */
   paidTimeOnly?: boolean;
+  /** On a `billing` store whose downgrade waits for the end of the cycle: when the paid `tier` ends. It runs until then even if the store is disconnected. */
+  paidUntil?: Date;
 }
 
 export interface ShopifySummary {
@@ -450,6 +452,7 @@ async function storePlan(db: Db, siteId: string, shopDomain: string): Promise<Sh
       billingShopName: billing.shopName || billing.shopDomain || "another store",
       test: billing.test,
       ...(own && billing.source === "remainder" && !shopify.others.some((o) => o.source === "store" && o.shopDomain === shopDomain) ? { paidTimeOnly: true } : {}),
+      ...(own && shopify.changesTo ? { paidUntil: shopify.changesTo.on } : {}),
     };
   }
   const sub = await currentAccessSubscription(db, site.accountId);

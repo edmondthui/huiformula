@@ -626,7 +626,9 @@ describe("a Shopify connection", () => {
     expect((await planOf()).plan).toMatchObject({ state: "billing", tier: "pro", paidTimeOnly: true });
     // A waiting downgrade: this store's own charge is still live.
     await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" }).where(eq(shopifyInstallations.shopDomain, SHOP));
-    expect((await planOf()).plan.paidTimeOnly).toBeUndefined();
+    const waiting = (await planOf()).plan;
+    expect(waiting.paidTimeOnly).toBeUndefined();
+    expect(waiting).toMatchObject({ state: "billing", tier: "pro", paidUntil: new Date("2099-01-01T00:00:00Z") });
   });
 
   it("a card-billed account is asked to move its plan, with its card tier and interval", async () => {

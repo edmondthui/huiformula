@@ -9,6 +9,7 @@ import type { Interval, PlanId } from "@/lib/billing/plans";
 import {
   cancelAndConfirm,
   cancelShopifyChargeById,
+  shopifyChargeState,
   createShopifyCharge,
   readShopifyCharge,
   ShopifyChargeError,
@@ -506,7 +507,7 @@ describe("cancelAndConfirm", () => {
   it("a cancel Shopify accepts needs no read", async () => {
     const sub = shop.addAppSubscription({ name: "HUI Pro" });
     await install(shop, paying("pro", "month", sub.id));
-    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe(true);
+    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe("over");
     expect(shop.billingCalls().map((c) => c.operation)).toEqual([CANCEL_OP]);
   });
 
@@ -515,18 +516,18 @@ describe("cancelAndConfirm", () => {
     await install(shop, paying("pro", "month", sub.id));
     // Refused, and Shopify still has it active.
     shop.store.userErrors[CANCEL_OP] = [{ field: ["id"], message: "no" }];
-    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe(false);
+    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe("refused");
     delete shop.store.userErrors[CANCEL_OP];
     // Applied, but no reply: the read shows it gone.
     shop.store.timeoutsAfterApply[CANCEL_OP] = 1;
-    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe(true);
+    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe("over");
     // Already cancelled: Shopify refuses, the read shows it gone.
-    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe(true);
+    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe("over");
     // Refused and the read fails too: unknown.
     shop.setHook((call) => {
       if (call.operation?.startsWith("HuiAppSubscriptions")) shop.store.graphqlStatuses = [403];
     });
-    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe(false);
+    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe("unknown");
   });
 
   it("a pending charge is judged by its own status, not by the active charge", async () => {
@@ -534,10 +535,40 @@ describe("cancelAndConfirm", () => {
     const pending = shop.addAppSubscription({ name: "HUI Agency", status: "PENDING" });
     await install(shop, paying("pro", "month", active.id));
     shop.store.timeoutsAfterApply[CANCEL_OP] = 1;
-    expect(await cancelAndConfirm(db, SHOP, pending.id, { prorate: false, pending: true }, { fetch })).toBe(true);
+    expect(await cancelAndConfirm(db, SHOP, pending.id, { prorate: false, pending: true }, { fetch })).toBe("over");
     const second = shop.addAppSubscription({ name: "HUI Agency", status: "PENDING" });
     shop.store.userErrors[CANCEL_OP] = [{ field: ["id"], message: "no" }];
-    expect(await cancelAndConfirm(db, SHOP, second.id, { prorate: false, pending: true }, { fetch })).toBe(false);
+    expect(await cancelAndConfirm(db, SHOP, second.id, { prorate: false, pending: true }, { fetch })).toBe("unknown");
+  });
+
+  it("a frozen charge is not over, whether it was the active one or a waiting change", async () => {
+    const sub = shop.addAppSubscription({ name: "HUI Pro", status: "FROZEN" });
+    await install(shop, paying("pro", "month", sub.id));
+    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe("unknown");
+    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false, pending: true }, { fetch })).toBe("unknown");
+    expect(await shopifyChargeState(db, SHOP, sub.id, { fetch })).toBe("unknown");
+  });
+
+  it("a cancelled charge is not over while another charge is active", async () => {
+    const old = shop.addAppSubscription({ name: "HUI Pro", status: "CANCELLED" });
+    const next = shop.addAppSubscription({ name: "HUI Agency" });
+    await install(shop, paying("pro", "month", old.id));
+    expect(await cancelAndConfirm(db, SHOP, old.id, { prorate: false }, { fetch })).toBe("unknown");
+    expect(await shopifyChargeState(db, SHOP, old.id, { fetch })).toBe("replaced");
+    expect(await shopifyChargeState(db, SHOP, next.id, { fetch })).toBe("active");
+    next.status = "CANCELLED";
+    expect(await shopifyChargeState(db, SHOP, old.id, { fetch })).toBe("over");
+    // Unknown to Shopify counts as over.
+    expect(await shopifyChargeState(db, SHOP, "gid://shopify/AppSubscription/404", { fetch })).toBe("over");
+  });
+
+  it("still active after a cancel that got no answer is unknown, not refused: it may yet apply", async () => {
+    const sub = shop.addAppSubscription({ name: "HUI Pro" });
+    await install(shop, paying("pro", "month", sub.id));
+    shop.setHook((call) => {
+      if (call.operation === CANCEL_OP) shop.store.graphqlStatuses = [403];
+    });
+    expect(await cancelAndConfirm(db, SHOP, sub.id, { prorate: false }, { fetch })).toBe("unknown");
   });
 });
 

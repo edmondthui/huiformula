@@ -1,5 +1,5 @@
 {
-  "id": "f8368ece-b40a-484d-8162-d58c3d1e2d19",
+  "id": "2d5e4db4-6f1b-49fa-bb8d-2843fae27a7e",
   "prevId": "8ad46f7b-61d8-4163-b12a-950355bb1b09",
   "version": "7",
   "dialect": "postgresql",
@@ -2875,6 +2875,12 @@
         "billing_pending_created_at": {
           "name": "billing_pending_created_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "billing_cancel_requested_id": {
+          "name": "billing_cancel_requested_id",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

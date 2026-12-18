@@ -90,6 +90,13 @@ type Duplicate = { accountId: string; billingShop: string; subscriptionId: strin
  * is ever cleared. An unchanged subscription id touches no remainder. A store relinked to another
  * account during the read gets its own row written and no remainder or duplicate work.
  *
+ * When "Cancel plan" asked Shopify to cancel the stored charge and never learned the outcome
+ * (`billingCancelRequestedId`), the same read asks for that charge's status. The stored row then
+ * leaves its remainder in the transaction that stores "none", only when the id asked for is still
+ * the stored one, Shopify reports it `CANCELLED`, no charge is active, and the account still owns
+ * the store's live link. The id is cleared then, and when a different charge is active. A charge
+ * that is only frozen leaves nothing.
+ *
  * A newly active charge in a store while another store is the account's billing store
  * (`accountBillingStore`, from the answers stored before this write), and that HUI did not create
  * here (it is not the store's pending id), is a duplicate: it is stored as none, cancelled with a prorated credit, and the
@@ -112,6 +119,7 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
       billingStatus: shopifyInstallations.billingStatus,
       billingCheckedAt: shopifyInstallations.billingCheckedAt,
       pendingId: shopifyInstallations.billingPendingSubscriptionId,
+      cancelId: shopifyInstallations.billingCancelRequestedId,
     })
     .from(shopifyInstallations)
     .where(eq(shopifyInstallations.shopDomain, shopDomain));
@@ -138,7 +146,7 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
 
   let read: Awaited<ReturnType<typeof readShopifyCharge>>;
   try {
-    read = await readShopifyCharge(db, shopDomain, { fetch: opts.fetch, now, pendingId: install.pendingId });
+    read = await readShopifyCharge(db, shopDomain, { fetch: opts.fetch, now, pendingId: install.pendingId, statusOf: install.cancelId });
   } catch {
     return "unknown";
   }
@@ -160,6 +168,15 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
     if (!row || !BILLING_CHECKED_STATES.includes(row.status)) return null;
     if (row.billingCheckedAt && row.billingCheckedAt.getTime() >= now.getTime()) return null;
 
+    const cancelId = row.billingCancelRequestedId;
+    // Cancel plan was asked for after this read was prepared, so it didn't ask about that charge:
+    // storing "none" here would lose the paid time. The next read settles it.
+    if (!read.charge && cancelId !== null && cancelId === row.billingSubscriptionId && cancelId !== install.cancelId) return null;
+    const subject = cancelId !== null && cancelId === install.cancelId ? read.subject : undefined;
+    // An interrupted Cancel plan went through: the paid time it didn't write.
+    const cancelWentThrough = subject !== undefined && cancelId === row.billingSubscriptionId && subject.status === "CANCELLED" && subject.activeId === null && accountId !== null;
+    const clearCancel = cancelWentThrough || (subject !== undefined && subject.activeId !== null && subject.activeId !== cancelId);
+
     let charge: ShopifyCharge | null = read.charge;
     const newlyActive = charge !== null && charge.id !== row.billingSubscriptionId;
     const pendingId = row.billingPendingSubscriptionId;
@@ -171,6 +188,11 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
     const effectiveBefore = await effectiveRank(t, row, accountId, now);
     let duplicate: Duplicate | null = null;
     let remaindersCleared = false;
+
+    if (cancelWentThrough && accountId) {
+      const kept = remainderFromStored(row, now);
+      if (kept) await grantRemainder(t, { accountId, shopDomain, shopName: row.shopName, ...kept }, now);
+    }
 
     if (charge && newlyActive && accountId) {
       // The account's billing store as it stood before this write (this store's old charge included).
@@ -205,7 +227,7 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
     } as const;
     await tx
       .update(shopifyInstallations)
-      .set({ ...next, ...(clearPending ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}), billingCheckedAt: now, updatedAt: now })
+      .set({ ...next, ...(clearPending ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}), ...(clearCancel ? { billingCancelRequestedId: null } : {}), billingCheckedAt: now, updatedAt: now })
       .where(and(eq(shopifyInstallations.shopDomain, shopDomain), inArray(shopifyInstallations.status, BILLING_CHECKED_STATES)));
     const effectiveAfter = await effectiveRank(t, { ...row, ...next }, accountId, now);
     return {

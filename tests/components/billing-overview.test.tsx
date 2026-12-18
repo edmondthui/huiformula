@@ -284,12 +284,12 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
   it.each([
     ["missing", null],
     ["past", new Date("2020-01-01T00:00:00Z")],
-  ])("with a %s cycle end it says the plan ends at once", async (_, periodEnd) => {
+  ])("with a %s cycle end it says HUI checks with Shopify first", async (_, periodEnd) => {
     await store(SHOP, { plan: "pro", periodEnd });
     await linked("store.com", SHOP);
     render(await BillingOverview());
-    expect(screen.getByText("Cancelling stops the Shopify charge. Nothing is charged again. Your plan ends as soon as you cancel.")).toBeTruthy();
-    expect(within(openConfirm("Cancel plan")).getByText("Cancel your plan? It ends now.")).toBeTruthy();
+    expect(screen.getByText("Cancelling stops the Shopify charge. Nothing is charged again. If no paid time is left, your plan ends as soon as you cancel.")).toBeTruthy();
+    expect(within(openConfirm("Cancel plan")).getByText("Cancel your plan? HUI checks the end date with Shopify first. If no paid time is left, your plan ends now.")).toBeTruthy();
   });
 
   it("Cancel is offered only for the billing store, and no store is listed twice", async () => {

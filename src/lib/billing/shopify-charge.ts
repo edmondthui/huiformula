@@ -82,6 +82,13 @@ const APP_SUBSCRIPTIONS_AND_PENDING = `query HuiAppSubscriptionsAndPending($pend
   pending: node(id: $pendingId) { __typename ... on AppSubscription { id status } }
 }`;
 
+/** The same read, plus the statuses of charges by id, in the order asked (null for one Shopify doesn't know). */
+const APP_SUBSCRIPTIONS_AND_STATUS = `query HuiAppSubscriptionsAndStatus($ids: [ID!]!) {
+  currentAppInstallation { activeSubscriptions { id name status test currentPeriodEnd lineItems { plan { pricingDetails { __typename ... on AppRecurringPricing { interval price { amount currencyCode } } } } } } }
+  shop { plan { partnerDevelopment } }
+  nodes(ids: $ids) { __typename ... on AppSubscription { id status } }
+}`;
+
 const SHOP_PLAN = `query HuiShopPlan { shop { plan { partnerDevelopment } } }`;
 
 const CREATE = `mutation HuiAppSubscriptionCreate($name: String!, $lineItems: [AppSubscriptionLineItemInput!]!, $returnUrl: URL!, $test: Boolean, $replacementBehavior: AppSubscriptionReplacementBehavior) {
@@ -99,7 +106,7 @@ const CANCEL = `mutation HuiAppSubscriptionCancel($id: ID!, $prorate: Boolean) {
   }
 }`;
 
-/** Shopify statuses of a charge that will never be active (again). */
+/** Shopify statuses of a charge that will never be active (again). Not `FROZEN`: an unpaid charge can resume billing. */
 export const SHOPIFY_CHARGE_GONE: ReadonlySet<string> = new Set(["DECLINED", "EXPIRED", "CANCELLED"]);
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -163,29 +170,40 @@ function parseCharge(sub: Record<string, unknown>): ShopifyCharge {
  * while Shopify says the store is a development store. With `pendingId` (a charge HUI created and
  * recorded as pending) the same request also asks for that subscription's status: `pendingStatus`
  * is Shopify's status for it (`PENDING`, `DECLINED`, …), or null when Shopify has no such
- * subscription. Throws `ShopifyChargeError("unavailable")` on any HTTP, GraphQL or shape error: a
+ * subscription. With `statusOf` (any charge, by id) it asks for that charge's status too: `subject`
+ * is Shopify's status for it (null when unknown to Shopify) and the id of whatever charge is active,
+ * a test charge included. Throws `ShopifyChargeError("unavailable")` on any HTTP, GraphQL or shape error: a
  * failure is never "no charge".
  */
 export async function readShopifyCharge(
   db: Db,
   shopDomain: string,
-  deps: { fetch?: FetchLike; now?: Date; pendingId?: string | null } = {},
-): Promise<{ charge: ShopifyCharge | null; developmentStore: boolean; pendingStatus?: string | null }> {
+  deps: { fetch?: FetchLike; now?: Date; pendingId?: string | null; statusOf?: string | null } = {},
+): Promise<{
+  charge: ShopifyCharge | null;
+  developmentStore: boolean;
+  pendingStatus?: string | null;
+  subject?: { status: string | null; activeId: string | null };
+}> {
   try {
     if (!isShopDomain(shopDomain)) throw new ShopifyChargeError("unavailable");
     const client = shopifyStoreClient(db, shopDomain, deps);
-    const data = deps.pendingId
-      ? await client.query<unknown>(APP_SUBSCRIPTIONS_AND_PENDING, { pendingId: deps.pendingId })
-      : await client.query<unknown>(APP_SUBSCRIPTIONS);
+    const { statusOf, pendingId } = deps;
+    const data = statusOf
+      ? await client.query<unknown>(APP_SUBSCRIPTIONS_AND_STATUS, { ids: pendingId ? [statusOf, pendingId] : [statusOf] })
+      : pendingId
+        ? await client.query<unknown>(APP_SUBSCRIPTIONS_AND_PENDING, { pendingId })
+        : await client.query<unknown>(APP_SUBSCRIPTIONS);
     const developmentStore = partnerDevelopment(data);
     const install = isObject(data) ? data.currentAppInstallation : undefined;
     const subs = isObject(install) ? install.activeSubscriptions : undefined;
     if (!Array.isArray(subs) || !subs.every(isObject)) throw new Unexpected();
-    const pending = deps.pendingId ? { pendingStatus: pendingStatusOf(data) } : {};
     const active = subs.find((s) => s.status === "ACTIVE");
-    if (!active) return { charge: null, developmentStore, ...pending };
-    const charge = parseCharge(active);
-    return { charge: charge.test && !developmentStore ? null : charge, developmentStore, ...pending };
+    const charge = active ? parseCharge(active) : null;
+    const asked = statusOf ? statusesOf(data, pendingId ? 2 : 1) : null;
+    const pending = pendingId ? { pendingStatus: asked ? asked[1]! : pendingStatusOf(data) } : {};
+    const subject = asked ? { subject: { status: asked[0]!, activeId: charge?.id ?? null } } : {};
+    return { charge: charge?.test && !developmentStore ? null : charge, developmentStore, ...pending, ...subject };
   } catch (err) {
     throw asChargeError("read", err, shopDomain);
   }
@@ -198,6 +216,17 @@ function pendingStatusOf(data: unknown): string | null {
   if (node === null) return null;
   if (!isObject(node)) throw new Unexpected();
   return typeof node.status === "string" ? node.status : null;
+}
+
+/** The statuses of the charges asked for by id; null for one Shopify doesn't know. */
+function statusesOf(data: unknown, count: number): (string | null)[] {
+  const nodes = isObject(data) ? data.nodes : undefined;
+  if (!Array.isArray(nodes) || nodes.length !== count) throw new Unexpected();
+  return nodes.map((node) => {
+    if (node === null) return null;
+    if (!isObject(node) || typeof node.status !== "string") throw new Unexpected();
+    return node.status;
+  });
 }
 
 /** Shopify's approval page: `https:` on `admin.shopify.com` or the store's own myshopify host. */
@@ -407,11 +436,42 @@ export async function cancelShopifyChargeById(
 }
 
 /**
- * Cancels one charge and says whether it is over. A failed cancel may still have been applied (a
- * timeout) or may be refused because the charge is already over, so after an error the store is
- * read once: true when Shopify shows no active charge or, with `pending` (a change waiting for
- * approval), when that change itself is declined, expired, cancelled or unknown to Shopify. False
- * when it still stands, or when the read fails too (the outcome is then unknown).
+ * What Shopify says about one charge now, always by its own id:
+ * - `over`: declined, expired, cancelled or unknown to Shopify, and no other charge is active;
+ * - `active`: it is the store's active charge;
+ * - `replaced`: another charge is active;
+ * - `unknown`: anything else. A `FROZEN` charge (not paid, can resume billing) is not active and
+ *   not over either. Also when the read fails.
+ */
+export async function shopifyChargeState(
+  db: Db,
+  shopDomain: string,
+  subscriptionId: string,
+  deps: { fetch?: FetchLike; now?: Date } = {},
+): Promise<"over" | "active" | "replaced" | "unknown"> {
+  try {
+    const { subject } = await readShopifyCharge(db, shopDomain, { ...deps, pendingId: null, statusOf: subscriptionId });
+    if (!subject) return "unknown";
+    if (subject.activeId !== null) return subject.activeId === subscriptionId ? "active" : "replaced";
+    return isGone(subject.status) ? "over" : "unknown";
+  } catch (err) {
+    if (!(err instanceof ShopifyChargeError)) throw err;
+    return "unknown";
+  }
+}
+
+const isGone = (status: string | null) => status === null || SHOPIFY_CHARGE_GONE.has(status);
+
+/**
+ * Cancels one charge and says what came of it. A failed cancel may still have been applied (a
+ * timeout) or may be refused because the charge is already over, so after an error Shopify is asked
+ * once about that very charge:
+ * - `over`: Shopify accepted the cancel, or the charge is over (`shopifyChargeState`);
+ * - `refused`: Shopify refused and the charge is still active;
+ * - `unknown`: anything else (the read failed, the charge is frozen, another one is active, or it
+ *   is still active after a cancel that got no answer and may yet apply).
+ *
+ * `pending`: a change still waiting for approval, beside the active charge: its own status decides alone.
  */
 export async function cancelAndConfirm(
   db: Db,
@@ -419,19 +479,24 @@ export async function cancelAndConfirm(
   subscriptionId: string,
   opts: { prorate: boolean; pending?: boolean },
   deps: { fetch?: FetchLike; now?: Date } = {},
-): Promise<boolean> {
+): Promise<"over" | "refused" | "unknown"> {
+  let refused: boolean;
   try {
     await cancelShopifyChargeById(db, shopDomain, subscriptionId, { prorate: opts.prorate }, deps);
-    return true;
+    return "over";
   } catch (err) {
     if (!(err instanceof ShopifyChargeError)) throw err;
+    refused = err.code === "refused";
   }
-  try {
-    const read = await readShopifyCharge(db, shopDomain, opts.pending ? { ...deps, pendingId: subscriptionId } : deps);
-    if (!opts.pending) return read.charge === null;
-    return read.pendingStatus == null || SHOPIFY_CHARGE_GONE.has(read.pendingStatus);
-  } catch (err) {
-    if (!(err instanceof ShopifyChargeError)) throw err;
-    return false;
+  if (opts.pending) {
+    try {
+      const { subject } = await readShopifyCharge(db, shopDomain, { ...deps, statusOf: subscriptionId });
+      return subject && isGone(subject.status) ? "over" : "unknown";
+    } catch (err) {
+      if (!(err instanceof ShopifyChargeError)) throw err;
+      return "unknown";
+    }
   }
+  const state = await shopifyChargeState(db, shopDomain, subscriptionId, deps);
+  return state === "over" ? "over" : state === "active" && refused ? "refused" : "unknown";
 }

@@ -275,6 +275,9 @@ export async function linkShopifyStore(
   try {
     // The link and the end of another account's paid time for this store (spec D4) commit together.
     written = await db.transaction(async (tx) => {
+      // The lock order of every billing write: the account's charge lock, then the store's row.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shopify-charge:${input.accountId}`}))`);
+      await tx.select({ shop: shopifyInstallations.shopDomain }).from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shop)).for("update");
       const made = await tx
         .insert(connections)
         .values({ siteId: site.id, ...values })
@@ -285,7 +288,11 @@ export async function linkShopifyStore(
           setWhere: sql`not (${connections.platform} = 'wordpress' and ${connections.status} <> 'disconnected')`,
         })
         .returning({ siteId: connections.siteId });
-      if (made.length > 0) others = await clearRemaindersForLink(tx as unknown as Db, shop, input.accountId);
+      if (made.length > 0) {
+        others = await clearRemaindersForLink(tx as unknown as Db, shop, input.accountId);
+        // An interrupted Cancel plan belonged to the link before this one: it grants this account nothing.
+        await tx.update(shopifyInstallations).set({ billingCancelRequestedId: null }).where(eq(shopifyInstallations.shopDomain, shop));
+      }
       return made;
     });
   } catch (err) {
@@ -393,6 +400,8 @@ export async function markUninstalled(
           refreshExpiresAt: null,
           billingStatus: "none",
           billingPlan: null,
+          // The paid time is settled here; an interrupted Cancel plan has nothing left to grant.
+          billingCancelRequestedId: null,
           uninstalledAt: at,
           updatedAt: new Date(),
         })

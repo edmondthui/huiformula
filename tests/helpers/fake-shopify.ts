@@ -785,6 +785,13 @@ function registerBillingOperations(handlers: Map<string, FakeOperationHandler>):
       pending: sub ? { __typename: "AppSubscription", id: sub.id, status: sub.status } : null,
     };
   });
+  handlers.set("HuiAppSubscriptionsAndStatus", (ctx) => ({
+    ...handlers.get("HuiAppSubscriptions")!(ctx),
+    nodes: (ctx.variables.ids as string[]).map((id) => {
+      const sub = ctx.store.billing.subscriptions.find((s) => s.id === id);
+      return sub ? { __typename: "AppSubscription", id: sub.id, status: sub.status } : null;
+    }),
+  }));
   handlers.set("HuiAppSubscriptionCreate", ({ store, variables, userErrors }) => {
     if (userErrors.length > 0) return { appSubscriptionCreate: { appSubscription: null, confirmationUrl: null, userErrors } };
     const items = (variables.lineItems ?? []) as { plan?: { appRecurringPricingDetails?: { price?: { amount?: unknown; currencyCode?: unknown }; interval?: unknown } } }[];

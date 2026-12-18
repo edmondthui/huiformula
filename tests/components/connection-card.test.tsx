@@ -256,6 +256,13 @@ describe("ConnectionCard (Shopify)", () => {
     expect(screen.queryByText(/doesn't remove the app or stop its Shopify charge/)).toBeNull();
   });
 
+  it("while a downgrade waits, the note says the paid plan outlives a disconnect", () => {
+    card(store({ plan: { ...BILLING, paidUntil: new Date("2027-01-15T12:00:00Z") } }));
+    expect(screen.getByText(/If you disconnect it, your Pro plan still runs until January 15, 2027\. After that your other sites have no plan from this store until you connect it again\./)).toBeTruthy();
+    expect(screen.queryByText(/ends the plan for your other sites/)).toBeNull();
+    expect(document.body.textContent).not.toContain("\u2014");
+  });
+
   it("a store that doesn't carry the plan gets a note that is true for it, never that disconnecting stops a charge", () => {
     for (const plan of [
       { state: "covered" as const, tier: "pro" as const, interval: "month" as const, billingShopName: "Other Store", test: true },

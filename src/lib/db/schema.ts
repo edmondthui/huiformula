@@ -518,6 +518,13 @@ export const shopifyInstallations = pgTable("shopify_installations", {
   billingPendingSubscriptionId: text("billing_pending_subscription_id"),
   /** When HUI created that pending charge: an unapproved first charge blocks other stores for 48 hours (Shopify expires it after about two days). */
   billingPendingCreatedAt: timestamp("billing_pending_created_at", { withTimezone: true }),
+  /**
+   * The id of the active charge "Cancel plan" last asked Shopify to cancel, committed before that
+   * request and cleared when its outcome is known. Grants nothing by itself: when a later Admin API
+   * read shows this very charge `CANCELLED` while it is still the stored one, the paid time the
+   * interrupted cancel didn't write is kept. Never set for a duplicate store's charge.
+   */
+  billingCancelRequestedId: text("billing_cancel_requested_id"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { checkShopifyAction, disconnectShopifyAction, disconnectWp } from "@/app/(app)/sites/[siteId]/settings/actions";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { PLANS, type PlanId } from "@/lib/billing/plans";
 import { PLUGIN_MISSING_MESSAGE, type ConnectionSummary, type ShopifySummary, type WordPressSummary } from "@/lib/connectors/connections";
 import { connectionStoppedMessage } from "@/lib/connectors/platform-copy";
 import type { SeoPlugin } from "@/lib/connectors/wordpress";
@@ -44,6 +45,16 @@ export const SHOPIFY_DISCONNECT_NOTE = "Disconnecting this store stops HUI from 
 /** The billing store's Disconnect note: what disconnecting and removing the app each do to the account's plan. */
 export const SHOPIFY_BILLING_DISCONNECT_NOTE =
   "This store carries your HUI plan. Disconnecting it ends the plan for your other sites until you connect it again. To stop paying, cancel the plan on the Billing page. If you remove HUI from the store in Shopify, your plan stays until the end of the cycle you paid for.";
+/** The billing store's note while a downgrade waits: the paid tier outlives a disconnect, the lower plan after it does not. */
+export const shopifyWaitingDisconnectNote = (tier: PlanId, until: Date) =>
+  `This store carries your HUI plan. If you disconnect it, your ${PLANS[tier].name} plan still runs until ${formatDay(until)}. After that your other sites have no plan from this store until you connect it again. To stop paying, cancel the plan on the Billing page. If you remove HUI from the store in Shopify, your plan stays until the end of the cycle you paid for.`;
+const formatDay = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+/** The Disconnect note that is true for this store's part in the account's plan. */
+function shopifyDisconnectNote(plan: ShopifySummary["plan"]): string {
+  if (plan.state !== "billing" || plan.paidTimeOnly) return SHOPIFY_DISCONNECT_NOTE;
+  return plan.paidUntil && plan.tier ? shopifyWaitingDisconnectNote(plan.tier, plan.paidUntil) : SHOPIFY_BILLING_DISCONNECT_NOTE;
+}
 /** What a Shopify connection's one-click types apply to, as the card groups them. */
 const SHOPIFY_GROUPS = ["Products", "Collections", "Pages", "Blog posts"] as const;
 
@@ -215,7 +226,7 @@ function ShopifyConnected({ siteId, live }: { siteId: string; live: ShopifySumma
           <Button type="submit" variant="outline" size="sm">Disconnect</Button>
         </form>
       </div>
-      <p className="text-sm text-fog-400">{live.plan.state === "billing" && !live.plan.paidTimeOnly ? SHOPIFY_BILLING_DISCONNECT_NOTE : SHOPIFY_DISCONNECT_NOTE}</p>
+      <p className="text-sm text-fog-400">{shopifyDisconnectNote(live.plan)}</p>
       <StorefrontPasswordForm siteId={siteId} saved={live.storefrontPasswordSaved === true} />
     </div>
   );

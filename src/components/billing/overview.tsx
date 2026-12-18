@@ -92,7 +92,7 @@ type Kept = { plan: PlanId; until: Date };
 /**
  * What the account keeps after "Cancel plan", by the action's own rules: the best of the paid time
  * it already has and what the billing store's stored charge would leave (`remainderFromStored`).
- * Null when nothing is left: the plan then ends at once.
+ * Null when HUI knows of nothing left.
  */
 function keptAfterCancel(plan: ShopifyAccountPlan, row: Awaited<ReturnType<typeof billingStoreRow>>): Kept | null {
   const kept: Kept[] = [plan.billing, ...plan.others].flatMap((s) => (s.source === "remainder" && s.endsAt ? [{ plan: s.plan, until: s.endsAt }] : []));
@@ -130,7 +130,7 @@ const shopifyEndingLine = (end: Date) => `Your plan runs until ${formatDate(end)
 const shopifyRemovedLine = (store: string | null, end: Date) => `HUI was removed from ${store || "your store"}. Your plan ends on ${formatDate(end)}.`;
 const SHOPIFY_CANCEL_NOTE = "Cancelling stops the Shopify charge. Nothing is charged again.";
 
-/** "Cancel plan" for the billing store, with a confirm step; `keeps` is what stays after it, null when the plan ends at once. */
+/** "Cancel plan" for the billing store, with a confirm step; `keeps` is what stays after it, null when the stored row has no usable end (the action then asks Shopify first). */
 function CancelPlanForm({ shopDomain, keeps }: { shopDomain: string; keeps: Kept | null }) {
   const stays = keeps ? `You keep ${PLANS[keeps.plan].name} until ${formatDate(keeps.until)}.` : null;
   return (
@@ -139,12 +139,12 @@ function CancelPlanForm({ shopDomain, keeps }: { shopDomain: string; keeps: Kept
         action={cancelShopifyPlan}
         shopDomain={shopDomain}
         label="Cancel plan"
-        question={`Cancel your plan? ${stays ?? "It ends now."}`}
+        question={`Cancel your plan? ${stays ?? "HUI checks the end date with Shopify first. If no paid time is left, your plan ends now."}`}
         keepLabel="Keep plan"
         className="text-sm font-medium text-fog-300 underline-offset-4 hover:text-fog-100 hover:underline"
       />
       <p className="text-sm text-fog-400">
-        {SHOPIFY_CANCEL_NOTE} {stays ?? "Your plan ends as soon as you cancel."}
+        {SHOPIFY_CANCEL_NOTE} {stays ?? "If no paid time is left, your plan ends as soon as you cancel."}
       </p>
     </div>
   );

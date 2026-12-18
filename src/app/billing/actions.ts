@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/auth";
@@ -25,6 +25,7 @@ import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import {
   cancelAndConfirm,
   createShopifyCharge,
+  shopifyChargeState,
   ShopifyChargeError,
   type ShopifyChargeErrorCode,
 } from "@/lib/billing/shopify-charge";
@@ -272,18 +273,43 @@ async function cancelNotConfirmed(shopDomain: string, otherwise: string): Promis
 }
 
 /**
- * "Cancel plan" on /dashboard/billing (spec D4, rulings R10 and R11): the posted `shop` must be the
- * signed-in account's billing store (its best live store with an active charge, found from the
- * session).
+ * Records that Cancel plan is about to ask Shopify to cancel this charge (committed before the
+ * request, so a later read can keep the paid time if HUI never learns the outcome). False when the
+ * store's stored charge is another one by now.
+ */
+async function markCancelRequested(shopDomain: string, subscriptionId: string): Promise<boolean> {
+  const marked = await db
+    .update(shopifyInstallations)
+    .set({ billingCancelRequestedId: subscriptionId })
+    .where(and(eq(shopifyInstallations.shopDomain, shopDomain), or(isNull(shopifyInstallations.billingSubscriptionId), eq(shopifyInstallations.billingSubscriptionId, subscriptionId))))
+    .returning({ shopDomain: shopifyInstallations.shopDomain });
+  return marked.length > 0;
+}
+
+/** Forgets a cancel request: the one for `subscriptionId`. */
+const clearCancelRequested = (shopDomain: string, subscriptionId: string) =>
+  db
+    .update(shopifyInstallations)
+    .set({ billingCancelRequestedId: null })
+    .where(and(eq(shopifyInstallations.shopDomain, shopDomain), eq(shopifyInstallations.billingCancelRequestedId, subscriptionId)));
+
+/**
+ * "Cancel plan" on /dashboard/billing (spec D4, rulings R10, R11, R13 and R14): the posted `shop`
+ * must be the signed-in account's billing store (its best live store with an active charge, found
+ * from the session).
  *
  * 1. Reads the stored row. When it can't be trusted for this (a change waits for approval and may
- *    already be approved, or the cycle end is missing or past), reads the store's charge first
- *    (`refreshShopifyBilling`) and uses the row as stored after that. A failed read stops here.
+ *    already be approved, or the cycle end is missing or past), asks Shopify about the stored charge
+ *    by its id. Already over (an earlier cancel whose reply was lost): the row as stored is used.
+ *    Still active, or replaced by another charge: the charge is read and stored again
+ *    (`refreshShopifyBilling`) and that row is used. Frozen, or a failed read: stops here.
  * 2. Outside any transaction, by the ids of that row only: cancels a change still waiting for
- *    approval, then the active charge without proration (during a waiting downgrade that is the
- *    lower charge, so it never bills). After an error the store is read again
- *    (`cancelAndConfirm`): a charge that is gone counts as cancelled; one that still stands, or an
- *    unknown outcome, writes nothing and the page says so in fixed copy.
+ *    approval; then records the active charge's id (`markCancelRequested`) and cancels it without
+ *    proration (during a waiting downgrade that is the lower charge, so it never bills). A charge
+ *    counts as cancelled only when Shopify accepts the cancel or says that very charge is over
+ *    (`cancelAndConfirm`); else nothing is granted and the page says so in fixed copy. The recorded
+ *    id is cleared when Shopify refused and the charge is still active, and stays when the outcome
+ *    is unknown: the next read of the store then settles it.
  * 3. In one transaction under the account's charge lock and the store's row: the account keeps the
  *    row's tier to its cycle end as a remainder (`grantRemainder` keeps a better one), and the
  *    store's charge is stored as none. A different charge stored meanwhile is left as it is.
@@ -298,29 +324,38 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
   const billing = await accountBillingStore(db, user.id, now);
   if (!billing || typeof posted !== "string" || posted !== billing.shopDomain) redirect("/dashboard/billing");
   const shopDomain = billing.shopDomain;
+  const failed = () => cancelNotConfirmed(shopDomain, CANCEL_FAILED);
   const before = await installationOf(shopDomain);
   if (!before || before.billingStatus !== "active") redirect("/dashboard/billing");
-  if (before.status !== "active") return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
+  if (before.status !== "active") return failed();
 
   let stored = before;
+  let alreadyOver = false;
   const waiting = before.billingPendingSubscriptionId !== null && before.billingPendingSubscriptionId !== before.billingSubscriptionId;
   if (waiting || !before.billingSubscriptionId || !remainderFromStored(before, now)) {
-    if ((await refreshShopifyBilling(db, shopDomain, { now, maxAgeMs: 0, planChanged: true })) === "unknown") return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
-    const fresh = await installationOf(shopDomain);
-    if (!fresh) redirect("/dashboard/billing");
-    stored = fresh;
+    const state = before.billingSubscriptionId ? await shopifyChargeState(db, shopDomain, before.billingSubscriptionId) : "replaced";
+    if (state === "unknown") return failed();
+    alreadyOver = state === "over";
+    if (!alreadyOver) {
+      if ((await refreshShopifyBilling(db, shopDomain, { now, maxAgeMs: 0, planChanged: true })) === "unknown") return failed();
+      const fresh = await installationOf(shopDomain);
+      if (!fresh) redirect("/dashboard/billing");
+      stored = fresh;
+    }
   }
-  // That read can find the charge already over (an earlier cancel whose reply was lost): the paid
-  // time then comes from the row as it was before the read, which cleared it.
-  const alreadyOver = stored.billingStatus !== "active";
-  if (!alreadyOver && !stored.billingSubscriptionId) return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
+  const chargeId = stored.billingSubscriptionId;
+  if (stored.billingStatus !== "active" || !chargeId) return failed();
 
   const pending = stored.billingPendingSubscriptionId;
-  const pendingOver = !pending || pending === stored.billingSubscriptionId || (await cancelAndConfirm(db, shopDomain, pending, { prorate: false, pending: true }));
+  const pendingOver =
+    !pending || pending === chargeId || (await cancelAndConfirm(db, shopDomain, pending, { prorate: false, pending: true })) === "over";
   // With the charge already over, the paid time is written below even if the waiting change couldn't be cancelled.
-  if (!pendingOver && !alreadyOver) return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
-  if (stored.billingSubscriptionId && !(await cancelAndConfirm(db, shopDomain, stored.billingSubscriptionId, { prorate: false }))) {
-    return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
+  if (!alreadyOver) {
+    if (!pendingOver) return failed();
+    if (!(await markCancelRequested(shopDomain, chargeId))) return failed();
+    const cancelled = await cancelAndConfirm(db, shopDomain, chargeId, { prorate: false });
+    if (cancelled === "refused") await clearCancelRequested(shopDomain, chargeId);
+    if (cancelled !== "over") return failed();
   }
 
   const replaced = await db.transaction(async (tx) => {
@@ -330,7 +365,7 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
     if (!row) return false;
     // The charge cancelled is still the stored one, or a read since stored none: anything else (a
     // new charge approved meanwhile) is left as it is.
-    if (row.billingSubscriptionId !== null && row.billingSubscriptionId !== stored.billingSubscriptionId) return true;
+    if (row.billingSubscriptionId !== null && row.billingSubscriptionId !== chargeId) return true;
     const [linked] = await t
       .select({ accountId: sites.accountId })
       .from(connections)
@@ -338,7 +373,7 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
       .where(and(eq(connections.shopDomain, shopDomain), liveShopifyLink()))
       .limit(1);
     // Paid time left, from the values HUI stored before the cancel (a read since may have cleared them).
-    const kept = remainderFromStored(alreadyOver ? before : stored, now);
+    const kept = remainderFromStored(stored, now);
     if (kept && linked?.accountId === user.id) await grantRemainder(t, { accountId: user.id, shopDomain, shopName: stored.shopName, ...kept }, now);
     await t
       .update(shopifyInstallations)
@@ -349,6 +384,7 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
         billingPeriodEnd: null,
         billingSubscriptionId: null,
         billingTest: false,
+        billingCancelRequestedId: null,
         // Only the pending change cancelled above: one created meanwhile is kept.
         ...(pendingOver && row.billingPendingSubscriptionId === pending ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}),
         // A read that started before the cancel must not store the old charge again (it would also clear the remainder).
@@ -367,7 +403,7 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
  * "Cancel this store's charge" on /dashboard/billing (spec D1): the posted `shop` must be one of the
  * signed-in account's other stores with a live charge (a duplicate of the billing store). Cancels
  * that charge, by the id stored now, with a prorated credit, then reads the store's charge again.
- * No remainder. A cancel that isn't confirmed writes nothing and the page shows fixed copy.
+ * No remainder, and no record of a requested cancel (that is Cancel plan's). A cancel that isn't confirmed writes nothing and the page shows fixed copy.
  */
 export async function cancelDuplicateCharge(formData: FormData): Promise<void> {
   const user = await getSessionUser(await headers());
@@ -380,7 +416,9 @@ export async function cancelDuplicateCharge(formData: FormData): Promise<void> {
   const { shopDomain } = duplicate;
   const stored = await installationOf(shopDomain);
   if (stored?.status !== "active" || !stored.billingSubscriptionId) return cancelNotConfirmed(shopDomain, DUPLICATE_CANCEL_FAILED);
-  if (!(await cancelAndConfirm(db, shopDomain, stored.billingSubscriptionId, { prorate: true }))) return cancelNotConfirmed(shopDomain, DUPLICATE_CANCEL_FAILED);
+  // A prorated cancel keeps no paid time: an earlier Cancel plan of this charge must not grant any.
+  await clearCancelRequested(shopDomain, stored.billingSubscriptionId);
+  if ((await cancelAndConfirm(db, shopDomain, stored.billingSubscriptionId, { prorate: true })) !== "over") return cancelNotConfirmed(shopDomain, DUPLICATE_CANCEL_FAILED);
   // HUI just cancelled it: read the store's charge now (a failed read keeps the stored answer; the daily sweep catches up).
   await refreshShopifyBilling(db, shopDomain, { maxAgeMs: 0, planChanged: true });
   redirect("/dashboard/billing");
