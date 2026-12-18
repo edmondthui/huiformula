@@ -309,8 +309,8 @@ type Outcome = { ok: true; result: ShopifyChargeResult } | { ok: false; error: u
  * over an earlier one. HUI never cancels an unapproved charge (Shopify refuses to, and it bills
  * nothing and expires, ruling R23). Choosing the plan the store is already charged for (the lower one
  * of a waiting downgrade included) changes nothing: `{ kept }` while a change waits for approval,
- * else refused. A change at or below the paid plan is refused while Shopify would start it at the
- * wrong time (`locked`, ruling R25). Nothing is granted.
+ * else refused. While an approved change waits for the paid time to end, every other change at or
+ * below the paid plan is refused (`locked`, ruling R26). Nothing is granted.
  */
 export async function createShopifyCharge(
   db: Db,

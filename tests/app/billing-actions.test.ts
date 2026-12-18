@@ -796,10 +796,10 @@ describe("choosing a plan routes to Stripe or to a Shopify charge", () => {
       const starter = shop.addAppSubscription({ name: "HUI Starter", amount: "49.0", status: "PENDING", currentPeriodEnd: null, replacementBehavior: "APPLY_ON_NEXT_BILLING_CYCLE" });
       await db.update(shopifyInstallations).set({ billingPendingSubscriptionId: starter.id, billingPendingCreatedAt: new Date() });
       shop.approveAppSubscription(starter.id);
-      // Back to Pro: the paid time is on record first, then the undo waits for the cycle end.
-      await expect(choose({ plan: "pro", interval: "month" })).rejects.toThrow(/^REDIRECT:https:\/\//);
+      // Back to Pro: the store is read first, so the paid time is on record and the undo is refused.
+      expect(await choose({ plan: "pro", interval: "month" })).toMatchObject({ error: "refused", message: expect.stringMatching(/^Your plan changes to Starter on .+\. You can choose another plan then\.$/) });
       expect(shop.appSubscription(starter.id)!.status).toBe("ACTIVE");
-      expect(created(shop)[0]!.variables).toMatchObject({ name: "HUI Pro", replacementBehavior: "APPLY_ON_NEXT_BILLING_CYCLE" });
+      expect(created(shop)).toHaveLength(0);
       expect(await db.select().from(shopifyPlanRemainders)).toMatchObject([{ plan: "pro" }]);
     });
   });
@@ -1189,10 +1189,10 @@ describe("Cancel plan and a duplicate charge's cancel (spec D4, D1)", () => {
     expect(await remainders()).toEqual([]);
   });
 
-  it("after an undone downgrade, Cancel keeps the plan to the end of what was paid, not the new charge's own period", async () => {
+  it("annual paid, the same tier monthly waiting: Cancel keeps it to the end of the paid year, not the new charge's own period", async () => {
     const back = await paying(shop, "pro", { billingPeriodEnd: new Date(end.getTime() + 9 * 86_400_000) });
     await linkedSite("a.example", SHOP);
-    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: end });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "year", endsAt: end });
     expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing");
     expect(cancels(shop).map((c) => c!.id)).toEqual([back.id]);
     expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: end }]);

@@ -9,9 +9,9 @@ import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, PLANS, shopifyPlanLockedMess
 
 /**
  * A store's plan as `createShopifyCharge` compares a choice with it. `keptUntil`: when the paid time
- * left ends; `nextCharge`: when an undone downgrade is charged next (both as text); `test`: the active charge is a test charge.
+ * left ends, as text; `test`: the active charge is a test charge.
  */
-export type StoreChange = ShopifyPlanState & { keptUntil: string | null; nextCharge: string | null; test: boolean };
+export type StoreChange = ShopifyPlanState & { keptUntil: string | null; test: boolean };
 
 /**
  * A store the plan can be billed through. `needsReinstall`: HUI's token there is broken, so no charge
@@ -65,9 +65,8 @@ function changeLine(change: PlanPickerProps["change"], target: { plan: PlanId; i
   if (!change) return null;
   const move = shopifyPlanMove(change, target);
   if (move.when === "cycle_end") {
-    if (move.undo) return `You keep ${PLANS[move.keeps].name}. ${change.nextCharge ? `Your next charge is on ${change.nextCharge}.` : "Your next charge is at the end of the cycle you have paid for."}`;
     // A test charge leaves no paid time, so nothing is kept until the cycle ends.
-    if (change.test && !change.kept) return "This is a test charge, so your plan changes as soon as you approve it.";
+    if (change.test) return "This is a test charge, so your plan changes as soon as you approve it.";
     return `Your plan changes at the end of the cycle you have paid for. Until then you keep ${PLANS[move.keeps].name}.`;
   }
   if (move.when === "now" && move.forfeits) return `This plan starts, and is charged, today. The unused time on ${PLANS[move.forfeits].name} is not credited.`;
@@ -103,7 +102,7 @@ export function PlanPicker(props: PlanPickerProps) {
   const blocked = shopify && usable.length === 0;
   const changes = shopify && plan !== null ? changeLine(change, { plan, interval }) : null;
   const confirmPause = shopify && !onTest && pauseWarning !== null && plan === "agency";
-  // Shopify would start these at the wrong time (`ShopifyPlanState.locked`): the server refuses them too.
+  // Another change already waits for the paid time to end: the server refuses these too (ruling R26).
   const isLocked = (id: PlanId) => shopify && change !== null && shopifyPlanMove(change, { plan: id, interval }).when === "locked";
   const anyLocked = plans.some((p) => isLocked(p.id));
   const button = shopify ? "Continue to Shopify" : current ? "Change plan" : "Continue to checkout";

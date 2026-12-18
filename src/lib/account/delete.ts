@@ -21,7 +21,7 @@
  */
 import { and, eq, inArray, ne, notInArray, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
-import { cancelAndConfirm, clearCancelRequested, markCancelRequested, readShopifyCharge, ShopifyChargeError } from "@/lib/billing/shopify-charge";
+import { cancelAndConfirm, clearCancelRequested, markCancelRequested, readShopifyCharge, SHOPIFY_PENDING_HOLD_MS, ShopifyChargeError } from "@/lib/billing/shopify-charge";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
@@ -242,9 +242,10 @@ async function ownShopsOf(tx: Tx | Db, siteIds: string[]): Promise<string[]> {
  * after it, the next read of the store still keeps the paid time. A store HUI was uninstalled from
  * has no charge left (Shopify ends it) and is not asked. A stored charge that is no longer active
  * may be frozen and resume, so it is cancelled too, best effort. A change the merchant hasn't
- * approved is left to expire and never blocks (Shopify can't cancel it, ruling R23), but when one is
- * on record Shopify is asked first whether a charge HUI hasn't read yet is active: that one is
- * cancelled as well. A failed answer to that question blocks nothing by itself.
+ * approved is left to expire (Shopify can't cancel it, ruling R23), but when one is on record Shopify
+ * is asked first whether a charge HUI hasn't read yet is active: that one is cancelled as well. With
+ * no answer, the deletion stops while the change is recent enough to have been approved
+ * (`SHOPIFY_PENDING_HOLD_MS`, ruling R27); an older one blocks nothing.
  */
 async function cancelShopifyCharges(db: Db, siteIds: string[], fetchImpl: FetchLike | undefined): Promise<void> {
   const shops = await ownShopsOf(db, siteIds);
@@ -260,6 +261,8 @@ async function cancelShopifyCharges(db: Db, siteIds: string[], fetchImpl: FetchL
     const notConfirmed = new ShopifyCancelNotConfirmed(row.shopName || shopDomain);
     if (pending && pending !== charge) {
       const active = await activeChargeId(db, shopDomain, pending, deps);
+      const created = row.billingPendingCreatedAt?.getTime() ?? 0;
+      if (active === undefined && Date.now() - created < SHOPIFY_PENDING_HOLD_MS) throw notConfirmed;
       if (active && active !== charge && (await cancelAndConfirm(db, shopDomain, active, { prorate: false }, deps)) !== "over") throw notConfirmed;
     }
     if (row.billingStatus !== "active") {
@@ -273,13 +276,14 @@ async function cancelShopifyCharges(db: Db, siteIds: string[], fetchImpl: FetchL
   }
 }
 
-/** The store's active HUI charge by Shopify's answer now; null when there is none or Shopify can't be asked. */
-async function activeChargeId(db: Db, shopDomain: string, pendingId: string, deps: { fetch?: FetchLike }): Promise<string | null> {
+/** The store's active HUI charge by Shopify's answer now; null when there is none, undefined when Shopify can't be asked. */
+async function activeChargeId(db: Db, shopDomain: string, pendingId: string, deps: { fetch?: FetchLike }): Promise<string | null | undefined> {
   try {
-    return (await readShopifyCharge(db, shopDomain, { ...deps, statusOf: pendingId })).subject?.activeId ?? null;
+    const { subject } = await readShopifyCharge(db, shopDomain, { ...deps, statusOf: pendingId });
+    return subject?.activeId;
   } catch (err) {
     if (!(err instanceof ShopifyChargeError)) throw err;
-    return null;
+    return undefined;
   }
 }
 

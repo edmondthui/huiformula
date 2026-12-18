@@ -113,13 +113,6 @@ export type ShopifyPlanState = {
   live: PlanLevel | null;
   /** The store's unexpired remainder: paid time left. */
   kept: PlanLevel | null;
-  /**
-   * Shopify starts a deferred change at the end of the live charge's own period. That would be inside
-   * the paid time (the remainder ends more than a day later: an annual plan with a waiting downgrade,
-   * ruling R25), or long after it (a waiting annual charge: the higher plan would run for months
-   * unpaid). Either way a change at or below the paid plan waits for the remainder to end.
-   */
-  locked: boolean;
 };
 
 /** What choosing a plan does (`shopifyPlanMove`). */
@@ -128,9 +121,9 @@ export type ShopifyPlanMove =
   | { when: "current" }
   /** Already the lower plan a waiting downgrade moves to. */
   | { when: "scheduled" }
-  /** Starts when the paid cycle ends; until then the account keeps `keeps`. `undo`: it takes back a waiting downgrade. */
-  | { when: "cycle_end"; behavior: "APPLY_ON_NEXT_BILLING_CYCLE"; keeps: PlanId; undo: boolean }
-  /** Refused until the waiting change to `to` has happened (`ShopifyPlanState.locked`). */
+  /** Starts when the paid cycle ends; until then the account keeps `keeps`. */
+  | { when: "cycle_end"; behavior: "APPLY_ON_NEXT_BILLING_CYCLE"; keeps: PlanId }
+  /** Refused: the change to `to` already waits for the paid time to end. */
   | { when: "locked"; to: PlanId }
   /** Starts, and is charged, on approval. `forfeits`: the tier whose paid time left is not credited. */
   | { when: "now"; behavior: "STANDARD" | "APPLY_IMMEDIATELY"; forfeits: PlanId | null };
@@ -143,21 +136,23 @@ const sameLevel = (a: PlanLevel, b: PlanLevel) => a.plan === b.plan && a.interva
 /**
  * What choosing `target` does to a store's plan (rulings R17 and R18): the one rule behind the
  * charge HUI creates and what the picker says about it. The choice is compared with the better of
- * the live charge and the store's remainder (tier, then annual over monthly). At or below it, the
- * new charge waits for the end of the cycle, or is refused while `locked`; above it, or with no live
- * charge to wait for, it starts now. The live charge's own period says nothing about the remainder:
- * Shopify counts a deferred charge's period from its approval, not from the paid cycle's end (R24).
+ * the live charge and the store's remainder (tier, then annual over monthly). Above it, or with no
+ * live charge, it starts now. At or below it, the new charge waits for the end of the cycle; while
+ * the live charge is itself such a change, waiting for the remainder to end, it is refused (ruling
+ * R26). Shopify would start it at the end of the live charge's own period, counted from its approval:
+ * inside the paid time, or after it, with the plan unpaid in between.
  *
  * Shopify's `STANDARD` defers annual to 30-day at any price, so a higher tier from annual to
  * monthly asks for `APPLY_IMMEDIATELY` (the unused annual value is subtracted, any excess credited).
  */
-export function shopifyPlanMove({ live, kept, locked }: ShopifyPlanState, target: { plan: PlanId; interval: Interval }): ShopifyPlanMove {
+export function shopifyPlanMove({ live, kept }: ShopifyPlanState, target: { plan: PlanId; interval: Interval }): ShopifyPlanMove {
   if (!live) return { when: "now", behavior: "STANDARD", forfeits: kept && isShopifyDowngrade(target, kept) ? kept.plan : null };
-  if (sameLevel(live, target)) return { when: kept && isShopifyDowngrade(kept, live) ? "scheduled" : "current" };
-  const baseline = kept && isShopifyDowngrade(kept, live) ? kept : live;
+  const waiting = kept !== null && isShopifyDowngrade(kept, live);
+  if (sameLevel(live, target)) return { when: waiting ? "scheduled" : "current" };
+  const baseline = waiting ? kept : live;
   if (sameLevel(baseline, target) || isShopifyDowngrade(baseline, target)) {
-    if (kept && locked) return { when: "locked", to: live.plan };
-    return { when: "cycle_end", behavior: "APPLY_ON_NEXT_BILLING_CYCLE", keeps: baseline.plan, undo: sameLevel(baseline, target) };
+    if (waiting) return { when: "locked", to: live.plan };
+    return { when: "cycle_end", behavior: "APPLY_ON_NEXT_BILLING_CYCLE", keeps: live.plan };
   }
   const fromAnnual = live.interval === "year" || baseline.interval === "year";
   return { when: "now", behavior: fromAnnual && target.interval === "month" ? "APPLY_IMMEDIATELY" : "STANDARD", forfeits: kept?.plan ?? null };

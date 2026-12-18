@@ -488,7 +488,7 @@ describe("an approved downgrade keeps the paid tier to the end of its cycle", ()
     expect(await refresh()).toBe("active");
     expect(await remainders()).toEqual([]);
 
-    // A waiting Starter undone: the new Pro charge waits for the paid time, which stays as it was.
+    // Replacing a live charge, it says nothing about the time left, which stays as it was.
     again.status = "CANCELLED";
     charge(fake, "pro", "month", { currentPeriodEnd: new Date(NOW.getTime() + 30 * DAY).toISOString() });
     await db.insert(shopifyPlanRemainders).values(left);

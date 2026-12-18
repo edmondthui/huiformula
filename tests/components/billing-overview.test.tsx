@@ -342,16 +342,15 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     expect(container.textContent).not.toContain("\u2014");
   });
 
-  it("after an undone downgrade, the dates are the paid time's, not the new charge's own period", async () => {
+  it("annual paid, the same tier monthly waiting: cancelling keeps the paid year, not the new charge's own period", async () => {
     const day = (n: number) => new Date(Date.now() + n * 86_400_000);
     const text = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
-    const paid = day(20);
     await store(SHOP, { plan: "pro", periodEnd: day(29) });
     await linked("store.com", SHOP);
-    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "month", endsAt: paid });
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "pro", interval: "year", endsAt: day(20) });
     render(await BillingOverview());
-    expect(row("Renewal")).toBe(`Renews ${text(paid)}`);
-    expect(within(openConfirm("Cancel plan")).getByText(`Cancel your plan? You keep Pro until ${text(paid)}.`)).toBeTruthy();
+    expect(row("Renewal")).toBe(`Changes to Pro on ${text(day(20))}, billed monthly`);
+    expect(within(openConfirm("Cancel plan")).getByText(`Cancel your plan? You keep Pro until ${text(day(20))}.`)).toBeTruthy();
   });
 
   it.each([
@@ -373,15 +372,6 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     expect(within(openConfirm("Cancel plan")).getByText("Cancel your plan? This is a test charge, so your plan ends now.")).toBeTruthy();
   });
 
-  it("after a downgrade is undone the plan renews at the cycle end and no change is announced", async () => {
-    await store(SHOP, { plan: "agency", periodEnd: END });
-    await linked("store.com", SHOP);
-    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "agency", interval: "month", endsAt: END });
-    render(await BillingOverview());
-    expect(row("Plan")).toBe("Agency");
-    expect(row("Renewal")).toBe(`Renews ${END_TEXT}`);
-    expect(screen.queryByText(/Changes to/)).toBeNull();
-  });
 
   it("Cancel is offered only for the billing store, and no store is listed twice", async () => {
     // Agency time left in the first store, now on Starter; a second store bills Pro, so it is the billing store.

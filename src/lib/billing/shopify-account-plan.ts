@@ -186,18 +186,12 @@ function pendingChange(best: ShopifyPayingStore, others: ShopifyPayingStore[]): 
   return isShopifyDowngrade(kept, charge) ? { plan: charge.plan, interval: charge.interval, on: kept.endsAt } : null;
 }
 
-/** A deferred change may start at most this long before the paid time ends (R25), or this long after it (a monthly cycle). */
-const LOCK_EARLY_MS = 86_400_000;
-const LOCK_LATE_MS = 31 * 86_400_000;
-
 /**
  * One store's plan for a change of plan (`shopifyPlanMove`): its stored active charge and the
- * account's unexpired remainder for that store. `keptUntil`: when that remainder ends; `liveUntil`: the
- * end of the active charge's own period, which for a waiting downgrade is NOT the paid cycle's end but
- * is when Shopify starts a change deferred from it; `test`: the active charge is a test charge (it
- * never leaves a remainder).
+ * account's unexpired remainder for that store. `keptUntil`: when that remainder ends; `test`: the
+ * active charge is a test charge (it never leaves a remainder).
  */
-export async function storePlanState(db: Db, accountId: string, shopDomain: string, now: Date = new Date()): Promise<ShopifyPlanState & { keptUntil: Date | null; liveUntil: Date | null; test: boolean }> {
+export async function storePlanState(db: Db, accountId: string, shopDomain: string, now: Date = new Date()): Promise<ShopifyPlanState & { keptUntil: Date | null; test: boolean }> {
   const [[row], [left]] = await Promise.all([
     db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain)),
     db
@@ -206,13 +200,10 @@ export async function storePlanState(db: Db, accountId: string, shopDomain: stri
       .where(and(eq(shopifyPlanRemainders.accountId, accountId), eq(shopifyPlanRemainders.shopDomain, shopDomain), gt(shopifyPlanRemainders.endsAt, now))),
   ]);
   const active = row && row.billingStatus === "active" && row.status !== "uninstalled" ? row : null;
-  const end = active?.billingPeriodEnd ?? null;
   return {
     live: active ? { plan: storedShopifyTier(active.billingPlan), interval: active.billingInterval } : null,
     kept: left ? { plan: storedShopifyTier(left.plan), interval: left.interval } : null,
-    locked: left !== undefined && end !== null && (left.endsAt.getTime() > end.getTime() + LOCK_EARLY_MS || end.getTime() > left.endsAt.getTime() + LOCK_LATE_MS),
     keptUntil: left?.endsAt ?? null,
-    liveUntil: end,
     test: active?.billingTest ?? false,
   };
 }

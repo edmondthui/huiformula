@@ -275,13 +275,33 @@ describe("deleteAccount cancels the HUI charges of the account's Shopify stores"
     expect(shop.store.billing.subscriptions.map((s) => s.status)).toEqual(["CANCELLED", "CANCELLED"]);
   });
 
-  it("an unapproved first charge never blocks the deletion, even when Shopify doesn't answer", async () => {
-    await seedUser("alice");
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    await store(shop, "alice", { billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null, billingSubscriptionId: null, billingPendingSubscriptionId: "gid://shopify/AppSubscription/9", billingPendingCreatedAt: new Date() });
-    shop.store.graphqlStatuses = [503, 503, 503];
-    expect((await remove()).deleted).toBe(true);
-    expect(cancels(shop)).toEqual([]);
+  describe("an unapproved charge on record", () => {
+    const pending = (createdAt: Date) =>
+      store(shop, "alice", { billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null, billingSubscriptionId: null, billingPendingSubscriptionId: "gid://shopify/AppSubscription/9", billingPendingCreatedAt: createdAt });
+    beforeEach(async () => {
+      await seedUser("alice");
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+    });
+
+    it("may have been approved: while Shopify can't say, nothing is deleted, and trying again finishes it", async () => {
+      const a = await pending(new Date());
+      a.status = "PENDING";
+      shop.store.graphqlStatuses = [503, 503, 503];
+      await expect(remove()).rejects.toMatchObject({ name: "ShopifyCancelNotConfirmed", store: "Store A" });
+      expect(await db.select().from(user)).toHaveLength(1);
+      expect(await db.select().from(shopifyInstallations)).toHaveLength(1);
+      shop.store.graphqlStatuses = [];
+      // Shopify answers and nothing is active: it is left to expire.
+      expect((await remove()).deleted).toBe(true);
+      expect(cancels(shop)).toEqual([]);
+    });
+
+    it("past the two days it can be approved in, it blocks nothing", async () => {
+      await pending(new Date(Date.now() - 49 * 3_600_000));
+      shop.store.graphqlStatuses = [503, 503, 503];
+      expect((await remove()).deleted).toBe(true);
+      expect(cancels(shop)).toEqual([]);
+    });
   });
 
   it("a cancel Shopify doesn't confirm stops the deletion and names the store; trying again finishes it", async () => {

@@ -29,9 +29,7 @@ const props = (over: Partial<PlanPickerProps> = {}): PlanPickerProps => ({
 const change = (over: Partial<NonNullable<PlanPickerProps["change"]>> = {}): NonNullable<PlanPickerProps["change"]> => ({
   live: { plan: "pro", interval: "year" },
   kept: null,
-  locked: false,
   keptUntil: null,
-  nextCharge: null,
   test: false,
   ...over,
 });
@@ -149,28 +147,13 @@ describe("PlanPicker", () => {
 
   describe("while a downgrade waits (Agency paid, or Pro paid, Starter next)", () => {
     const LATER = /^Your plan changes at the end of the cycle/;
-    const UNDO = "You keep Agency. Your next charge is on January 20, 2027.";
-    const waiting = (kept: "pro" | "agency", locked = false) =>
+    const waiting = (kept: "pro" | "agency") =>
       props({
         current: { plan: kept, interval: "month" },
         billingShopName: "Dev Test",
         changesTo: { plan: "starter", date: "January 15, 2027" },
-        change: change({ live: { plan: "starter", interval: "month" }, kept: { plan: kept, interval: "month" }, locked, keptUntil: "January 15, 2027", nextCharge: "January 20, 2027" }),
+        change: change({ live: { plan: "starter", interval: "month" }, kept: { plan: kept, interval: "month" }, keptUntil: "January 15, 2027" }),
       });
-
-    it("the paid plan again: it is kept and the next charge is at the cycle end", () => {
-      render(<PlanPicker {...waiting("agency")} />);
-      choose(/Agency/);
-      expect(screen.getByText(UNDO)).toBeTruthy();
-      expect(screen.queryByText(LATER)).toBeNull();
-    });
-
-    it("a plan between the two: it waits, and the paid plan is kept until then", () => {
-      render(<PlanPicker {...waiting("agency")} />);
-      choose(/Pro/);
-      expect(screen.getByText("Your plan changes at the end of the cycle you have paid for. Until then you keep Agency.")).toBeTruthy();
-      expect(screen.queryByText(UNDO)).toBeNull();
-    });
 
     it("a plan above the paid one: it starts and is charged today, and the unused time isn't credited", () => {
       render(<PlanPicker {...waiting("pro")} />);
@@ -179,12 +162,13 @@ describe("PlanPicker", () => {
       expect(screen.queryByText(LATER)).toBeNull();
     });
 
-    it("locked: the plans at or below the paid one can't be picked, with the reason; a higher one can", () => {
-      render(<PlanPicker {...waiting("pro", true)} />);
+    it("the plans at or below the paid one can't be picked, with the reason; a higher one can", () => {
+      render(<PlanPicker {...waiting("pro")} />);
       const radio = (name: RegExp) => screen.getByRole("radio", { name }) as HTMLInputElement;
       expect(screen.getByText("Your plan changes to Starter on January 15, 2027. You can choose another plan then.")).toBeTruthy();
       expect(screen.queryByText(/Choosing another plan replaces that change/)).toBeNull();
       expect(radio(/Pro/).disabled).toBe(true);
+      expect((screen.getByRole("button", { name: /^Continue/ }) as HTMLButtonElement).disabled).toBe(true);
       expect(radio(/Agency/).disabled).toBe(false);
       choose(/Agency/);
       expect((screen.getByRole("button", { name: /^Continue/ }) as HTMLButtonElement).disabled).toBe(false);

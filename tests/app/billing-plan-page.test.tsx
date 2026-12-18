@@ -125,7 +125,7 @@ describe("/dashboard/billing/plan", () => {
     expect(p.current).toEqual({ plan: "pro", interval: "month" });
     expect(p.changesTo).toEqual({ plan: "starter", date: "January 15, 2099" });
     expect(p.remainderUntil).toBeNull();
-    expect(p.change).toEqual({ live: { plan: "starter", interval: "month" }, kept: { plan: "pro", interval: "month" }, locked: false, keptUntil: "January 15, 2099", nextCharge: "January 15, 2099", test: false });
+    expect(p.change).toEqual({ live: { plan: "starter", interval: "month" }, kept: { plan: "pro", interval: "month" }, keptUntil: "January 15, 2099", test: false });
     const json = JSON.stringify(p);
     expect(json).not.toContain("shpat_");
     expect(json).not.toContain("gid://");

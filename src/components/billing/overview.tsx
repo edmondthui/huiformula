@@ -130,10 +130,7 @@ function renewalLine(plan: ShopifyAccountPlan, cycleEnd: Date | null): string | 
     return `Changes to ${PLANS[changesTo.plan].name} on ${formatDate(changesTo.on)}${interval}`;
   }
   if (billing.source === "remainder" && billing.endsAt) return `Paid through Shopify until ${formatDate(billing.endsAt)}`;
-  // An undone downgrade: the charge's own period counts from its approval, the paid time is the store's remainder.
-  const own = storeRemainder(plan);
-  const end = own && own.plan === billing.plan ? own.endsAt : cycleEnd;
-  return end ? `Renews ${formatDate(end)}` : null;
+  return cycleEnd ? `Renews ${formatDate(cycleEnd)}` : null;
 }
 
 /** Paid time left while the store still has HUI. HUI doesn't store why the charge ended (a cancel, or an uninstall and a reinstall), so it doesn't say. */

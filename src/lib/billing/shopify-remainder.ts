@@ -69,7 +69,7 @@ export function rolledCycleEnd(end: Date | null, interval: Interval | null, now:
  * Grants the account a remainder for the store, keeping the better: an existing row for the same
  * account and store that has not ended is left as it is when it is on the same tier or a higher one;
  * otherwise the row is written (inserted, or replaced). On the same tier the store's live charge is
- * one that waits for this very remainder to end (a charge paid for on its own has replaced it, see
+ * one that waits for this very remainder to end, as from annual to monthly (a charge paid for on its own has replaced it, see
  * `clearSupersededRemainder`), so nothing past it was paid. Call inside the transaction that decided it.
  */
 export async function grantRemainder(
