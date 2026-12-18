@@ -63,6 +63,9 @@ describe("legal pages", () => {
     expect(shopify).toMatch(/billed by Shopify, on your Shopify invoice/);
     expect(shopify).toMatch(/cancel it on HUI.s Billing page or by removing the HUI app from your store/);
     expect(shopify).toMatch(/runs to the end of the cycle you paid for/);
+    // Nothing sends a renewal email for a plan Shopify bills: the promise is for card plans only.
+    expect(shopify).not.toMatch(/email/i);
+    expect(screen.getByText(/Your plan renews automatically/).textContent).toContain("If you pay by card, we will email you before an annual plan renews.");
     // The refund promise is unchanged.
     expect(screen.getByText(/Full refund of your first payment if you ask within 14 days/)).toBeTruthy();
   });

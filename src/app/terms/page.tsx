@@ -62,8 +62,8 @@ export default function TermsPage() {
       <p>
         Paid plans are billed monthly or annually in advance, by card through Stripe or, for a Shopify store, through Shopify. Your plan renews automatically every month or year, at the
         then-current price, until you cancel. You can cancel anytime in Billing; cancelling takes effect at the end of the period you
-        paid for, and you keep access until then. We will email you before an annual plan renews. Prices may change with 30
-        days&rsquo; notice. You pay your own AI provider for the usage on your AI key.
+        paid for, and you keep access until then. If you pay by card, we will email you before an annual plan renews. Prices may
+        change with 30 days&rsquo; notice. You pay your own AI provider for the usage on your AI key.
       </p>
       <p>
         A plan you choose for a Shopify store is billed by Shopify, on your Shopify invoice. You can cancel it on HUI&rsquo;s Billing
