@@ -18,7 +18,8 @@
  * only that they are cancelled, not when they were approved, nor (`currentPeriodEnd` is null then)
  * when their cycle ends. So their cycle is counted from the latest they can have been approved, which is when
  * the active charge was: their plan may stay, and the next one start, too late by the time between the
- * two approvals, never too early.
+ * two approvals, never too early. The same approval bounds the stored charge's renewals; when its cycle
+ * ended between two unread approvals, HUI can't tell whether it renewed, and takes it that it did.
  *
  * With one missed charge the order is certain: stored, missed, active. With more, the order among
  * them is not known, so each may have come before or after each other one: a charge counts as billed
@@ -66,16 +67,17 @@ export function settleReplacement(
   now: Date,
 ): { billsFrom: Date | null; left: Left[] } {
   if (active.test) return { billsFrom: null, left: [] };
-  const end = rolledCycleEnd(row.billingPeriodEnd, row.billingInterval, now);
+  // Shopify counts the active charge's period from its approval, the latest the stored or a missed charge can
+  // have been replaced. Renewals count only up to then, however much later HUI reads it.
+  const approved = active.periodEnd && active.interval ? active.periodEnd.getTime() - periodMs(active.interval) : now.getTime();
+  const latest = new Date(Math.min(now.getTime(), approved));
+  const end = rolledCycleEnd(row.billingPeriodEnd, row.billingInterval, latest);
   const stored: (Replaced & { left: Left | null })[] =
     row.billingStatus === "active"
-      ? [{ plan: tierOrStarter(row.billingPlan), interval: row.billingInterval, end, billsFrom: billsLater(row, now) ? row.billingBillsFrom : null, left: remainderFromStored({ ...row, billingPeriodEnd: end }, now) }]
+      ? [{ plan: tierOrStarter(row.billingPlan), interval: row.billingInterval, end, billsFrom: billsLater(row, latest) ? row.billingBillsFrom : null, left: remainderFromStored({ ...row, billingPeriodEnd: end }, latest) }]
       : [];
 
-  // Shopify counts the active charge's period from its approval, the latest a missed one can have been approved.
-  const approved = active.periodEnd && active.interval ? active.periodEnd.getTime() - periodMs(active.interval) : now.getTime();
-  const latest = Math.min(now.getTime(), approved);
-  const between = missed.map((m) => ({ ...m, end: new Date(latest + periodMs(m.interval)), billsFrom: null as Date | null }));
+  const between = missed.map((m) => ({ ...m, end: new Date(latest.getTime() + periodMs(m.interval)), billsFrom: null as Date | null }));
   const others = (m: (typeof between)[number]) => between.filter((o) => o !== m);
   const firstBills = between.map((m) => firstBill(m, [...stored, ...others(m)]));
   between.forEach((m, i) => (m.billsFrom = firstBills[i]!));
@@ -87,10 +89,12 @@ export function settleReplacement(
   }
 
   const left: Left[] = [];
-  for (const s of stored) if (s.left && keepsTime(s, between.length > 0 ? between : [active])) left.push(s.left);
+  for (const s of stored) if (s.left && cycleEndAhead(s.left.endsAt, now) && keepsTime(s, between.length > 0 ? between : [active])) left.push(s.left);
   for (const m of between) {
     const endsAt = new Date(Math.min(m.end.getTime(), paidTo));
     if (!m.billsFrom && cycleEndAhead(endsAt, now) && keepsTime(m, [...others(m), active])) left.push({ plan: m.plan, interval: m.interval, endsAt });
   }
-  return { billsFrom: firstBill(active, between.length > 0 ? between : stored), left };
+  const billsFrom = firstBill(active, between.length > 0 ? between : stored);
+  // A first bill already past at this read: the charge is billed like any other.
+  return { billsFrom: billsFrom && billsFrom > now ? billsFrom : null, left };
 }

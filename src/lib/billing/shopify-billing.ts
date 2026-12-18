@@ -161,6 +161,8 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
     const { charge } = read;
     if (charge && !charge.test && charge.id !== install.chargeId) missed = await missedCharges(db, shopDomain, charge.id, install.billingCheckedAt, { fetch: opts.fetch, now });
   } catch {
+    // Each request logs its own failure (the error's name and the shop), the status read as "check of
+    // earlier charges", so one that keeps failing while a new charge waits to be stored shows in the log.
     return "unknown";
   }
   // The pending charge HUI asked about will never become active: Shopify declined, expired or

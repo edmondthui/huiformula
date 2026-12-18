@@ -392,12 +392,14 @@ describe("an old approval page, approved after another charge", () => {
 
     it("that status read fails: nothing is stored or given, and the next refresh settles it", async () => {
       await approveUnread(["starter", "year"], ["agency", "month"]);
-      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
       const before = await row();
       shop.setHook((call, store) => void (call.operation === "HuiAppSubscriptionStatuses" && store.graphqlStatuses.push(503)));
       expect(await read()).toBe("unknown");
       expect(await row()).toMatchObject({ billingStatus: "none", billingSubscriptionId: null, billingCheckedAt: before.billingCheckedAt, billingPendingSubscriptionId: before.billingPendingSubscriptionId });
       expect(await tierAt(days(1))).toBeNull();
+      // The log an operator sees each time it fails: the error's name and the store, no subscription id.
+      expect(error.mock.calls).toEqual([[expect.stringMatching(new RegExp(`^shopify charge check of earlier charges failed: \\w+ ${SHOP}$`))]]);
       shop.setHook(null);
       expect(await read(new Date(T2.getTime() + 60_000))).toBe("active");
       expect(await tierAt(days(1))).toBe("starter");
@@ -473,6 +475,111 @@ describe("an old approval page, approved after another charge", () => {
       await db.update(shopifyInstallations).set({ billingCheckedAt: new Date(at.getTime() - HOUR) });
       await changeTo(["pro", "month"], at);
       expect(statusReads()).toEqual([]);
+    });
+  });
+
+  describe("the paid cycle ends between the approval and HUI's first read", () => {
+    const MIN = 60_000;
+    const end = new Date(NOW.getTime() + DAY);
+    const before = new Date(end.getTime() - 10 * MIN);
+    const after = new Date(end.getTime() + 5 * MIN);
+    const read = (at: Date) => refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now: at, planChanged: true });
+    /** Opens a page for `to` and approves it at `at`, with no read. */
+    async function approveAt(to: Level, at: Date, opened = at) {
+      await choose(to, opened);
+      const page = shop.store.billing.subscriptions.at(-1)!;
+      shop.approveAppSubscription(page.id, at);
+      return page;
+    }
+
+    it.each([
+      [["agency", "year"], ["starter", "month"]],
+      [["agency", "month"], ["starter", "month"]],
+      [["pro", "year"], ["starter", "year"]],
+      [["starter", "month"], ["agency", "month"]],
+      [["starter", "year"], ["agency", "month"]],
+    ] as [Level, Level][])("%s to %s approved before the end: the old plan never renewed, so the new one is the plan", async (from, to) => {
+      await pays(from, end);
+      const page = await approveAt(to, before);
+      await read(after);
+      expect(new Date(page.billsFrom!).getTime()).toBeLessThanOrEqual(end.getTime());
+      expect(await remainders()).toEqual([]);
+      for (const n of [1, 20]) expect(await tierAt(new Date(after.getTime() + n * DAY)), `day ${n}`).toBe(to[0]);
+      expect(await getShopifyAccountPlan(db, "acct", after)).toMatchObject({ billing: { source: "store", plan: to[0] }, changesTo: null });
+    });
+
+    it("Starter annual, then an old Agency monthly page approved before the year ends: Agency from the day Shopify bills it", async () => {
+      await choose(["agency", "month"], T1);
+      const old = shop.store.billing.subscriptions.at(-1)!;
+      const starter = await changeTo(["starter", "year"], T1);
+      starter.currentPeriodEnd = end.toISOString();
+      await db.update(shopifyInstallations).set({ billingPeriodEnd: end });
+      shop.approveAppSubscription(old.id, before);
+      expect(old).toMatchObject({ replacementBehavior: "STANDARD", billsFrom: end.toISOString() });
+      await read(after);
+      expect(await remainders()).toEqual([]);
+      expect(await tierAt(after)).toBe("agency");
+    });
+
+    it.each([
+      [["agency", "year"], ["starter", "month"]],
+      [["agency", "month"], ["starter", "month"]],
+    ] as [Level, Level][])("%s to %s approved after a renewal HUI hadn't read: the renewed cycle is kept", async (from, to) => {
+      await pays(from, end);
+      const renewed = new Date(end);
+      if (from[1] === "year") renewed.setUTCFullYear(end.getUTCFullYear() + 1);
+      else renewed.setTime(end.getTime() + 30 * DAY);
+      shop.store.billing.subscriptions[0].currentPeriodEnd = renewed.toISOString();
+      const page = await approveAt(to, after);
+      await read(new Date(after.getTime() + HOUR));
+      expect(page.billsFrom).toBe(renewed.toISOString());
+      expect(await remainders()).toMatchObject([{ plan: from[0], interval: from[1], endsAt: renewed }]);
+      expect(await tierAt(new Date(renewed.getTime() - 1000))).toBe(from[0]);
+      expect(await tierAt(new Date(renewed.getTime() + 1000))).toBe(to[0]);
+    });
+
+    it("two pages approved before the end, neither read: the old plan never renewed for the missed one either", async () => {
+      await pays(["agency", "year"], end);
+      await choose(["starter", "month"], NOW);
+      const missed = shop.store.billing.subscriptions.at(-1)!;
+      await choose(["pro", "month"], NOW);
+      const last = shop.store.billing.subscriptions.at(-1)!;
+      shop.approveAppSubscription(missed.id, new Date(before.getTime() - MIN));
+      shop.approveAppSubscription(last.id, before);
+      await read(after);
+      expect(await remainders()).toEqual([]);
+      // Pro waits for the Starter charge it replaced, which was never billed.
+      const from = new Date(new Date(last.billsFrom!).getTime() + MIN);
+      expect((await row()).billingBillsFrom).toEqual(from);
+      expect(await tierAt(after)).toBeNull();
+      expect(await tierAt(new Date(from.getTime() + 1000))).toBe("pro");
+    });
+
+    it("two pages approved after a renewal, neither read: the renewed year is kept", async () => {
+      await pays(["agency", "year"], end);
+      const renewed = new Date(end);
+      renewed.setUTCFullYear(end.getUTCFullYear() + 1);
+      shop.store.billing.subscriptions[0].currentPeriodEnd = renewed.toISOString();
+      await choose(["starter", "month"], NOW);
+      const missed = shop.store.billing.subscriptions.at(-1)!;
+      await choose(["pro", "month"], NOW);
+      const last = shop.store.billing.subscriptions.at(-1)!;
+      shop.approveAppSubscription(missed.id, after);
+      shop.approveAppSubscription(last.id, new Date(after.getTime() + MIN));
+      await read(new Date(after.getTime() + HOUR));
+      expect(await remainders()).toMatchObject([{ plan: "agency", interval: "year", endsAt: renewed }]);
+    });
+
+    it("a waiting charge replaced before its first bill leaves nothing, though that day has passed at the read", async () => {
+      await pays(["agency", "month"], end);
+      await changeTo(["pro", "month"], T1);
+      await db.insert(shopifyCreatedCharges).values({ id: "gid://shopify/AppSubscription/900", shopDomain: SHOP, plan: "starter", interval: "month", replacementBehavior: "STANDARD" });
+      const c = shopifyChargeFor("starter", "month");
+      shop.addAppSubscription({ id: "gid://shopify/AppSubscription/900", name: c.name, amount: c.amount, interval: c.interval, status: "PENDING", replacementBehavior: "STANDARD" });
+      shop.approveAppSubscription("gid://shopify/AppSubscription/900", before);
+      await read(after);
+      expect((await remainders()).filter((r) => r.endsAt > after)).toEqual([]);
+      expect(await tierAt(after)).toBe("starter");
     });
   });
 
