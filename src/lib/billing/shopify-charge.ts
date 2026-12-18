@@ -9,7 +9,7 @@
  * Every thrown message is fixed copy. Logs carry the error's name and the shop domain only: never
  * a token, a subscription id or a `confirmationUrl` (it carries a signature).
  */
-import { and, count, eq, gt, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyCreatedCharges, shopifyInstallations, sites } from "@/lib/db/schema";
@@ -17,7 +17,7 @@ import { isShopDomain } from "@/lib/connectors/shopify-oauth";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { shopifyStoreClient } from "@/lib/connectors/shopify-tokens";
 import type { ShopifyClient } from "@/lib/connectors/shopify-client";
-import { PLAN_RANK, PLANS, planFromShopifyCharge, shopifyChargeFor, shopifyPlanLockedMessage, shopifyPlanMove, type Interval, type PlanId } from "./plans";
+import { PLAN_RANK, PLANS, planFromShopifyCharge, shopifyChargeFor, shopifyPlanLockedMessage, shopifyPlanMove, type Interval, type PlanId, type ShopifyReplacementBehavior } from "./plans";
 import { accountBillingStore, shopifyPayingStores, storePlanState } from "./shopify-account-plan";
 
 export type ShopifyChargeErrorCode = "not_linked" | "not_installed" | "other_store_billed" | "confirm_pause_required" | "refused" | "unavailable";
@@ -96,6 +96,11 @@ const APP_SUBSCRIPTIONS_AND_STATUS = `query HuiAppSubscriptionsAndStatus($ids: [
   currentAppInstallation { activeSubscriptions { id name status test currentPeriodEnd lineItems { plan { pricingDetails { __typename ... on AppRecurringPricing { interval price { amount currencyCode } } } } } } }
   shop { plan { partnerDevelopment } }
   nodes(ids: $ids) { __typename ... on AppSubscription { id status } }
+}`;
+
+/** The statuses of charges HUI created, by id (null for one Shopify doesn't know), and whether each is a test charge. */
+const STATUSES = `query HuiAppSubscriptionStatuses($ids: [ID!]!) {
+  nodes(ids: $ids) { __typename ... on AppSubscription { id status test } }
 }`;
 
 const SHOP_PLAN = `query HuiShopPlan { shop { plan { partnerDevelopment } } }`;
@@ -306,8 +311,8 @@ type Outcome = { ok: true; result: ShopifyChargeResult } | { ok: false; error: u
  * When the charge starts follows `shopifyPlanMove`: at or below what the store has paid for, at the
  * next billing cycle; above it, now. A development store's charge is a test charge.
  * Every created charge (a first one too) records its subscription id and creation time as pending,
- * over an earlier one, and gets its own row in `shopify_created_charges` (its plan, how it replaces
- * another and the charge it was meant to replace), so a page approved late is read right. HUI never cancels an unapproved charge (Shopify refuses to, and it bills
+ * over an earlier one, and gets its own row in `shopify_created_charges` (its plan and how it
+ * replaces another), so a page approved late is read right. HUI never cancels an unapproved charge (Shopify refuses to, and it bills
  * nothing and expires, ruling R23). Choosing the plan the store is already charged for (the lower one
  * of a waiting downgrade included) changes nothing: `{ kept }` while a change waits for approval,
  * else refused. While an approved change waits for the paid time to end, every other change at or
@@ -447,7 +452,6 @@ export async function createShopifyCharge(
         plan,
         interval,
         replacementBehavior: move.behavior,
-        replacesId: row.billingStatus === "active" ? row.billingSubscriptionId : null,
         createdAt: now,
       })
       .onConflictDoNothing();
@@ -456,6 +460,58 @@ export async function createShopifyCharge(
 
   if (!outcome.ok) throw asChargeError("create", outcome.error, shopDomain);
   return outcome.result;
+}
+
+/** Records that HUI knows these charges were active once (`shopify_created_charges.seen_active_at`); the first time stands. */
+export async function markSeenActive(db: Db, ids: string[], now: Date): Promise<void> {
+  await db
+    .update(shopifyCreatedCharges)
+    .set({ seenActiveAt: now })
+    .where(and(inArray(shopifyCreatedCharges.id, ids), isNull(shopifyCreatedCharges.seenActiveAt)));
+}
+
+/**
+ * How long before the last answer HUI stored a charge can have been created and still have been
+ * approved after it: Shopify's "about two days", with a day to spare.
+ */
+const APPROVABLE_MS = SHOPIFY_PENDING_HOLD_MS + 24 * 60 * 60_000;
+
+/**
+ * The charges HUI created in the store that were approved and then replaced without HUI seeing them
+ * active, when `activeId` is newly active. Asks Shopify (one request) only when a charge could be one:
+ * created no earlier than `APPROVABLE_MS` before `since` (the last stored answer) and never seen
+ * active. `CANCELLED` is the proof: an unapproved charge can't be cancelled (it stays `PENDING`, or is
+ * `DECLINED` or `EXPIRED`), and HUI's own cancels are marked as seen. Throws
+ * `ShopifyChargeError("unavailable")` when Shopify can't say.
+ */
+export async function missedCharges(
+  db: Db,
+  shopDomain: string,
+  activeId: string,
+  since: Date | null,
+  deps: { fetch?: FetchLike; now?: Date } = {},
+): Promise<{ id: string; plan: PlanId; interval: Interval; behavior: ShopifyReplacementBehavior }[]> {
+  const open = await db
+    .select({ id: shopifyCreatedCharges.id, plan: shopifyCreatedCharges.plan, interval: shopifyCreatedCharges.interval, behavior: shopifyCreatedCharges.replacementBehavior })
+    .from(shopifyCreatedCharges)
+    .where(
+      and(
+        eq(shopifyCreatedCharges.shopDomain, shopDomain),
+        ne(shopifyCreatedCharges.id, activeId),
+        isNull(shopifyCreatedCharges.seenActiveAt),
+        since ? gt(shopifyCreatedCharges.createdAt, new Date(since.getTime() - APPROVABLE_MS)) : undefined,
+      ),
+    );
+  if (open.length === 0) return [];
+  try {
+    const data = await shopifyStoreClient(db, shopDomain, deps).query<unknown>(STATUSES, { ids: open.map((c) => c.id) });
+    const statuses = statusesOf(data, open.length);
+    const nodes = (data as { nodes: ({ test?: unknown } | null)[] }).nodes;
+    // A test charge was never paid for.
+    return open.filter((_, i) => statuses[i] === "CANCELLED" && nodes[i]?.test !== true);
+  } catch (err) {
+    throw asChargeError("check of earlier charges", err, shopDomain);
+  }
 }
 
 /**
@@ -472,6 +528,8 @@ export async function cancelShopifyChargeById(
   if (!isShopDomain(shopDomain)) throw new ShopifyChargeError("not_installed");
   try {
     await cancelById(shopifyStoreClient(db, shopDomain, deps), subscriptionId, opts.prorate);
+    // Cancelled by HUI, so never to be taken for one that another charge replaced.
+    await markSeenActive(db, [subscriptionId], deps.now ?? new Date());
   } catch (err) {
     throw asChargeError("cancel", err, shopDomain);
   }

@@ -4,7 +4,7 @@ CREATE TABLE "shopify_created_charges" (
 	"plan" text NOT NULL,
 	"interval" text NOT NULL,
 	"replacement_behavior" text NOT NULL,
-	"replaces_id" text,
+	"seen_active_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint

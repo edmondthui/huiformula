@@ -1,5 +1,5 @@
 {
-  "id": "578921ea-64bb-4ddd-bcc9-f2de86b7ed4b",
+  "id": "2f358fef-108d-427a-9605-0babe95e3f58",
   "prevId": "8ad46f7b-61d8-4163-b12a-950355bb1b09",
   "version": "7",
   "dialect": "postgresql",
@@ -2761,9 +2761,9 @@
           "primaryKey": false,
           "notNull": true
         },
-        "replaces_id": {
-          "name": "replaces_id",
-          "type": "text",
+        "seen_active_at": {
+          "name": "seen_active_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

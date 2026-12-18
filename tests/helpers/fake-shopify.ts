@@ -808,6 +808,12 @@ function registerBillingOperations(handlers: Map<string, FakeOperationHandler>):
       return sub ? { __typename: "AppSubscription", id: sub.id, status: sub.status } : null;
     }),
   }));
+  handlers.set("HuiAppSubscriptionStatuses", ({ store, variables }) => ({
+    nodes: (variables.ids as string[]).map((id) => {
+      const sub = store.billing.subscriptions.find((s) => s.id === id);
+      return sub ? { __typename: "AppSubscription", id: sub.id, status: sub.status, test: sub.test } : null;
+    }),
+  }));
   handlers.set("HuiAppSubscriptionCreate", ({ store, variables, userErrors }) => {
     if (userErrors.length > 0) return { appSubscriptionCreate: { appSubscription: null, confirmationUrl: null, userErrors } };
     const items = (variables.lineItems ?? []) as { plan?: { appRecurringPricingDetails?: { price?: { amount?: unknown; currencyCode?: unknown }; interval?: unknown } } }[];

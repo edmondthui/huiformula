@@ -10,10 +10,10 @@ import { getAccountEntitlementById } from "@/lib/billing/entitlement";
 import { PLAN_RANK, PLANS, shopifyChargeFor, type Interval, type PlanId } from "@/lib/billing/plans";
 import { getShopifyAccountPlan, shopifyStartingLater } from "@/lib/billing/shopify-account-plan";
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
-import { createShopifyCharge, ShopifyChargeError } from "@/lib/billing/shopify-charge";
+import { cancelShopifyChargeById, createShopifyCharge, ShopifyChargeError } from "@/lib/billing/shopify-charge";
 import { encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, shopifyPlanRemainders, sites, user } from "@/lib/db/schema";
+import { connections, shopifyCreatedCharges, shopifyInstallations, shopifyPlanRemainders, sites, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeAppSubscription, type FakeShopify } from "../../helpers/fake-shopify";
 
@@ -356,6 +356,124 @@ describe("an old approval page, approved after another charge", () => {
     expect(await tierAt(days(1))).toBe("agency");
     await cancel(new Date(T2.getTime() + HOUR));
     expect(await remainders()).toMatchObject([{ plan: "agency", interval: "month", endsAt: new Date(page.currentPeriodEnd!) }]);
+  });
+
+  describe("both approved before HUI reads the first", () => {
+    const read = (at = T2) => refreshShopifyBilling(db, SHOP, { fetch: shop.fetch, now: at, planChanged: true });
+    const statusReads = () => shop.billingCalls("HuiAppSubscriptionStatuses");
+    /** Opens a page for each plan, then approves them in this order a minute apart, with no read. */
+    async function approveUnread(...levels: Level[]): Promise<FakeAppSubscription[]> {
+      const pages: FakeAppSubscription[] = [];
+      for (const level of levels) {
+        await choose(level, T1);
+        pages.push(shop.store.billing.subscriptions.at(-1)!);
+      }
+      for (const [i, page] of pages.entries()) shop.approveAppSubscription(page.id, new Date(T2.getTime() - (pages.length - i) * 60_000));
+      return pages;
+    }
+
+    it("Starter annual, then an old Agency monthly page: Starter for the paid year, Agency only once Shopify bills it", async () => {
+      await choose(["agency", "month"], T1);
+      const agency = shop.store.billing.subscriptions.at(-1)!;
+      await choose(["starter", "year"], T1);
+      const starter = shop.store.billing.subscriptions.at(-1)!;
+      shop.approveAppSubscription(starter.id, new Date(T2.getTime() - 120_000));
+      shop.approveAppSubscription(agency.id, new Date(T2.getTime() - 60_000));
+      expect(await read()).toBe("active");
+      for (const n of [1, 25, 100, 300]) expect(await tierAt(days(n)), `day ${n}`).toBe("starter");
+      // Shopify doesn't say when Starter was approved: counted from the latest it can have been, a minute out here.
+      const until = new Date(new Date(agency.billsFrom!).getTime() + 60_000);
+      expect(await remainders()).toMatchObject([{ plan: "starter", interval: "year", endsAt: until }]);
+      expect(await tierAt(new Date(until.getTime() + 1000))).toBe("agency");
+      expect(statusReads()).toHaveLength(1);
+      await cancel(new Date(T2.getTime() + HOUR));
+      expect(await remainders()).toMatchObject([{ plan: "starter", endsAt: until }]);
+    });
+
+    it("that status read fails: nothing is stored or given, and the next refresh settles it", async () => {
+      await approveUnread(["starter", "year"], ["agency", "month"]);
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const before = await row();
+      shop.setHook((call, store) => void (call.operation === "HuiAppSubscriptionStatuses" && store.graphqlStatuses.push(503)));
+      expect(await read()).toBe("unknown");
+      expect(await row()).toMatchObject({ billingStatus: "none", billingSubscriptionId: null, billingCheckedAt: before.billingCheckedAt, billingPendingSubscriptionId: before.billingPendingSubscriptionId });
+      expect(await tierAt(days(1))).toBeNull();
+      shop.setHook(null);
+      expect(await read(new Date(T2.getTime() + 60_000))).toBe("active");
+      expect(await tierAt(days(1))).toBe("starter");
+    });
+
+    it("a paid plan, a lower page and a higher one: the higher starts now, as through the waiting one, and the paid time stays", async () => {
+      await pays(["pro", "month"]);
+      const [, up] = await approveUnread(["starter", "month"], ["agency", "month"]);
+      await read();
+      expect(up.billsFrom).toBe(new Date(T2.getTime() - 60_000).toISOString());
+      expect(await tierAt(days(1))).toBe("agency");
+    });
+
+    it("a paid year, then two old pages: the middle one was never billed, so it leaves nothing", async () => {
+      await pays(["pro", "year"], YEAR_END);
+      await approveUnread(["starter", "year"], ["starter", "month"]);
+      await read();
+      expect(await remainders()).toMatchObject([{ plan: "pro", interval: "year", endsAt: YEAR_END }]);
+      expect(await tierAt(days(150))).toBe("pro");
+    });
+
+    it("three approved unread, in an order Shopify doesn't tell: no tier in any order it may not bill", async () => {
+      for (const order3 of [[0, 1], [1, 0]]) {
+        await pays(["starter", "month"]);
+        shop.store.billing.subscriptions = [];
+        await db.update(shopifyInstallations).set({ billingStatus: "none", billingPlan: null, billingInterval: null, billingPeriodEnd: null, billingSubscriptionId: null });
+        const missed = [["agency", "month"], ["starter", "year"]] as const;
+        await approveUnread(...order3.map((i) => missed[i]!), ["pro", "month"]);
+        await read(new Date(T2.getTime() + (order3[0]! + 1) * 60_000));
+        // Agency may have been waiting behind the Starter year all along, and Pro may wait for it too.
+        expect(await tierAt(days(1)), order3.join()).toBe("starter");
+        expect(await tierAt(days(364)), order3.join()).toBe("starter");
+        expect(await tierAt(days(366)), order3.join()).toBe("pro");
+      }
+    });
+
+    it("an honest first purchase, and one after a page never approved, is given at the first read", async () => {
+      await choose(["pro", "month"], T1);
+      shop.approveAppSubscription(shop.store.billing.subscriptions.at(-1)!.id, T2);
+      const calls = shop.graphqlCalls().length;
+      await read();
+      expect(shop.graphqlCalls()).toHaveLength(calls + 1);
+      expect(await tierAt(days(1))).toBe("pro");
+      await choose(["starter", "month"], T2);
+      const at = new Date(T2.getTime() + HOUR);
+      await changeTo(["agency", "month"], at);
+      expect(statusReads()).toHaveLength(1);
+      expect(await tierAt(days(1))).toBe("agency");
+      expect(await remainders()).toEqual([]);
+    });
+
+    it("a charge HUI saw, or cancelled itself, isn't taken for one it missed", async () => {
+      await changeTo(["starter", "year"], T1);
+      await cancel(T2);
+      const at = new Date(T2.getTime() + HOUR);
+      const sub = await changeTo(["agency", "month"], at);
+      expect(sub.billsFrom).toBe(at.toISOString());
+      expect(await tierAt(days(1))).toBe("agency");
+      expect(statusReads()).toEqual([]);
+
+      // Approved, never read, and cancelled by HUI (an account deletion that then stopped).
+      await choose(["agency", "year"], at);
+      const unread = shop.store.billing.subscriptions.at(-1)!;
+      shop.approveAppSubscription(unread.id, at);
+      await cancelShopifyChargeById(db, SHOP, unread.id, { prorate: false }, { fetch: shop.fetch, now: at });
+      const marked = await db.select().from(shopifyCreatedCharges).where(eq(shopifyCreatedCharges.id, unread.id));
+      expect(marked[0].seenActiveAt).not.toBeNull();
+    });
+
+    it("a page opened long before the last answer HUI stored can't have been approved since: it isn't asked about", async () => {
+      await choose(["starter", "year"], T1);
+      const at = days(10);
+      await db.update(shopifyInstallations).set({ billingCheckedAt: new Date(at.getTime() - HOUR) });
+      await changeTo(["pro", "month"], at);
+      expect(statusReads()).toEqual([]);
+    });
   });
 
   it("the same plan's page approved twice: a later cancel keeps the cycle paid last", async () => {

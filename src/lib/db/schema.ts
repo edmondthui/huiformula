@@ -555,8 +555,11 @@ export const shopifyCreatedCharges = pgTable(
     plan: text("plan").$type<PlanId>().notNull(),
     interval: text("interval").$type<Interval>().notNull(),
     replacementBehavior: text("replacement_behavior").$type<ShopifyReplacementBehavior>().notNull(),
-    /** The store's active charge when the page was made, the one it was meant to replace; null when it had none. */
-    replacesId: text("replaces_id"),
+    /**
+     * When HUI first saw the charge active, cancelled it itself, or learned that it had been approved
+     * and replaced. Null on a charge Shopify says is `CANCELLED`: approved, then replaced, and missed.
+     */
+    seenActiveAt: timestamp("seen_active_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

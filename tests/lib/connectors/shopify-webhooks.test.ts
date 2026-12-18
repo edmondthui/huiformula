@@ -338,7 +338,7 @@ describe("app/uninstalled and the paid remainder", () => {
   it("removed while a plan waits for its first bill: only the paid plan is kept, and the unapproved page is forgotten", async () => {
     await db.insert(shopifyPlanRemainders).values({ accountId: "acc1", shopDomain: SHOP, shopName: "HUI Dev Test", plan: "starter", interval: "year", endsAt: END });
     await db.update(shopifyInstallations).set({ billingPlan: "agency", billingPeriodEnd: new Date(NOW.getTime() + 5 * DAY), billingBillsFrom: END, billingPendingSubscriptionId: "gid://shopify/AppSubscription/2", billingPendingCreatedAt: NOW });
-    await db.insert(shopifyCreatedCharges).values({ id: "gid://shopify/AppSubscription/2", shopDomain: SHOP, plan: "pro", interval: "month", replacementBehavior: "STANDARD", replacesId: "gid://shopify/AppSubscription/1" });
+    await db.insert(shopifyCreatedCharges).values({ id: "gid://shopify/AppSubscription/2", shopDomain: SHOP, plan: "pro", interval: "month", replacementBehavior: "STANDARD" });
     expect(await handle(delivery())).toBe("handled");
     expect(await remainders()).toMatchObject([{ plan: "starter", endsAt: END }]);
     expect(await installation()).toMatchObject({ billingPendingSubscriptionId: null, billingPendingCreatedAt: null, billingBillsFrom: null });
