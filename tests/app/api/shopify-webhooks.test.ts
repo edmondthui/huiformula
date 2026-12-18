@@ -97,6 +97,19 @@ describe("POST /api/shopify/webhooks", () => {
     expect(await db().select().from(shopifyPlanRemainders)).toMatchObject([{ accountId: "acct", plan: "pro", endsAt: end }]);
   });
 
+  it("a signed body with its own tier and end date is ignored: the remainder comes from HUI's stored row", async () => {
+    state.fetch.mockClear();
+    const end = new Date(Date.now() + 20 * 86_400_000);
+    await db().update(shopifyInstallations).set({ billingPlan: "pro", billingInterval: "month", billingPeriodEnd: end });
+    const [site] = await db().insert(sites).values({ accountId: "acct", url: "https://store.example/", domain: "store.example" }).returning();
+    await db().insert(connections).values({ siteId: site.id, platform: "shopify", status: "active", shopDomain: SHOP, secretEnc: "", capabilities: [] });
+    const far = "2099-01-01T00:00:00Z";
+    const raw = JSON.stringify({ myshopify_domain: SHOP, plan: "agency", current_period_end: far, currentPeriodEnd: far, billing_on: far, app_subscription: { name: "HUI Agency", status: "ACTIVE", current_period_end: far } });
+    expect((await post(raw, headers({ "x-shopify-hmac-sha256": sign(raw) }))).status).toBe(200);
+    expect(await db().select().from(shopifyPlanRemainders)).toMatchObject([{ accountId: "acct", plan: "pro", interval: "month", endsAt: end }]);
+    expect(state.fetch).not.toHaveBeenCalled();
+  });
+
   it("a bad signature on a plan update is refused and no request is made", async () => {
     state.fetch.mockClear();
     const raw = JSON.stringify({ app_subscription: { status: "ACTIVE", name: "HUI Agency", admin_graphql_api_id: "gid://shopify/AppSubscription/1" } });

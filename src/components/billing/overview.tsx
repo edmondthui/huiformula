@@ -8,11 +8,13 @@ import { activeSiteCount } from "@/lib/billing/checkout";
 import { currentAccessSubscription, getAccountEntitlement, type SubscriptionRow } from "@/lib/billing/entitlement";
 import { extraSitesFor, PLAN_RANK, PLANS, type Interval, type PlanId } from "@/lib/billing/plans";
 import { planRoute } from "@/lib/billing/plan-route";
-import { duplicateStores, getShopifyAccountPlan, remainderStoreRemoved } from "@/lib/billing/shopify-account-plan";
+import { billingStoreOf, duplicateStores, getShopifyAccountPlan, remainderStoreRemoved } from "@/lib/billing/shopify-account-plan";
+import { remainderFromStored } from "@/lib/billing/shopify-remainder";
 import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { db } from "@/lib/db/client";
 import { shopifyInstallations } from "@/lib/db/schema";
+import { ConfirmForm } from "@/components/billing/confirm-form";
 import { ChangePlanForm } from "@/components/billing/change-plan-form";
 import { shopifyBilledThrough, SHOPIFY_NO_STORE_INSTALLED, SHOPIFY_TEST_CHARGE } from "@/components/site/shopify-plan";
 
@@ -69,14 +71,35 @@ type ShopifyAccountPlan = NonNullable<Awaited<ReturnType<typeof getShopifyAccoun
 const storeName = (s: { shopDomain: string; shopName: string | null }) => s.shopName || s.shopDomain;
 const billedEvery = (i: Interval) => (i === "year" ? "annually" : "monthly");
 
-/** The billing store's stored cycle end (`currentPeriodEnd` from HUI's last Admin API read); null for a remainder or when Shopify gave none. */
-async function shopifyCycleEnd(plan: ShopifyAccountPlan): Promise<Date | null> {
-  if (plan.billing.source !== "store") return null;
+/** The billing store's stored charge row (from HUI's last Admin API read); null when no store bills the account. */
+async function billingStoreRow(plan: ShopifyAccountPlan) {
+  const store = billingStoreOf(plan);
+  if (!store) return null;
   const [row] = await db
-    .select({ end: shopifyInstallations.billingPeriodEnd })
+    .select({
+      billingStatus: shopifyInstallations.billingStatus,
+      billingPlan: shopifyInstallations.billingPlan,
+      billingInterval: shopifyInstallations.billingInterval,
+      billingPeriodEnd: shopifyInstallations.billingPeriodEnd,
+    })
     .from(shopifyInstallations)
-    .where(eq(shopifyInstallations.shopDomain, plan.billing.shopDomain));
-  return row?.end ?? null;
+    .where(eq(shopifyInstallations.shopDomain, store.shopDomain));
+  return row ?? null;
+}
+
+type Kept = { plan: PlanId; until: Date };
+
+/**
+ * What the account keeps after "Cancel plan", by the action's own rules: the best of the paid time
+ * it already has and what the billing store's stored charge would leave (`remainderFromStored`).
+ * Null when nothing is left: the plan then ends at once.
+ */
+function keptAfterCancel(plan: ShopifyAccountPlan, row: Awaited<ReturnType<typeof billingStoreRow>>): Kept | null {
+  const kept: Kept[] = [plan.billing, ...plan.others].flatMap((s) => (s.source === "remainder" && s.endsAt ? [{ plan: s.plan, until: s.endsAt }] : []));
+  const left = row && remainderFromStored(row, new Date());
+  if (left) kept.push({ plan: left.plan, until: left.endsAt });
+  kept.sort((a, b) => PLAN_RANK[b.plan] - PLAN_RANK[a.plan] || b.until.getTime() - a.until.getTime());
+  return kept[0] ?? null;
 }
 
 /**
@@ -101,24 +124,29 @@ function renewalLine(plan: ShopifyAccountPlan, cycleEnd: Date | null): string | 
   return cycleEnd ? `Renews ${formatDate(cycleEnd)}` : null;
 }
 
-/** Paid time left after a cancel (the store still has HUI) or after HUI was removed from the store (spec D4). */
-const shopifyCancelledLine = (end: Date) => `You cancelled this plan. It runs until ${formatDate(end)}.`;
+/** Paid time left while the store still has HUI. HUI doesn't store why the charge ended (a cancel, or an uninstall and a reinstall), so it doesn't say. */
+const shopifyEndingLine = (end: Date) => `Your plan runs until ${formatDate(end)}.`;
+/** Paid time left after HUI was removed from the store (spec D4). */
 const shopifyRemovedLine = (store: string | null, end: Date) => `HUI was removed from ${store || "your store"}. Your plan ends on ${formatDate(end)}.`;
 const SHOPIFY_CANCEL_NOTE = "Cancelling stops the Shopify charge. Nothing is charged again.";
 
-/** "Cancel plan" for the billing store; `keeps` is what stays after it, when HUI knows the cycle end. */
-function CancelPlanForm({ shopDomain, keeps }: { shopDomain: string; keeps: { plan: PlanId; until: Date } | null }) {
+/** "Cancel plan" for the billing store, with a confirm step; `keeps` is what stays after it, null when the plan ends at once. */
+function CancelPlanForm({ shopDomain, keeps }: { shopDomain: string; keeps: Kept | null }) {
+  const stays = keeps ? `You keep ${PLANS[keeps.plan].name} until ${formatDate(keeps.until)}.` : null;
   return (
-    <form action={cancelShopifyPlan} className="mt-4 space-y-2">
-      <input type="hidden" name="shop" value={shopDomain} />
-      <button type="submit" className="text-sm font-medium text-fog-300 underline-offset-4 hover:text-fog-100 hover:underline">
-        Cancel plan
-      </button>
+    <div className="mt-4 space-y-2">
+      <ConfirmForm
+        action={cancelShopifyPlan}
+        shopDomain={shopDomain}
+        label="Cancel plan"
+        question={`Cancel your plan? ${stays ?? "It ends now."}`}
+        keepLabel="Keep plan"
+        className="text-sm font-medium text-fog-300 underline-offset-4 hover:text-fog-100 hover:underline"
+      />
       <p className="text-sm text-fog-400">
-        {SHOPIFY_CANCEL_NOTE}
-        {keeps ? ` You keep ${PLANS[keeps.plan].name} until ${formatDate(keeps.until)}.` : ""}
+        {SHOPIFY_CANCEL_NOTE} {stays ?? "Your plan ends as soon as you cancel."}
       </p>
-    </form>
+    </div>
   );
 }
 
@@ -129,25 +157,41 @@ function CancelPlanForm({ shopDomain, keeps }: { shopDomain: string; keeps: { pl
  *
  * A live charge (or a waiting downgrade): Change plan and Cancel plan. Paid time left after a cancel
  * or an uninstall (a remainder with no live charge of its store): when it ends, and Choose a plan;
- * no Cancel. `removed`: HUI is no longer installed in the remainder's store.
+ * no Cancel, unless another store still bills the account. Cancel is always for the account's
+ * billing store (`billingStoreOf`), the only one the action accepts. `removed`: HUI is no longer
+ * installed in the remainder's store.
  */
 function ShopifyPlanCard({
   plan,
   cycleEnd,
+  keeps,
   sites,
   storeInstalled,
   removed,
 }: {
   plan: ShopifyAccountPlan;
   cycleEnd: Date | null;
+  keeps: Kept | null;
   sites: string | null;
   storeInstalled: boolean;
   removed: boolean;
 }) {
-  const { billing, others, changesTo } = plan;
+  const { billing, others } = plan;
   const now = planNow(plan);
   // On a waiting downgrade the billing entry is the remainder; the store's live charge says whether it is a test charge.
   const live = billing.source === "store" ? billing : others.find((o) => o.source === "store" && o.shopDomain === billing.shopDomain);
+  const billingStore = billingStoreOf(plan);
+  const cancel = !billingStore ? null : billingStore.shopDomain === billing.shopDomain ? (
+    <CancelPlanForm shopDomain={billingStore.shopDomain} keeps={keeps} />
+  ) : (
+    // The plan shown is paid time of one store while another store has the live charge.
+    <div className="mt-6">
+      <p className="text-sm text-fog-200">
+        {PLANS[billingStore.plan].name} is also {shopifyBilledThrough(storeName(billingStore)).replace(/^B/, "b")}.
+      </p>
+      <CancelPlanForm shopDomain={billingStore.shopDomain} keeps={keeps} />
+    </div>
+  );
   const pickerOrInstall = (label: string) =>
     storeInstalled ? (
       <Link href={PLAN_PICKER} className={`mt-6 ${CTA}`}>
@@ -158,34 +202,23 @@ function ShopifyPlanCard({
     );
 
   if (!live && billing.endsAt) {
-    // Another store can still have a live charge on a lower tier: it is the billing store, with its own cancel.
-    const otherLive = others.find((o) => o.source === "store");
     // Paid time left: nothing is billed any more, so no Billed row, no Cancel, no test-charge mark.
     return (
       <section aria-label="Billed through Shopify" className={CARD}>
         <h2 className={CARD_TITLE}>Your plan</h2>
-        <p className="mt-2 text-sm text-fog-300">{removed ? shopifyRemovedLine(billing.shopName || billing.shopDomain, billing.endsAt) : shopifyCancelledLine(billing.endsAt)}</p>
+        <p className="mt-2 text-sm text-fog-300">{removed ? shopifyRemovedLine(billing.shopName || billing.shopDomain, billing.endsAt) : shopifyEndingLine(billing.endsAt)}</p>
         <dl className="mt-5 divide-y divide-ink-700/80 border-y border-ink-700/80">
           <Row label="Plan">{PLANS[billing.plan].name}</Row>
           <Row label="Ends">{`Paid through Shopify until ${formatDate(billing.endsAt)}`}</Row>
           {sites ? <Row label="Sites">{sites}</Row> : null}
         </dl>
         {pickerOrInstall("Choose a plan")}
-        {otherLive ? (
-          <div className="mt-6">
-            <p className="text-sm text-fog-200">
-              {PLANS[otherLive.plan].name} is also {shopifyBilledThrough(storeName(otherLive)).replace(/^B/, "b")}.
-            </p>
-            <CancelPlanForm shopDomain={otherLive.shopDomain} keeps={null} />
-          </div>
-        ) : null}
+        {cancel}
       </section>
     );
   }
 
   const renewal = renewalLine(plan, cycleEnd);
-  // What a cancel leaves (`remainderFromStored`): nothing when the stored cycle end has passed.
-  const keepsUntil = changesTo?.on ?? (cycleEnd && cycleEnd > new Date() ? cycleEnd : null);
   return (
     <section aria-label="Billed through Shopify" className={CARD}>
       <h2 className={CARD_TITLE}>Your plan</h2>
@@ -198,7 +231,7 @@ function ShopifyPlanCard({
         {renewal ? <Row label="Renewal">{renewal}</Row> : null}
       </dl>
       {pickerOrInstall("Change plan")}
-      {live ? <CancelPlanForm shopDomain={live.shopDomain} keeps={keepsUntil ? { plan: now.plan, until: keepsUntil } : null} /> : null}
+      {cancel}
     </section>
   );
 }
@@ -216,12 +249,14 @@ function DuplicateCharges({ plan }: { plan: ShopifyAccountPlan }) {
             <span className="text-sm font-medium text-fog-100">{storeName(d)}</span>
             <span className="flex items-center gap-4">
               <span className="text-sm text-fog-400">{PLANS[d.plan].name}</span>
-              <form action={cancelDuplicateCharge}>
-                <input type="hidden" name="shop" value={d.shopDomain} />
-                <button type="submit" className="text-sm font-medium text-accent-400 underline-offset-4 hover:underline">
-                  Cancel this store&apos;s charge
-                </button>
-              </form>
+              <ConfirmForm
+                action={cancelDuplicateCharge}
+                shopDomain={d.shopDomain}
+                label="Cancel this store's charge"
+                question="Cancel this store's charge? Shopify credits the unused part."
+                keepLabel="Keep charge"
+                className="text-sm font-medium text-accent-400 underline-offset-4 hover:underline"
+              />
             </span>
           </li>
         ))}
@@ -262,14 +297,19 @@ function CardPlanAlongside({ sub, shopify, sites }: { sub: SubscriptionRow; shop
   );
 }
 
+/** HUI can't say whether Shopify cancelled: never "nothing changed" (a waiting change may already be cancelled). */
+const CANCEL_NOT_CONFIRMED = "We couldn't confirm the cancellation with Shopify. Check your plan here in a minute, then try again.";
+
 /** Shown after "Change plan" redirects back (`?plan=`). */
 const PLAN_NOTICE: Record<string, string> = {
   changed: "Your plan is changing. It can take a few seconds to show here.",
   unchanged: "You're already on that plan.",
   confirming: "We're confirming your plan change. Refresh in a minute.",
   checked: "Back from Shopify. This is the plan Shopify has on record.",
-  cancel_failed: "HUI couldn't cancel your plan in Shopify. Nothing changed. Try again in a minute.",
-  duplicate_cancel_failed: "HUI couldn't cancel that store's charge in Shopify. Nothing changed. Try again in a minute.",
+  cancel_failed: CANCEL_NOT_CONFIRMED,
+  duplicate_cancel_failed: CANCEL_NOT_CONFIRMED,
+  cancel_reconnect: "HUI lost access to your Shopify store, so it couldn't cancel. Open HUI from Apps in your Shopify admin, or install it again, then cancel here.",
+  cancelled_now: "Your Shopify plan is cancelled and has ended.",
 };
 
 /**
@@ -292,8 +332,8 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
   if (shopifyPlan) {
     const sites = (plan: PlanId) => (entitlement.siteLimit === null ? siteUsage(plan, activeSites) : `${activeSites} of ${entitlement.siteLimit} ${entitlement.siteLimit === 1 ? "site" : "sites"}`);
     const { billing } = shopifyPlan;
-    const [cycleEnd, route, removed] = await Promise.all([
-      shopifyCycleEnd(shopifyPlan),
+    const [storeRow, route, removed] = await Promise.all([
+      billingStoreRow(shopifyPlan),
       planRoute(db, user.id),
       billing.source === "remainder" ? remainderStoreRemoved(db, billing.shopDomain || null) : Promise.resolve(false),
     ]);
@@ -301,7 +341,7 @@ export async function BillingOverview({ searchParams }: { searchParams?: Promise
     const storeInstalled = route.via === "shopify" && route.stores.length > 0;
     const card = sub ? <CardPlanAlongside sub={sub} shopify={shopifyPlan} sites={entitlement.source === "subscription" ? sites(sub.plan) : null} /> : null;
     const shopifyCard = (
-      <ShopifyPlanCard plan={shopifyPlan} cycleEnd={cycleEnd} sites={entitlement.source === "shopify" ? sites(shopifyPlan.billing.plan) : null} storeInstalled={storeInstalled} removed={removed} />
+      <ShopifyPlanCard plan={shopifyPlan} cycleEnd={billing.source === "store" ? (storeRow?.billingPeriodEnd ?? null) : null} keeps={keptAfterCancel(shopifyPlan, storeRow)} sites={entitlement.source === "shopify" ? sites(shopifyPlan.billing.plan) : null} storeInstalled={storeInstalled} removed={removed} />
     );
     return (
       <div className="space-y-6">

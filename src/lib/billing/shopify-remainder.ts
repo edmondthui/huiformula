@@ -45,8 +45,8 @@ export function remainderFromStored(
 
 /**
  * Grants the account a remainder for the store, keeping the better: an existing row for the same
- * account and store that has not ended and has a higher tier is left as it is; otherwise the row
- * is written (inserted, or replaced). Call inside the transaction that decided it.
+ * account and store that has not ended is left as it is when it has a higher tier, or the same tier
+ * to a later end; otherwise the row is written (inserted, or replaced). Call inside the transaction that decided it.
  */
 export async function grantRemainder(
   tx: Db,
@@ -60,7 +60,10 @@ export async function grantRemainder(
     .from(shopifyPlanRemainders)
     .where(and(eq(shopifyPlanRemainders.accountId, args.accountId), eq(shopifyPlanRemainders.shopDomain, args.shopDomain)))
     .for("update");
-  if (existing && existing.endsAt.getTime() > now.getTime() && rankOf(existing.plan) > PLAN_RANK[args.plan]) return;
+  if (existing && existing.endsAt.getTime() > now.getTime()) {
+    const above = rankOf(existing.plan) - PLAN_RANK[args.plan];
+    if (above > 0 || (above === 0 && existing.endsAt.getTime() > args.endsAt.getTime())) return;
+  }
   const values = { plan: args.plan, interval: args.interval, endsAt: args.endsAt, shopName: args.shopName, createdAt: now };
   await tx
     .insert(shopifyPlanRemainders)

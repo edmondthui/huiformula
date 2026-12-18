@@ -163,6 +163,11 @@ export function accountShopifyPaidSql(): SQL {
   )}) and i.billing_status = 'active') or exists (select 1 from "shopify_plan_remainders" r where r.account_id = "sites"."account_id" and r.ends_at > now()))`;
 }
 
+/** The account's billing store in a plan already read: the same rule as `accountBillingStore` (the best live store). */
+export function billingStoreOf(plan: { billing: ShopifyPayingStore; others: ShopifyPayingStore[] }): ShopifyPayingStore | null {
+  return [plan.billing, ...plan.others].find((s) => s.source === "store") ?? null;
+}
+
 /**
  * The duplicate charges (spec D1): every live paying store except the best one, which is the
  * account's billing store even while a remainder of another store is the account's tier.

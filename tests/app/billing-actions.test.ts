@@ -950,13 +950,185 @@ describe("Cancel plan and a duplicate charge's cancel (spec D4, D1)", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     await db.delete(shopifyPlanRemainders);
     const active2 = shop.addAppSubscription({ name: "HUI Pro", amount: "129.0", currentPeriodEnd: end.toISOString() });
+    const pending2 = shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", status: "PENDING", currentPeriodEnd: null });
+    shop.store.userErrors.HuiAppSubscriptionCancel = [{ field: ["id"], message: "no" }];
     await db
       .update(shopifyInstallations)
-      .set({ billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingPeriodEnd: end, billingSubscriptionId: active2.id, billingPendingSubscriptionId: "gid://shopify/AppSubscription/404" });
+      .set({ billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingPeriodEnd: end, billingSubscriptionId: active2.id, billingPendingSubscriptionId: pending2.id, billingPendingCreatedAt: new Date() });
     expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancel_failed");
     expect(shop.appSubscription(active2.id)!.status).toBe("ACTIVE");
     expect(await remainders()).toEqual([]);
     expect(await row()).toMatchObject({ billingStatus: "active", billingSubscriptionId: active2.id });
+  });
+
+  it("always re-applies the site limit: with no usable cycle end the account falls to its card plan and the newest sites pause", async () => {
+    const sub = await paying(shop, "pro", { billingPeriodEnd: null });
+    sub.currentPeriodEnd = null;
+    await linkedSite("a.example", SHOP);
+    for (let i = 1; i < 5; i++) {
+      await db.insert(sites).values({ accountId: "acct", url: `https://s${i}.example/`, domain: `s${i}.example`, createdAt: new Date(Date.now() + i * 60_000) });
+    }
+    await db.insert(subscriptions).values({ id: "sub_1", accountId: "acct", status: "active", plan: "starter", interval: "month" });
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancelled_now");
+    expect(cancels(shop)).toEqual([{ id: sub.id, prorate: false }]);
+    expect(await remainders()).toEqual([]);
+    const after = await db.select().from(sites);
+    expect(after).toHaveLength(5);
+    expect(after.filter((s) => s.pausedAt === null).map((s) => s.domain)).toEqual(["a.example"]);
+  });
+
+  it("with no usable cycle end and no other plan, the plan ends at once and the page is told", async () => {
+    const sub = await paying(shop, "pro", { billingPeriodEnd: null });
+    sub.currentPeriodEnd = null;
+    await linkedSite("a.example", SHOP);
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancelled_now");
+    expect(await remainders()).toEqual([]);
+    expect(await getAccountEntitlementById(db, "acct")).toMatchObject({ source: "none" });
+  });
+
+  it.each([
+    ["missing", null],
+    ["past", new Date(Date.now() - DAY)],
+  ])("a %s stored cycle end is read again before the cancel, and the account keeps the time Shopify reports", async (_, billingPeriodEnd) => {
+    const sub = await paying(shop, "pro", { billingPeriodEnd });
+    await linkedSite("a.example", SHOP);
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing");
+    expect(shop.billingCalls().map((c) => c.operation)).toEqual(["HuiAppSubscriptions", "HuiAppSubscriptionCancel"]);
+    expect(cancels(shop)).toEqual([{ id: sub.id, prorate: false }]);
+    expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: end }]);
+  });
+
+  it("when that read fails, nothing is cancelled", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const sub = await paying(shop, "pro", { billingPeriodEnd: null });
+    await linkedSite("a.example", SHOP);
+    shop.store.graphqlStatuses = [403];
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancel_failed");
+    expect(cancels(shop)).toEqual([]);
+    expect(shop.appSubscription(sub.id)!.status).toBe("ACTIVE");
+  });
+
+  it("a cancel that times out after Shopify applied it still grants the paid time", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const sub = await paying(shop, "pro");
+    await linkedSite("a.example", SHOP);
+    shop.store.timeoutsAfterApply.HuiAppSubscriptionCancel = 1;
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing");
+    expect(shop.appSubscription(sub.id)!.status).toBe("CANCELLED");
+    expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: end }]);
+    expect(await row()).toMatchObject({ billingStatus: "none", billingSubscriptionId: null });
+  });
+
+  it("when the cancel's outcome is unknown nothing is written, and trying again grants the paid time", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await paying(shop, "pro");
+    await linkedSite("a.example", SHOP);
+    const before = await row();
+    shop.store.timeoutsAfterApply.HuiAppSubscriptionCancel = 1;
+    let failRead = true;
+    shop.setHook((call) => {
+      if (failRead && call.operation?.startsWith("HuiAppSubscriptions")) shop.store.graphqlStatuses = [403];
+    });
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancel_failed");
+    expect(await row()).toEqual(before);
+    expect(await remainders()).toEqual([]);
+    // Shopify refuses the second cancel (the charge is already over); the read shows it gone.
+    failRead = false;
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing");
+    expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: end }]);
+  });
+
+  it("trying again with a pending change stored: the first read finds the charge gone and the paid time is still granted", async () => {
+    const pending = shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", status: "CANCELLED", currentPeriodEnd: null });
+    const sub = await paying(shop, "pro", { billingPendingSubscriptionId: pending.id, billingPendingCreatedAt: new Date() });
+    sub.status = "CANCELLED";
+    await linkedSite("a.example", SHOP);
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing");
+    expect(cancels(shop)).toEqual([]);
+    expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: end }]);
+    expect(await row()).toMatchObject({ billingStatus: "none", billingPendingSubscriptionId: null });
+  });
+
+  it("the pending change is cancelled, then the active cancel fails: nothing is written and the page says it is not confirmed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const pending = shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", status: "PENDING", currentPeriodEnd: null });
+    const active = await paying(shop, "pro", { billingPendingSubscriptionId: pending.id, billingPendingCreatedAt: new Date() });
+    await linkedSite("a.example", SHOP);
+    shop.setHook((call) => {
+      shop.store.userErrors.HuiAppSubscriptionCancel = call.variables?.id === active.id ? [{ field: ["id"], message: "no" }] : [];
+    });
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancel_failed");
+    expect(shop.appSubscription(pending.id)!.status).toBe("CANCELLED");
+    expect(shop.appSubscription(active.id)!.status).toBe("ACTIVE");
+    expect(await remainders()).toEqual([]);
+    expect(await row()).toMatchObject({ billingStatus: "active", billingPlan: "pro", billingSubscriptionId: active.id });
+  });
+
+  it("a pending downgrade already approved in Shopify is read first, then cancelled as the active charge", async () => {
+    const pending = shop.addAppSubscription({ name: "HUI Starter", amount: "49.0", status: "PENDING", currentPeriodEnd: null, replacementBehavior: "APPLY_ON_NEXT_BILLING_CYCLE" });
+    await paying(shop, "pro", { billingPendingSubscriptionId: pending.id, billingPendingCreatedAt: new Date() });
+    await linkedSite("a.example", SHOP);
+    shop.approveAppSubscription(pending.id);
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing");
+    expect(cancels(shop)).toEqual([{ id: pending.id, prorate: false }]);
+    expect(await remainders()).toMatchObject([{ plan: "pro", endsAt: end }]);
+    expect(await row()).toMatchObject({ billingStatus: "none", billingPendingSubscriptionId: null });
+  });
+
+  it("a read that swaps the stored charge meanwhile: the new charge is never cancelled and stays stored", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const pending = shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", status: "PENDING", currentPeriodEnd: null });
+    const old = await paying(shop, "pro", { billingPendingSubscriptionId: pending.id, billingPendingCreatedAt: new Date() });
+    await linkedSite("a.example", SHOP);
+    const fetched = state.fetch as FetchLike;
+    let next = "";
+    state.fetch = (async (url, init) => {
+      const res = await fetched(url, init);
+      if (!next && shop.appSubscription(pending.id)!.status === "CANCELLED") {
+        const sub = shop.addAppSubscription({ name: "HUI Agency", amount: "279.0", currentPeriodEnd: end.toISOString() });
+        next = sub.id;
+        old.status = "CANCELLED";
+        await db.update(shopifyInstallations).set({ billingPlan: "agency", billingSubscriptionId: next });
+      }
+      return res;
+    }) as FetchLike;
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancel_failed");
+    expect(cancels(shop).map((c) => c!.id)).toEqual([pending.id, old.id]);
+    expect(shop.appSubscription(next)!.status).toBe("ACTIVE");
+    expect(await row()).toMatchObject({ billingStatus: "active", billingPlan: "agency", billingSubscriptionId: next });
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("a store HUI lost access to asks the owner to open or reinstall HUI, and nothing is sent", async () => {
+    await paying(shop, "pro", { status: "error" });
+    await paying(shopB, "starter", { status: "error" });
+    await linkedSite("a.example", SHOP);
+    await linkedSite("b.example", SHOP_B);
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancel_reconnect");
+    expect(await submit(cancelDuplicateCharge, SHOP_B)).toBe("REDIRECT:/dashboard/billing?plan=cancel_reconnect");
+    expect([...shop.calls, ...shopB.calls]).toEqual([]);
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("a store whose access breaks during the cancel gets the same message", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await paying(shop, "pro");
+    await linkedSite("a.example", SHOP);
+    shop.setIntercept((call) => (call.kind === "graphql" ? new Response("{}", { status: 401 }) : undefined));
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancel_reconnect");
+    expect(await remainders()).toEqual([]);
+  });
+
+  it("a duplicate's cancel that times out after Shopify applied it counts as done", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await paying(shop, "pro");
+    await paying(shopB, "starter");
+    await linkedSite("a.example", SHOP);
+    await linkedSite("b.example", SHOP_B);
+    shopB.store.timeoutsAfterApply.HuiAppSubscriptionCancel = 1;
+    expect(await submit(cancelDuplicateCharge, SHOP_B)).toBe("REDIRECT:/dashboard/billing");
+    expect(await row(SHOP_B)).toMatchObject({ billingStatus: "none" });
+    expect(await remainders()).toEqual([]);
   });
 
   it("uninstall during a waiting downgrade keeps the higher tier to the old cycle end", async () => {

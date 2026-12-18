@@ -30,7 +30,7 @@ import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
 import { utcDay } from "@/lib/free-audit/spend";
 import { isShopifyDowngrade, PLAN_RANK, type Interval, type PlanId } from "./plans";
 import { accountBillingStore, storedShopifyTier } from "./shopify-account-plan";
-import { cancelShopifyChargeById, readShopifyCharge, SHOPIFY_PENDING_HOLD_MS, type ShopifyCharge } from "./shopify-charge";
+import { cancelShopifyChargeById, readShopifyCharge, SHOPIFY_CHARGE_GONE, SHOPIFY_PENDING_HOLD_MS, type ShopifyCharge } from "./shopify-charge";
 import { clearRemaindersForAccount, grantRemainder, remainderFromStored } from "./shopify-remainder";
 import { shopifyDuplicateChargeAlertEmail, type Email } from "./notify";
 
@@ -46,9 +46,6 @@ export const SHOPIFY_BILLING_UNPAID_RECHECK_MS = 60_000;
 const BILLING_CHECKED_STATES: ("active" | "error" | "uninstalled")[] = ["active"];
 /** How many stores one sweep checks. */
 export const SHOPIFY_BILLING_SWEEP_LIMIT = 200;
-
-/** Shopify statuses of a pending charge that will never become active. */
-const PENDING_GONE = new Set(["DECLINED", "EXPIRED", "CANCELLED"]);
 
 export { planSelectionUrl, shopifyPlanPageUrl } from "./shopify-plan-url";
 
@@ -147,7 +144,7 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
   }
   // The pending charge HUI asked about will never become active: Shopify declined, expired or
   // cancelled it, or no longer knows it.
-  const pendingGone = install.pendingId !== null && read.pendingStatus !== undefined && (read.pendingStatus === null || PENDING_GONE.has(read.pendingStatus));
+  const pendingGone = install.pendingId !== null && read.pendingStatus !== undefined && (read.pendingStatus === null || SHOPIFY_CHARGE_GONE.has(read.pendingStatus));
 
   const outcome = await db.transaction(async (tx) => {
     const t = tx as unknown as Db;

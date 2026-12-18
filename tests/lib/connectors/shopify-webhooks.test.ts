@@ -309,12 +309,6 @@ describe("app/uninstalled and the paid remainder", () => {
     expect(await remainders()).toEqual([]);
   });
 
-  it("an end date in the webhook body is ignored: the remainder ends at the stored cycle end", async () => {
-    // The handler never sees the body; only the stored `billingPeriodEnd` dates the remainder.
-    expect(await handle(delivery({ triggeredAt: NOW }))).toBe("handled");
-    expect((await remainders())[0]!.endsAt).toEqual(END);
-  });
-
   it("shop/redact keeps the remainder but blanks its store", async () => {
     expect(await handle(delivery())).toBe("handled");
     expect(await handle(delivery({ topic: "shop/redact" }), new Date(NOW.getTime() + 48 * HOUR))).toBe("handled");

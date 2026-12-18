@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
@@ -61,6 +61,15 @@ async function linked(domain: string, shopDomain: string) {
   const id = await site(domain);
   await db.insert(connections).values({ siteId: id, platform: "shopify", status: "active", shopDomain, secretEnc: "", capabilities: [] });
 }
+
+const UNCONFIRMED = "We couldn't confirm the cancellation with Shopify. Check your plan here in a minute, then try again.";
+/** Opens a control's inline confirm and returns its group. */
+function openConfirm(label: string): HTMLElement {
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  return screen.getByRole("group");
+}
+const postedShop = (group: HTMLElement, label: string) =>
+  (within(group).getByRole("button", { name: label }).closest("form")!.querySelector("input[name=shop]") as HTMLInputElement).value;
 
 const row = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
 const STRIPE_CONTROLS = ["Manage billing", "Update payment method"];
@@ -258,13 +267,54 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     expect(screen.getByText("You don't have a plan yet.")).toBeTruthy();
   });
   it("the billing store's card offers Cancel plan for that store, and says what cancelling keeps", async () => {
-    await store(SHOP, { plan: "pro", interval: "month" });
+    // Within the longest cycle HUI keeps paid time for (a year), as the action requires.
+    const soon = new Date(Date.now() + 20 * 86_400_000);
+    const soonText = soon.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+    await store(SHOP, { plan: "pro", interval: "month", periodEnd: soon });
     await linked("store.com", SHOP);
     const { container } = render(await BillingOverview());
-    const cancel = screen.getByRole("button", { name: "Cancel plan" });
-    expect((cancel.closest("form")!.querySelector("input[name=shop]") as HTMLInputElement).value).toBe(SHOP);
-    expect(screen.getByText(`Cancelling stops the Shopify charge. Nothing is charged again. You keep Pro until ${END_TEXT}.`)).toBeTruthy();
+    expect(screen.getByText(`Cancelling stops the Shopify charge. Nothing is charged again. You keep Pro until ${soonText}.`)).toBeTruthy();
+    const confirm = openConfirm("Cancel plan");
+    expect(within(confirm).getByText(`Cancel your plan? You keep Pro until ${soonText}.`)).toBeTruthy();
+    expect(postedShop(confirm, "Cancel plan")).toBe(SHOP);
+    expect(within(confirm).getByRole("button", { name: "Keep plan" })).toBeTruthy();
     expect(container.textContent).not.toContain("\u2014");
+  });
+
+  it.each([
+    ["missing", null],
+    ["past", new Date("2020-01-01T00:00:00Z")],
+  ])("with a %s cycle end it says the plan ends at once", async (_, periodEnd) => {
+    await store(SHOP, { plan: "pro", periodEnd });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.getByText("Cancelling stops the Shopify charge. Nothing is charged again. Your plan ends as soon as you cancel.")).toBeTruthy();
+    expect(within(openConfirm("Cancel plan")).getByText("Cancel your plan? It ends now.")).toBeTruthy();
+  });
+
+  it("Cancel is offered only for the billing store, and no store is listed twice", async () => {
+    // Agency time left in the first store, now on Starter; a second store bills Pro, so it is the billing store.
+    await store(SHOP, { plan: "starter" });
+    await linked("store.com", SHOP);
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "agency", interval: "month", endsAt: END });
+    await store("second.myshopify.com", { plan: "pro", shopName: "Second" });
+    await linked("second.com", "second.myshopify.com");
+    render(await BillingOverview());
+    expect(screen.getAllByRole("button", { name: "Cancel plan" })).toHaveLength(1);
+    const confirm = openConfirm("Cancel plan");
+    expect(postedShop(confirm, "Cancel plan")).toBe("second.myshopify.com");
+    expect(within(confirm).getByText(`Cancel your plan? You keep Agency until ${END_TEXT}.`)).toBeTruthy();
+    const dup = screen.getByRole("region", { name: "Another store with a charge" });
+    expect(within(dup).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(dup).getByText("Dev Test")).toBeTruthy();
+  });
+
+  it("a cancel that ended the plan at once, and a store HUI lost access to, have their own copy", async () => {
+    const ended = render(await BillingOverview({ searchParams: Promise.resolve({ plan: "cancelled_now" }) }));
+    expect(screen.getByRole("status").textContent).toBe("Your Shopify plan is cancelled and has ended.");
+    ended.unmount();
+    render(await BillingOverview({ searchParams: Promise.resolve({ plan: "cancel_reconnect" }) }));
+    expect(screen.getByRole("status").textContent).toBe("HUI lost access to your Shopify store, so it couldn't cancel. Open HUI from Apps in your Shopify admin, or install it again, then cancel here.");
   });
 
   it("a remainder left by a cancel or an uninstall shows the end date and offers Choose a plan, no Cancel and no Stripe controls", async () => {
@@ -275,7 +325,7 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     await linked("store.com", SHOP);
     await site("b.com");
     const first = render(await BillingOverview());
-    expect(screen.getByText(`You cancelled this plan. It runs until ${END_TEXT}.`)).toBeTruthy();
+    expect(screen.getByText(`Your plan runs until ${END_TEXT}.`)).toBeTruthy();
     expect(row("Plan")).toBe("Pro");
     expect(screen.getByText(`Paid through Shopify until ${END_TEXT}`)).toBeTruthy();
     expect(row("Sites")).toBe("2 of 5 sites");
@@ -304,8 +354,9 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     await linked("second.com", "second.myshopify.com");
     render(await BillingOverview());
     expect(screen.getByText("Starter is also billed through Shopify in Second.")).toBeTruthy();
-    const cancel = screen.getByRole("button", { name: "Cancel plan" });
-    expect((cancel.closest("form")!.querySelector("input[name=shop]") as HTMLInputElement).value).toBe("second.myshopify.com");
+    const confirm = openConfirm("Cancel plan");
+    expect(postedShop(confirm, "Cancel plan")).toBe("second.myshopify.com");
+    expect(within(confirm).getByText(`Cancel your plan? You keep Pro until ${END_TEXT}.`)).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Another store with a charge" })).toBeNull();
   });
 
@@ -327,16 +378,19 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     await linked("second.com", "second.myshopify.com");
     render(await BillingOverview({ searchParams: Promise.resolve({ plan: "duplicate_cancel_failed" }) }));
     const dup = screen.getByRole("region", { name: "Another store with a charge" });
-    const button = within(dup).getByRole("button", { name: "Cancel this store's charge" });
-    expect((button.closest("form")!.querySelector("input[name=shop]") as HTMLInputElement).value).toBe("second.myshopify.com");
-    expect(screen.getByRole("status").textContent).toBe("HUI couldn't cancel that store's charge in Shopify. Nothing changed. Try again in a minute.");
+    const confirm = openConfirm("Cancel this store's charge");
+    expect(dup.contains(confirm)).toBe(true);
+    expect(within(confirm).getByText("Cancel this store's charge? Shopify credits the unused part.")).toBeTruthy();
+    expect(postedShop(confirm, "Cancel this store's charge")).toBe("second.myshopify.com");
+    expect(within(confirm).getByRole("button", { name: "Keep charge" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(UNCONFIRMED);
   });
 
   it("a failed Cancel plan shows fixed copy", async () => {
     await store(SHOP, { plan: "pro" });
     await linked("store.com", SHOP);
     render(await BillingOverview({ searchParams: Promise.resolve({ plan: "cancel_failed" }) }));
-    expect(screen.getByRole("status").textContent).toBe("HUI couldn't cancel your plan in Shopify. Nothing changed. Try again in a minute.");
+    expect(screen.getByRole("status").textContent).toBe(UNCONFIRMED);
     expect(screen.getByRole("button", { name: "Cancel plan" })).toBeTruthy();
   });
 });

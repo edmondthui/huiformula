@@ -158,6 +158,8 @@ export interface FakeStore {
    * reply is `INTERNAL_SERVER_ERROR` with no data, as when Shopify saved it but failed answering.
    */
   lostReplies: Record<string, number>;
+  /** Operations whose next requests time out after Shopify applied them, by name: the handler runs (the store changes) and no reply comes. */
+  timeoutsAfterApply: Record<string, number>;
   /** What the store keeps of a body it is sent (a store that changes HTML on save); null keeps it as sent. */
   bodyFilter: ((html: string) => string) | null;
   /** What `shop { … }` answers (`HuiShopIdentity`, `HuiShopCheck`, `HuiShopRefresh`). */
@@ -222,6 +224,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     blogs: [],
     nextArticleId: 1_072_830_519_001,
     lostReplies: {},
+    timeoutsAfterApply: {},
     bodyFilter: null,
     shopInfo: {
       id: "gid://shopify/Shop/1",
@@ -319,6 +322,10 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
       call,
       userErrors: (name && store.userErrors[name]) || [],
     });
+    if (name && (store.timeoutsAfterApply[name] ?? 0) > 0) {
+      store.timeoutsAfterApply[name] -= 1;
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    }
     if (name && (store.lostReplies[name] ?? 0) > 0) {
       store.lostReplies[name] -= 1;
       return json(200, {
@@ -806,6 +813,10 @@ function registerBillingOperations(handlers: Map<string, FakeOperationHandler>):
     if (userErrors.length > 0) return { appSubscriptionCancel: { appSubscription: null, userErrors } };
     const sub = store.billing.subscriptions.find((s) => s.id === variables.id);
     if (!sub) return { appSubscriptionCancel: { appSubscription: null, userErrors: [{ field: ["id"], message: "Subscription not found" }] } };
+    // Shopify refuses to cancel a charge that is already over.
+    if (sub.status !== "ACTIVE" && sub.status !== "PENDING") {
+      return { appSubscriptionCancel: { appSubscription: null, userErrors: [{ field: ["id"], message: `Cannot cancel a subscription that is ${sub.status}` }] } };
+    }
     sub.status = "CANCELLED";
     return { appSubscriptionCancel: { appSubscription: { id: sub.id, status: sub.status }, userErrors: [] } };
   });

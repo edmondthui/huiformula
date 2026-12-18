@@ -20,7 +20,7 @@ import { capabilitiesFor, wordpressConnector, type WordPressConn } from "@/lib/c
 import { FORBIDDEN_MESSAGE } from "@/lib/connectors/wp-client";
 import type { Db } from "@/lib/db/client";
 import type { ChangeTarget } from "@/lib/queue/types";
-import { articleTopics, articles, connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
+import { articleTopics, articles, connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
 import { fakeWordPress } from "../../helpers/fake-wp";
@@ -289,6 +289,16 @@ describe("the Shopify plan gate", () => {
     expect(writes).toEqual([]);
     expect(await article(id)).toMatchObject({ status: "ready", error: publishCopy("shopify").movePlan, wpPostId: null });
     expect(publishCopy("shopify").movePlan).toBe("Your plan is billed by card. Move it to Shopify in Settings to publish this, then try again.");
+  });
+
+  it("a store HUI was removed from says to reconnect, not to choose a plan", async () => {
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: "gone.myshopify.com", shopName: "Gone", plan: "pro", interval: "month", endsAt: new Date("2099-01-01T00:00:00Z") });
+    await db.update(shopifyInstallations).set({ status: "uninstalled" });
+    const { c, writes } = shopify();
+    const id = await addArticle("publishing");
+    expect(await publishArticle(db, id, c)).toBe("failed");
+    expect(writes).toEqual([]);
+    expect(await article(id)).toMatchObject({ status: "ready", error: publishCopy("shopify").notConnected });
   });
 
   it("Retry meta waits for the store's plan", async () => {

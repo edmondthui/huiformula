@@ -13,6 +13,8 @@ import {
   hasPaidAccess,
   latestSubscription,
   shopifyWriteAllowed,
+  shopifyWriteBlock,
+  shopifyWriteBlockedMessage,
 } from "@/lib/billing/entitlement";
 import type { Interval, PlanId } from "@/lib/billing/plans";
 import { createTestDb } from "../../helpers/db";
@@ -189,6 +191,9 @@ describe("one plan per account, from Shopify or Stripe", () => {
     });
     // The store HUI was removed from is never written to, even with the plan still running.
     expect(await shopifyWriteAllowed(db, storeSite)).toBe(false);
+    // The reason is the store, not the plan: the copy says to reconnect.
+    expect(await shopifyWriteBlock(db, storeSite)).toBe("store_removed");
+    expect(await shopifyWriteBlockedMessage(db, storeSite)).toBe("Shopify isn't connected any more. Open HUI from Apps in your Shopify admin to reconnect, then Refresh this item.");
     // A cancel without an uninstall: the store still has HUI.
     await db.update(shopifyInstallations).set({ status: "active" });
     await db.update(connections).set({ status: "active" });

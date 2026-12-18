@@ -23,8 +23,7 @@ import { lookupKey, type Interval, type PlanId } from "@/lib/billing/plans";
 import { accountBillingStore, duplicateStores, getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
 import { refreshShopifyBilling } from "@/lib/billing/shopify-billing";
 import {
-  cancelShopifyCharge,
-  cancelShopifyChargeById,
+  cancelAndConfirm,
   createShopifyCharge,
   ShopifyChargeError,
   type ShopifyChargeErrorCode,
@@ -256,22 +255,40 @@ async function stripeChangePlan(user: SessionUser, target: { plan: PlanId; inter
   redirect(`/dashboard/billing?plan=${result}`);
 }
 
-/** Where the billing page says a cancel failed (fixed copy; nothing of Shopify's reply is shown). */
+/** Where the billing page says a cancel isn't confirmed (fixed copy; nothing of Shopify's reply is shown). */
 const CANCEL_FAILED = "/dashboard/billing?plan=cancel_failed";
 const DUPLICATE_CANCEL_FAILED = "/dashboard/billing?plan=duplicate_cancel_failed";
+/** HUI can't use the store's token: the owner has to open or reinstall HUI in Shopify first. */
+const CANCEL_RECONNECT = "/dashboard/billing?plan=cancel_reconnect";
+/** The plan was cancelled with no paid time left to keep. */
+const CANCELLED_NOW = "/dashboard/billing?plan=cancelled_now";
+
+const installationOf = async (shopDomain: string) =>
+  (await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain)))[0];
+
+/** The page for a cancel that isn't confirmed: the reconnect message when the store's token no longer works, else `otherwise`. */
+async function cancelNotConfirmed(shopDomain: string, otherwise: string): Promise<never> {
+  redirect((await installationOf(shopDomain))?.status === "error" ? CANCEL_RECONNECT : otherwise);
+}
 
 /**
- * "Cancel plan" on /dashboard/billing (spec D4): the posted `shop` must be the signed-in account's
- * billing store (its best live store with an active charge, found from the session). Reads the
- * stored row, then, outside any transaction: cancels an unapproved change HUI created in the store
- * (when one is stored and it is not the active charge), then the active charge without proration
- * (during a waiting downgrade that is the lower charge, so it never bills). Any failure stops the
- * action with nothing written and the page shows fixed copy. Then, in one transaction under the
- * account's charge lock and the store's row: the account keeps the stored tier to the stored cycle
- * end as a remainder (`grantRemainder` keeps a better one, so a paid-through Pro remainder is not
- * replaced by the Starter charge's), and the store's charge is stored as none with no pending id.
- * The tier does not change, so the site limit is re-applied only when a read of the store landed
- * between the cancel and the remainder (it saw no plan and may have paused sites).
+ * "Cancel plan" on /dashboard/billing (spec D4, rulings R10 and R11): the posted `shop` must be the
+ * signed-in account's billing store (its best live store with an active charge, found from the
+ * session).
+ *
+ * 1. Reads the stored row. When it can't be trusted for this (a change waits for approval and may
+ *    already be approved, or the cycle end is missing or past), reads the store's charge first
+ *    (`refreshShopifyBilling`) and uses the row as stored after that. A failed read stops here.
+ * 2. Outside any transaction, by the ids of that row only: cancels a change still waiting for
+ *    approval, then the active charge without proration (during a waiting downgrade that is the
+ *    lower charge, so it never bills). After an error the store is read again
+ *    (`cancelAndConfirm`): a charge that is gone counts as cancelled; one that still stands, or an
+ *    unknown outcome, writes nothing and the page says so in fixed copy.
+ * 3. In one transaction under the account's charge lock and the store's row: the account keeps the
+ *    row's tier to its cycle end as a remainder (`grantRemainder` keeps a better one), and the
+ *    store's charge is stored as none. A different charge stored meanwhile is left as it is.
+ * 4. Always re-applies the site limit: with no paid time left the account falls to its other plan,
+ *    and a read that landed meanwhile may have paused sites the remainder covers.
  */
 export async function cancelShopifyPlan(formData: FormData): Promise<void> {
   const user = await getSessionUser(await headers());
@@ -281,28 +298,39 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
   const billing = await accountBillingStore(db, user.id, now);
   if (!billing || typeof posted !== "string" || posted !== billing.shopDomain) redirect("/dashboard/billing");
   const shopDomain = billing.shopDomain;
-  const [stored] = await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain));
-  if (!stored || stored.billingStatus !== "active") redirect("/dashboard/billing");
-  // No charge id stored: there is nothing HUI can cancel by itself yet (the next read stores it).
-  if (!stored.billingSubscriptionId) redirect(CANCEL_FAILED);
+  const before = await installationOf(shopDomain);
+  if (!before || before.billingStatus !== "active") redirect("/dashboard/billing");
+  if (before.status !== "active") return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
 
-  try {
-    const pending = stored.billingPendingSubscriptionId;
-    if (pending && pending !== stored.billingSubscriptionId) await cancelShopifyChargeById(db, shopDomain, pending, { prorate: false });
-    await cancelShopifyCharge(db, shopDomain, { prorate: false });
-  } catch (err) {
-    // The error's own message is never shown: the page says the cancel failed in fixed copy.
-    if (err instanceof ShopifyChargeError) redirect(CANCEL_FAILED);
-    throw err;
+  let stored = before;
+  const waiting = before.billingPendingSubscriptionId !== null && before.billingPendingSubscriptionId !== before.billingSubscriptionId;
+  if (waiting || !before.billingSubscriptionId || !remainderFromStored(before, now)) {
+    if ((await refreshShopifyBilling(db, shopDomain, { now, maxAgeMs: 0, planChanged: true })) === "unknown") return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
+    const fresh = await installationOf(shopDomain);
+    if (!fresh) redirect("/dashboard/billing");
+    stored = fresh;
+  }
+  // That read can find the charge already over (an earlier cancel whose reply was lost): the paid
+  // time then comes from the row as it was before the read, which cleared it.
+  const alreadyOver = stored.billingStatus !== "active";
+  if (!alreadyOver && !stored.billingSubscriptionId) return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
+
+  const pending = stored.billingPendingSubscriptionId;
+  const pendingOver = !pending || pending === stored.billingSubscriptionId || (await cancelAndConfirm(db, shopDomain, pending, { prorate: false, pending: true }));
+  // With the charge already over, the paid time is written below even if the waiting change couldn't be cancelled.
+  if (!pendingOver && !alreadyOver) return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
+  if (stored.billingSubscriptionId && !(await cancelAndConfirm(db, shopDomain, stored.billingSubscriptionId, { prorate: false }))) {
+    return cancelNotConfirmed(shopDomain, CANCEL_FAILED);
   }
 
-  const readMeanwhile = await db.transaction(async (tx) => {
+  const replaced = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shopify-charge:${user.id}`}))`);
     const t = tx as unknown as Db;
     const [row] = await t.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain)).for("update");
+    if (!row) return false;
     // The charge cancelled is still the stored one, or a read since stored none: anything else (a
     // new charge approved meanwhile) is left as it is.
-    if (!row || (row.billingSubscriptionId !== null && row.billingSubscriptionId !== stored.billingSubscriptionId)) return false;
+    if (row.billingSubscriptionId !== null && row.billingSubscriptionId !== stored.billingSubscriptionId) return true;
     const [linked] = await t
       .select({ accountId: sites.accountId })
       .from(connections)
@@ -310,7 +338,7 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
       .where(and(eq(connections.shopDomain, shopDomain), liveShopifyLink()))
       .limit(1);
     // Paid time left, from the values HUI stored before the cancel (a read since may have cleared them).
-    const kept = remainderFromStored(stored, now);
+    const kept = remainderFromStored(alreadyOver ? before : stored, now);
     if (kept && linked?.accountId === user.id) await grantRemainder(t, { accountId: user.id, shopDomain, shopName: stored.shopName, ...kept }, now);
     await t
       .update(shopifyInstallations)
@@ -322,23 +350,24 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
         billingSubscriptionId: null,
         billingTest: false,
         // Only the pending change cancelled above: one created meanwhile is kept.
-        ...(row.billingPendingSubscriptionId === stored.billingPendingSubscriptionId ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}),
+        ...(pendingOver && row.billingPendingSubscriptionId === pending ? { billingPendingSubscriptionId: null, billingPendingCreatedAt: null } : {}),
         // A read that started before the cancel must not store the old charge again (it would also clear the remainder).
         billingCheckedAt: new Date(),
         updatedAt: new Date(),
       })
       .where(eq(shopifyInstallations.shopDomain, shopDomain));
-    return row.billingSubscriptionId === null;
+    return false;
   });
-  if (readMeanwhile) await enforceSiteLimit(db, user.id);
-  redirect("/dashboard/billing");
+  await enforceSiteLimit(db, user.id);
+  if (replaced || !pendingOver) redirect(CANCEL_FAILED);
+  redirect((await getShopifyAccountPlan(db, user.id)) ? "/dashboard/billing" : CANCELLED_NOW);
 }
 
 /**
  * "Cancel this store's charge" on /dashboard/billing (spec D1): the posted `shop` must be one of the
  * signed-in account's other stores with a live charge (a duplicate of the billing store). Cancels
- * that charge with a prorated credit, then reads the store's charge again. No remainder. A failed
- * cancel changes nothing and the page shows fixed copy.
+ * that charge, by the id stored now, with a prorated credit, then reads the store's charge again.
+ * No remainder. A cancel that isn't confirmed writes nothing and the page shows fixed copy.
  */
 export async function cancelDuplicateCharge(formData: FormData): Promise<void> {
   const user = await getSessionUser(await headers());
@@ -348,13 +377,11 @@ export async function cancelDuplicateCharge(formData: FormData): Promise<void> {
   const duplicate =
     plan && typeof posted === "string" ? duplicateStores(plan).find((s) => s.shopDomain === posted) : undefined;
   if (!duplicate) redirect("/dashboard/billing");
-  try {
-    await cancelShopifyCharge(db, duplicate.shopDomain, { prorate: true });
-  } catch (err) {
-    if (err instanceof ShopifyChargeError) redirect(DUPLICATE_CANCEL_FAILED);
-    throw err;
-  }
+  const { shopDomain } = duplicate;
+  const stored = await installationOf(shopDomain);
+  if (stored?.status !== "active" || !stored.billingSubscriptionId) return cancelNotConfirmed(shopDomain, DUPLICATE_CANCEL_FAILED);
+  if (!(await cancelAndConfirm(db, shopDomain, stored.billingSubscriptionId, { prorate: true }))) return cancelNotConfirmed(shopDomain, DUPLICATE_CANCEL_FAILED);
   // HUI just cancelled it: read the store's charge now (a failed read keeps the stored answer; the daily sweep catches up).
-  await refreshShopifyBilling(db, duplicate.shopDomain, { maxAgeMs: 0, planChanged: true });
+  await refreshShopifyBilling(db, shopDomain, { maxAgeMs: 0, planChanged: true });
   redirect("/dashboard/billing");
 }

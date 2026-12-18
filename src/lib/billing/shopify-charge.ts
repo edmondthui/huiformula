@@ -99,6 +99,9 @@ const CANCEL = `mutation HuiAppSubscriptionCancel($id: ID!, $prorate: Boolean) {
   }
 }`;
 
+/** Shopify statuses of a charge that will never be active (again). */
+export const SHOPIFY_CHARGE_GONE: ReadonlySet<string> = new Set(["DECLINED", "EXPIRED", "CANCELLED"]);
+
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** A reply that isn't the shape asked for: never read as "no charge". */
@@ -385,32 +388,8 @@ export async function createShopifyCharge(
 }
 
 /**
- * Cancels the store's stored active charge (`billingSubscriptionId`) through the Billing API, with
- * or without a prorated credit. Leaves the stored state as it is: the caller re-reads it.
- */
-export async function cancelShopifyCharge(
-  db: Db,
-  shopDomain: string,
-  opts: { prorate: boolean },
-  deps: { fetch?: FetchLike; now?: Date } = {},
-): Promise<void> {
-  if (!isShopDomain(shopDomain)) throw new ShopifyChargeError("not_installed");
-  const [row] = await db
-    .select({ status: shopifyInstallations.status, id: shopifyInstallations.billingSubscriptionId })
-    .from(shopifyInstallations)
-    .where(eq(shopifyInstallations.shopDomain, shopDomain));
-  if (!row || row.status !== "active") throw new ShopifyChargeError("not_installed");
-  if (!row.id) throw new ShopifyChargeError("refused");
-  try {
-    await cancelById(shopifyStoreClient(db, shopDomain, deps), row.id, opts.prorate);
-  } catch (err) {
-    throw asChargeError("cancel", err, shopDomain);
-  }
-}
-
-/**
- * Cancels one charge of the store by its subscription id (a duplicate charge HUI found active in a
- * second store of a billed account). Leaves the stored state as it is.
+ * Cancels one charge of the store by its subscription id, with or without a prorated credit.
+ * Always by the id the caller decided on, never one read again here. Leaves the stored state as it is.
  */
 export async function cancelShopifyChargeById(
   db: Db,
@@ -424,5 +403,35 @@ export async function cancelShopifyChargeById(
     await cancelById(shopifyStoreClient(db, shopDomain, deps), subscriptionId, opts.prorate);
   } catch (err) {
     throw asChargeError("cancel", err, shopDomain);
+  }
+}
+
+/**
+ * Cancels one charge and says whether it is over. A failed cancel may still have been applied (a
+ * timeout) or may be refused because the charge is already over, so after an error the store is
+ * read once: true when Shopify shows no active charge or, with `pending` (a change waiting for
+ * approval), when that change itself is declined, expired, cancelled or unknown to Shopify. False
+ * when it still stands, or when the read fails too (the outcome is then unknown).
+ */
+export async function cancelAndConfirm(
+  db: Db,
+  shopDomain: string,
+  subscriptionId: string,
+  opts: { prorate: boolean; pending?: boolean },
+  deps: { fetch?: FetchLike; now?: Date } = {},
+): Promise<boolean> {
+  try {
+    await cancelShopifyChargeById(db, shopDomain, subscriptionId, { prorate: opts.prorate }, deps);
+    return true;
+  } catch (err) {
+    if (!(err instanceof ShopifyChargeError)) throw err;
+  }
+  try {
+    const read = await readShopifyCharge(db, shopDomain, opts.pending ? { ...deps, pendingId: subscriptionId } : deps);
+    if (!opts.pending) return read.charge === null;
+    return read.pendingStatus == null || SHOPIFY_CHARGE_GONE.has(read.pendingStatus);
+  } catch (err) {
+    if (!(err instanceof ShopifyChargeError)) throw err;
+    return false;
   }
 }

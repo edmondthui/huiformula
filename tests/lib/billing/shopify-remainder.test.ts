@@ -71,6 +71,10 @@ describe("grantRemainder", () => {
     await grant("agency", at(40));
     expect(await rows()).toMatchObject([{ plan: "agency", endsAt: at(40) }]);
 
+    // The same tier never loses time already paid for.
+    await grant("agency", at(30));
+    expect(await rows()).toMatchObject([{ plan: "agency", endsAt: at(40) }]);
+
     // Once the better row has ended, a worse one replaces it.
     await grant("starter", at(60), at(41));
     expect(await rows()).toMatchObject([{ plan: "starter", endsAt: at(60) }]);

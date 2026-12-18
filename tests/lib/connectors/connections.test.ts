@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -16,7 +17,7 @@ import { connectorForSite } from "@/lib/connectors/registry";
 import { createSafeFetch } from "@/lib/crawl/safe-fetch";
 import { decryptSecret, encryptSecret, SECRET_CONTEXT } from "@/lib/crypto/secrets";
 import type { Db } from "@/lib/db/client";
-import { connections, shopifyInstallations, sites, subscriptions } from "@/lib/db/schema";
+import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions } from "@/lib/db/schema";
 import { AUTH_MESSAGE, FIREWALL_MESSAGE } from "@/lib/connectors/wp-client";
 import { createTestDb } from "../../helpers/db";
 import { fakeShopify, type FakeShopify } from "../../helpers/fake-shopify";
@@ -610,6 +611,22 @@ describe("a Shopify connection", () => {
     });
     await db.insert(connections).values({ siteId: other.id, platform: "shopify", status: "active", shopDomain: OTHER, secretEnc: "", capabilities: [] });
     expect((await planOf()).plan).toEqual({ state: "covered", tier: "agency", interval: "month", billingShopName: "Other Store", test: false });
+  });
+
+  it("a cancelled store is on paid time only, even while another store has a live charge", async () => {
+    const OTHER = "hui-other.myshopify.com";
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acc1", shopDomain: SHOP, shopName: "HUI Dev Test", plan: "pro", interval: "month", endsAt: new Date("2099-01-01T00:00:00Z") });
+    expect((await planOf()).plan).toMatchObject({ state: "billing", tier: "pro", paidTimeOnly: true });
+    const [other] = await db.insert(sites).values({ accountId: "acc1", url: "https://other.example/", domain: "other.example" }).returning();
+    await db.insert(shopifyInstallations).values({
+      shopDomain: OTHER, appId: "app", status: "active", installedAt: new Date("2026-01-01T00:00:00Z"), shopName: "Other Store",
+      billingStatus: "active", billingPlan: "starter", billingInterval: "month",
+    });
+    await db.insert(connections).values({ siteId: other.id, platform: "shopify", status: "active", shopDomain: OTHER, secretEnc: "", capabilities: [] });
+    expect((await planOf()).plan).toMatchObject({ state: "billing", tier: "pro", paidTimeOnly: true });
+    // A waiting downgrade: this store's own charge is still live.
+    await db.update(shopifyInstallations).set({ billingStatus: "active", billingPlan: "starter" }).where(eq(shopifyInstallations.shopDomain, SHOP));
+    expect((await planOf()).plan.paidTimeOnly).toBeUndefined();
   });
 
   it("a card-billed account is asked to move its plan, with its card tier and interval", async () => {

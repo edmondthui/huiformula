@@ -4,7 +4,7 @@ import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, sites, subscriptions, user } from "@/lib/db/schema";
 import { BETA_MAX_SITES, PLAN_RANK, PLANS, shopifySiteLimit, siteLimit, type PlanId } from "@/lib/billing/plans";
 import { getShopifyAccountPlan, remainderStoreRemoved } from "@/lib/billing/shopify-account-plan";
-import { SHOPIFY_MOVE_PLAN_MESSAGE, SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
+import { notConnectedItemMessage, SHOPIFY_MOVE_PLAN_MESSAGE, SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
 import { isUuid } from "@/lib/connectors/shopify-links";
 
 /** Subscription statuses that grant paid access (`past_due` = Stripe is still retrying the card). */
@@ -134,14 +134,17 @@ async function siteStoreGone(db: Db, siteId: string): Promise<boolean> {
   return row.status === "disconnected" || (row.install !== "active" && row.install !== "error");
 }
 
+export type ShopifyWriteBlock = "no_plan" | "move_from_stripe" | "store_removed";
+
 /**
  * Why HUI may not write to the site's Shopify store (apply an item, publish an article), or null
  * when it may: the site's owner has a plan billed through Shopify (any linked store's charge or a
  * remainder covers every store of the account that still has HUI installed, never a store HUI was
  * removed from), or is a verified beta user. A Stripe subscription alone is not enough (spec D2):
- * `move_from_stripe` then, else `no_plan`. Reads the database only; nothing is asked of Shopify.
+ * `move_from_stripe` then, else `no_plan`. `store_removed`: the account has a Shopify plan, but the
+ * site's store is disconnected or no longer has HUI. Reads the database only; nothing is asked of Shopify.
  */
-export async function shopifyWriteBlock(db: Db, siteId: string): Promise<"no_plan" | "move_from_stripe" | null> {
+export async function shopifyWriteBlock(db: Db, siteId: string): Promise<ShopifyWriteBlock | null> {
   if (!isUuid(siteId)) return "no_plan";
   const [owner] = await db
     .select({ accountId: sites.accountId, email: user.email, emailVerified: user.emailVerified })
@@ -149,8 +152,10 @@ export async function shopifyWriteBlock(db: Db, siteId: string): Promise<"no_pla
     .leftJoin(user, eq(user.id, sites.accountId))
     .where(eq(sites.id, siteId));
   if (!owner) return "no_plan";
-  if ((await getShopifyAccountPlan(db, owner.accountId)) !== null && !(await siteStoreGone(db, siteId))) return null;
+  const planned = (await getShopifyAccountPlan(db, owner.accountId)) !== null;
+  if (planned && !(await siteStoreGone(db, siteId))) return null;
   if (owner.email !== null && owner.emailVerified === true && isBetaUser(owner.email)) return null;
+  if (planned) return "store_removed";
   return (await currentAccessSubscription(db, owner.accountId)) ? "move_from_stripe" : "no_plan";
 }
 
@@ -161,12 +166,14 @@ export async function shopifyWriteAllowed(db: Db, siteId: string): Promise<boole
 
 /**
  * The failed item's copy when HUI may not write to the site's Shopify store: choose a plan
- * (`SHOPIFY_PLAN_NEEDED_MESSAGE`) or move the card plan to Shopify (`SHOPIFY_MOVE_PLAN_MESSAGE`);
- * null when the write is allowed.
+ * (`SHOPIFY_PLAN_NEEDED_MESSAGE`), move the card plan to Shopify (`SHOPIFY_MOVE_PLAN_MESSAGE`), or
+ * reconnect a store HUI was removed from; null when the write is allowed.
  */
 export async function shopifyWriteBlockedMessage(db: Db, siteId: string): Promise<string | null> {
   const block = await shopifyWriteBlock(db, siteId);
-  return block === null ? null : block === "move_from_stripe" ? SHOPIFY_MOVE_PLAN_MESSAGE : SHOPIFY_PLAN_NEEDED_MESSAGE;
+  if (block === null) return null;
+  if (block === "store_removed") return notConnectedItemMessage("shopify");
+  return block === "move_from_stripe" ? SHOPIFY_MOVE_PLAN_MESSAGE : SHOPIFY_PLAN_NEEDED_MESSAGE;
 }
 
 /**

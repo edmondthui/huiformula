@@ -20,7 +20,7 @@
  */
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { sanitizeError } from "@/lib/ai/providers";
-import { shopifyWriteBlock } from "@/lib/billing/entitlement";
+import { shopifyWriteBlock, type ShopifyWriteBlock } from "@/lib/billing/entitlement";
 import { markConnectionError, secretsFor } from "@/lib/connectors/connections";
 import { connectionAuthMessage, writePlatformOf, type WritePlatform } from "@/lib/connectors/platform-copy";
 import { sanitizeSectionHtml } from "@/lib/connectors/sanitize";
@@ -50,9 +50,10 @@ export function httpUrl(link: string | null | undefined): string | null {
   }
 }
 
-/** Why a Shopify publish is refused: no plan, or a card plan that must move to Shopify first. */
-function planBlockedCopy(platform: WritePlatform, block: "no_plan" | "move_from_stripe"): string {
+/** Why a Shopify publish is refused: no plan, a card plan that must move to Shopify first, or a store HUI was removed from. */
+function planBlockedCopy(platform: WritePlatform, block: ShopifyWriteBlock): string {
   const copy = publishCopy(platform);
+  if (block === "store_removed") return copy.notConnected;
   return (block === "move_from_stripe" ? copy.movePlan : copy.planNeeded) ?? copy.failed;
 }
 
