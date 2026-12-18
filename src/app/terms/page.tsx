@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "Terms of Service | HUI" };
 
 export default function TermsPage() {
   return (
-    <LegalPage title="Terms of Service" updated="December 14, 2026">
+    <LegalPage title="Terms of Service" updated="December 18, 2026">
       <p>
         These terms govern your use of HUI, a service operated by Post-Earth Holdings LLC, a New Jersey limited liability company (&quot;we&quot;, &quot;us&quot;), at huiformula.com. By creating an account or using HUI you
         agree to them and to our <Link href="/privacy">Privacy Policy</Link>.
@@ -60,10 +60,14 @@ export default function TermsPage() {
 
       <h2>Subscriptions and renewal</h2>
       <p>
-        Paid plans are billed monthly or annually in advance through Stripe. Your plan renews automatically every month or year, at the
+        Paid plans are billed monthly or annually in advance, by card through Stripe or, for a Shopify store, through Shopify. Your plan renews automatically every month or year, at the
         then-current price, until you cancel. You can cancel anytime in Billing; cancelling takes effect at the end of the period you
         paid for, and you keep access until then. We will email you before an annual plan renews. Prices may change with 30
         days&rsquo; notice. You pay your own AI provider for the usage on your AI key.
+      </p>
+      <p>
+        A plan you choose for a Shopify store is billed by Shopify, on your Shopify invoice. You can cancel it on HUI&rsquo;s Billing
+        page or by removing the HUI app from your store. Either way, the plan runs to the end of the cycle you paid for.
       </p>
 
       <h2>Refunds</h2>

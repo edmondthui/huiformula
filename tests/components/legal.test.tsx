@@ -8,14 +8,17 @@ describe("legal pages", () => {
   it("renders the privacy policy", () => {
     render(<PrivacyPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Privacy Policy" })).toBeTruthy();
-    expect(screen.getByText("Last updated: December 16, 2026")).toBeTruthy();
+    expect(screen.getByText("Last updated: December 18, 2026")).toBeTruthy();
     expect(screen.getByText(/identifies itself as HUIbot/)).toBeTruthy();
   });
 
   it("discloses the waitlist and that Stripe processes payments, with no card numbers stored", () => {
     render(<PrivacyPage />);
     expect(screen.getByText(/if you join the pricing waitlist/)).toBeTruthy();
-    expect(screen.getByText(/Payments are processed by Stripe/)).toBeTruthy();
+    const billing = screen.getByText(/^Billing:/).closest("li")!.textContent!;
+    expect(billing).toMatch(/Payments by card are processed by Stripe/);
+    expect(billing).toMatch(/A plan chosen for a Shopify store is billed by Shopify/);
+    expect(billing).toMatch(/the store's domain and name, your plan, its status and when the current cycle ends/);
     expect(screen.getByText(/never card numbers/)).toBeTruthy();
     expect(screen.getByText(/^Stripe: payments/)).toBeTruthy();
   });
@@ -55,7 +58,13 @@ describe("legal pages", () => {
   it("renders the terms of service", () => {
     render(<TermsPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Terms of Service" })).toBeTruthy();
-    expect(screen.getByText("Last updated: December 14, 2026")).toBeTruthy();
+    expect(screen.getByText("Last updated: December 18, 2026")).toBeTruthy();
+    const shopify = screen.getByText(/^A plan you choose for a Shopify store/).textContent!;
+    expect(shopify).toMatch(/billed by Shopify, on your Shopify invoice/);
+    expect(shopify).toMatch(/cancel it on HUI.s Billing page or by removing the HUI app from your store/);
+    expect(shopify).toMatch(/runs to the end of the cycle you paid for/);
+    // The refund promise is unchanged.
+    expect(screen.getByText(/Full refund of your first payment if you ask within 14 days/)).toBeTruthy();
   });
 
   it("footer links to legal pages, pricing and contact", () => {

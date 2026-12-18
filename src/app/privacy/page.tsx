@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "Privacy Policy | HUI" };
 
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy" updated="December 16, 2026">
+    <LegalPage title="Privacy Policy" updated="December 18, 2026">
       <p>
         This policy explains what personal data HUI, operated by Post-Earth Holdings LLC (&quot;we&quot;, &quot;us&quot;), collects at huiformula.com, why, and what you can do about it.
         Questions: <a href="mailto:hello@huiformula.com">hello@huiformula.com</a>.
@@ -61,8 +61,10 @@ export default function PrivacyPage() {
           <strong>Waitlist:</strong> your email address, if you join the pricing waitlist.
         </li>
         <li>
-          <strong>Billing:</strong> Payments are processed by Stripe. We store your Stripe customer and subscription IDs, your plan and
-          its status, never card numbers.
+          <strong>Billing:</strong> Payments by card are processed by Stripe. We store your Stripe customer and subscription IDs, your plan and
+          its status, never card numbers. A plan chosen for a Shopify store is billed by Shopify. For that billing, HUI receives from
+          Shopify and stores the store&apos;s domain and name, your plan, its status and when the current cycle ends, with Shopify&apos;s ID
+          for the charge.
         </li>
       </ul>
       <p>
