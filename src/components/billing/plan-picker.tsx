@@ -5,7 +5,7 @@ import { choosePlan, type ChoosePlanResult } from "@/app/billing/actions";
 import { SELECT } from "@/components/app/ui";
 import { SHOPIFY_NO_STORE_INSTALLED, shopifyBilledThrough, shopifyNewPlanAfterRemainder, shopifyWillBillThrough } from "@/components/site/shopify-plan";
 import { usd } from "@/lib/billing/format";
-import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, isShopifyDowngrade, type Interval, type PickerPlan, type PlanId } from "@/lib/billing/plans";
+import { DONE_FOR_YOU_FROM_CENTS, EXTRA_SITE_CENTS, PLANS, shopifyPlanMove, type Interval, type PickerPlan, type PlanId, type ShopifyPlanState } from "@/lib/billing/plans";
 
 /** A store the plan can be billed through. `needsReinstall`: HUI's token there is broken, so no charge can be made until it is installed again. */
 export type PickerStore = { shopDomain: string; shopName: string | null; needsReinstall: boolean };
@@ -31,6 +31,11 @@ export type PlanPickerProps = {
   remainderUntil: string | null;
   /** A card (Stripe) plan moving to Shopify. */
   move: { founding: boolean } | null;
+  /**
+   * Shopify route, once the store is known: its plan as `createShopifyCharge` compares a choice with
+   * it. `nextCharge`: when the paid time left ends, as text; `test`: the active charge is a test charge.
+   */
+  change: (ShopifyPlanState & { nextCharge: string | null; test: boolean }) | null;
 };
 
 const dollars = (n: number) => usd(n * 100);
@@ -48,6 +53,20 @@ function pauseLine({ count, date }: { count: number; date: string | null }): str
   return date ? `I understand my ${sites} will pause when my card plan ends on ${date}.` : `I understand my ${sites} will pause.`;
 }
 
+/** What choosing `target` does in the store, by the server's own rule (`shopifyPlanMove`); null when there is nothing to say. */
+function changeLine(change: PlanPickerProps["change"], target: { plan: PlanId; interval: Interval }): string | null {
+  if (!change) return null;
+  const move = shopifyPlanMove(change, target);
+  if (move.when === "cycle_end") {
+    if (move.undo) return `You keep ${PLANS[move.keeps].name}. ${change.nextCharge ? `Your next charge is on ${change.nextCharge}.` : "Your next charge is at the end of the cycle you have paid for."}`;
+    // A test charge leaves no paid time, so nothing is kept until the cycle ends.
+    if (change.test && !change.kept) return "This is a test charge, so your plan changes as soon as you approve it.";
+    return `Your plan changes at the end of the cycle you have paid for. Until then you keep ${PLANS[move.keeps].name}.`;
+  }
+  if (move.when === "now" && move.forfeits) return `This plan starts, and is charged, today. The unused time on ${PLANS[move.forfeits].name} is not credited.`;
+  return null;
+}
+
 const NOTE = "text-sm text-fog-300";
 
 /**
@@ -56,7 +75,7 @@ const NOTE = "text-sm text-fog-300";
  * sites, no extra-site price, no done-for-you offer) and the charge is approved in Shopify.
  */
 export function PlanPicker(props: PlanPickerProps) {
-  const { route, plans, current, stores, billingShopName, pauseWarning, preselect, changesTo, remainderUntil, move } = props;
+  const { route, plans, current, stores, billingShopName, pauseWarning, preselect, changesTo, remainderUntil, move, change } = props;
   const shopify = route === "shopify";
   const [state, action, pending] = useActionState<ChoosePlanResult | null, FormData>((_prev, fd) => choosePlan(fd), null);
   const [plan, setPlan] = useState<PlanId | null>(preselect?.plan ?? current?.plan ?? null);
@@ -70,8 +89,7 @@ export function PlanPicker(props: PlanPickerProps) {
   // Paid time left (after a cancel or an uninstall) and a known store for the new plan: one line says both.
   const remainderIn = shopify && remainderUntil ? (billingShopName ?? willBillIn) : null;
   const blocked = shopify && usable.length === 0;
-  const downgrade =
-    shopify && current !== null && remainderUntil === null && plan !== null && isShopifyDowngrade(current, { plan, interval });
+  const changes = shopify && plan !== null ? changeLine(change, { plan, interval }) : null;
   const confirmPause = shopify && pauseWarning !== null && plan === "agency";
   const button = shopify ? "Continue to Shopify" : current ? "Change plan" : "Continue to checkout";
 
@@ -154,7 +172,7 @@ export function PlanPicker(props: PlanPickerProps) {
       <div className="space-y-2">
         {shopify && changesTo ? <p className={NOTE}>Your plan changes to {plans.find((p) => p.id === changesTo.plan)?.name} on {changesTo.date}. Choosing another plan replaces that change.</p> : null}
         {shopify && remainderUntil && !remainderIn ? <p className={NOTE}>Your current plan runs until {remainderUntil}. A new plan starts, and is charged, today.</p> : null}
-        {downgrade && current ? <p className={NOTE}>Your plan changes at the end of the cycle you have paid for. Until then you keep {plans.find((p) => p.id === current.plan)?.name}.</p> : null}
+        {changes ? <p className={NOTE}>{changes}</p> : null}
         {shopify && move ? <p className={NOTE}>Your card plan then ends at the end of its period.</p> : null}
         {shopify && move?.founding ? <p className={`${NOTE} font-medium`}>Your founding discount does not carry over.</p> : null}
         {!shopify && current ? (

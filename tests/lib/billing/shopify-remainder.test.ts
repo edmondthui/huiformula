@@ -4,7 +4,7 @@ import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, shopifyPlanRemainders, sites, subscriptions, user } from "@/lib/db/schema";
 import { getAccountEntitlementById } from "@/lib/billing/entitlement";
 import {
-  clearRemaindersForAccount,
+  clearRemaindersBelow,
   grantRemainder,
   redactRemainders,
   REMAINDER_MAX_MS,
@@ -25,7 +25,11 @@ beforeEach(async () => {
 });
 
 describe("remainderFromStored", () => {
-  const row = { billingStatus: "active", billingPlan: "pro", billingInterval: "month" as const, billingPeriodEnd: at(20) };
+  const row = { billingStatus: "active", billingPlan: "pro", billingInterval: "month" as const, billingPeriodEnd: at(20), billingTest: false };
+
+  it("a test charge leaves nothing", () => {
+    expect(remainderFromStored({ ...row, billingTest: true }, NOW)).toBeNull();
+  });
 
   it("an active known tier with an end ahead leaves that tier to that end", () => {
     expect(remainderFromStored(row, NOW)).toEqual({ plan: "pro", interval: "month", endsAt: at(20) });
@@ -84,11 +88,18 @@ describe("grantRemainder", () => {
     expect(await rows()).toHaveLength(2);
   });
 
-  it("clearRemaindersForAccount deletes only that account's rows", async () => {
+  it("clearRemaindersBelow deletes only that account's rows below the new charge", async () => {
+    const other = { accountId: "other", shopDomain: SHOP, plan: "pro" as const, interval: "month" as const, endsAt: at(20) };
     await grant("pro", at(20));
-    await db.insert(shopifyPlanRemainders).values({ accountId: "other", shopDomain: SHOP, plan: "pro", interval: "month", endsAt: at(20) });
-    await clearRemaindersForAccount(db, "acct");
-    expect(await rows()).toMatchObject([{ accountId: "other" }]);
+    await grant("agency", at(20), NOW, "hui-dev-test-b.myshopify.com");
+    await db.insert(shopifyPlanRemainders).values(other);
+    // At the same level, or below: the paid time stays.
+    expect(await clearRemaindersBelow(db, "acct", { plan: "pro", interval: "month" })).toBe(false);
+    expect(await clearRemaindersBelow(db, "acct", { plan: "starter", interval: "year" })).toBe(false);
+    expect(await rows()).toHaveLength(3);
+    // Annual is above monthly on the same tier.
+    expect(await clearRemaindersBelow(db, "acct", { plan: "pro", interval: "year" })).toBe(true);
+    expect((await rows()).map((x) => [x.accountId, x.plan]).sort()).toEqual([["acct", "agency"], ["other", "pro"]]);
   });
 });
 

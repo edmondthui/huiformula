@@ -21,6 +21,17 @@ const props = (over: Partial<PlanPickerProps> = {}): PlanPickerProps => ({
   changesTo: null,
   remainderUntil: null,
   move: null,
+  change: null,
+  ...over,
+});
+
+/** The store's plan as the picker's server parent works it out. */
+const change = (over: Partial<NonNullable<PlanPickerProps["change"]>> = {}): NonNullable<PlanPickerProps["change"]> => ({
+  live: { plan: "pro", interval: "year" },
+  kept: null,
+  keptCoversCycle: false,
+  nextCharge: null,
+  test: false,
   ...over,
 });
 
@@ -121,7 +132,7 @@ describe("PlanPicker", () => {
 
   it("a downgrade choice says the plan changes at the end of the paid cycle and an upgrade choice does not", () => {
     const LINE = "Your plan changes at the end of the cycle you have paid for. Until then you keep Pro.";
-    render(<PlanPicker {...props({ current: { plan: "pro", interval: "year" }, billingShopName: "Dev Test" })} />);
+    render(<PlanPicker {...props({ current: { plan: "pro", interval: "year" }, billingShopName: "Dev Test", change: change() })} />);
     choose(/Starter/);
     interval("Annual");
     expect(screen.getByText(LINE)).toBeTruthy();
@@ -133,6 +144,60 @@ describe("PlanPicker", () => {
     choose(/Pro/);
     interval("Annual");
     expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  describe("while a downgrade waits (Agency paid, or Pro paid, Starter next)", () => {
+    const LATER = /^Your plan changes at the end of the cycle/;
+    const UNDO = "You keep Agency. Your next charge is on January 15, 2027.";
+    const waiting = (kept: "pro" | "agency") =>
+      props({
+        current: { plan: kept, interval: "month" },
+        billingShopName: "Dev Test",
+        changesTo: { plan: "starter", date: "January 15, 2027" },
+        change: change({ live: { plan: "starter", interval: "month" }, kept: { plan: kept, interval: "month" }, keptCoversCycle: true, nextCharge: "January 15, 2027" }),
+      });
+
+    it("the paid plan again: it is kept and the next charge is at the cycle end", () => {
+      render(<PlanPicker {...waiting("agency")} />);
+      choose(/Agency/);
+      expect(screen.getByText(UNDO)).toBeTruthy();
+      expect(screen.queryByText(LATER)).toBeNull();
+    });
+
+    it("a plan between the two: it waits, and the paid plan is kept until then", () => {
+      render(<PlanPicker {...waiting("agency")} />);
+      choose(/Pro/);
+      expect(screen.getByText("Your plan changes at the end of the cycle you have paid for. Until then you keep Agency.")).toBeTruthy();
+      expect(screen.queryByText(UNDO)).toBeNull();
+    });
+
+    it("a plan above the paid one: it starts and is charged today, and the unused time isn't credited", () => {
+      render(<PlanPicker {...waiting("pro")} />);
+      choose(/Agency/);
+      expect(screen.getByText("This plan starts, and is charged, today. The unused time on Pro is not credited.")).toBeTruthy();
+      expect(screen.queryByText(LATER)).toBeNull();
+    });
+
+    it("the waiting plan itself: nothing new is promised", () => {
+      render(<PlanPicker {...waiting("agency")} />);
+      choose(/Starter/);
+      expect(screen.queryByText(LATER)).toBeNull();
+      expect(screen.queryByText(/starts, and is charged/)).toBeNull();
+      expect(screen.getByText(/^Your plan changes to Starter on January 15, 2027/)).toBeTruthy();
+    });
+  });
+
+  it("a lower plan on a test charge says the change is immediate, never that the old plan is kept", () => {
+    render(<PlanPicker {...props({ current: { plan: "pro", interval: "year" }, billingShopName: "Dev Test", change: change({ test: true }) })} />);
+    choose(/Starter/);
+    expect(screen.getByText("This is a test charge, so your plan changes as soon as you approve it.")).toBeTruthy();
+    expect(screen.queryByText(/Until then you keep/)).toBeNull();
+  });
+
+  it("a card plan moving to Shopify is not told its lower choice waits: the first charge starts on approval", () => {
+    render(<PlanPicker {...props({ current: { plan: "pro", interval: "year" }, move: { founding: false } })} />);
+    choose(/Starter/);
+    expect(screen.queryByText(/Until then you keep/)).toBeNull();
   });
 
   it("a waiting change, a remainder and a move from card each say what happens", () => {

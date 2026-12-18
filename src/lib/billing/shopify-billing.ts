@@ -16,7 +16,7 @@
  *
  * Logs carry the error's name and the shop domain only: never a token or a subscription id.
  */
-import { and, asc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { FetchLike } from "@/lib/crawl/safe-fetch";
 import type { Db } from "@/lib/db/client";
 import { auditReports, connections, dailyReadouts, runs, shopifyInstallations, shopifyPlanRemainders, sites, stripeEvents } from "@/lib/db/schema";
@@ -28,10 +28,10 @@ import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { enforceSiteLimit, siteLockKey } from "./site-limit";
 import { handOffFirstAudit, queueFirstAudit } from "@/lib/dashboard/add-site";
 import { utcDay } from "@/lib/free-audit/spend";
-import { isShopifyDowngrade, PLAN_RANK, type Interval, type PlanId } from "./plans";
+import { isShopifyDowngrade, PLAN_RANK } from "./plans";
 import { accountBillingStore, storedShopifyTier } from "./shopify-account-plan";
 import { cancelShopifyChargeById, readShopifyCharge, SHOPIFY_CHARGE_GONE, SHOPIFY_PENDING_HOLD_MS, type ShopifyCharge } from "./shopify-charge";
-import { clearRemaindersForAccount, grantRemainder, remainderFromStored } from "./shopify-remainder";
+import { clearRemaindersBelow, grantRemainder, remainderFromStored } from "./shopify-remainder";
 import { shopifyDuplicateChargeAlertEmail, type Email } from "./notify";
 
 export { SHOPIFY_PLAN_NEEDED_MESSAGE } from "@/lib/connectors/platform-copy";
@@ -76,16 +76,17 @@ type Duplicate = { accountId: string; billingShop: string; subscriptionId: strin
  *   and a failing Admin API is asked at most once per gap per store;
  * - the read fails → `"unknown"`, the stored answer untouched (`readShopifyCharge` logs the error's name and the shop);
  * - else the answer is written (an older answer never overwrites a newer one): status, tier,
- *   interval, cycle end, subscription id and test flag (cleared when there is no charge).
+ *   interval, cycle end and test flag (cleared when there is no charge) and subscription id (kept
+ *   when there is none, so a frozen charge that resumes is recognised).
  *
  * When the active subscription id differs from the stored one, in the same transaction, for the
- * account of the store's live link: it is HUI's pending change, a downgrade from the stored charge,
- * and the stored row leaves a remainder (`remainderFromStored`) → `grantRemainder` with the stored
- * tier, interval and cycle end; otherwise (an upgrade, a first charge, a charge HUI has no pending
- * id for) → `clearRemaindersForAccount`. The pending id is then cleared; it is also cleared when
+ * account of the store's live link: remainders below the new charge are deleted, one at or above it
+ * stays (it was paid for, ruling R18), and when the charge is HUI's own pending change, a downgrade
+ * from the stored one, the stored charge leaves a remainder (`leftByDowngrade`). The pending id is
+ * then cleared; it is also cleared when
  * Shopify reports it declined, expired or cancelled or no longer knows it, or when it is older
  * than `SHOPIFY_PENDING_HOLD_MS`; only the id this read was about (or the one that became active)
- * is ever cleared. An unchanged subscription id touches no remainder. A store relinked to another
+ * is ever cleared. An unchanged subscription id (a frozen charge that resumed too) touches no remainder. A store relinked to another
  * account during the read gets its own row written and no remainder or duplicate work.
  *
  * When "Cancel plan" asked Shopify to cancel the stored charge and never learned the outcome
@@ -176,6 +177,8 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
     const clearCancel = cancelWentThrough || (subject !== undefined && subject.activeId !== null && subject.activeId !== cancelId);
 
     let charge: ShopifyCharge | null = read.charge;
+    // The id stays stored while the charge isn't active, so a frozen charge that resumes (the only
+    // kind that comes back) is the same charge, not a new one: it clears no paid time.
     const newlyActive = charge !== null && charge.id !== row.billingSubscriptionId;
     const pendingId = row.billingPendingSubscriptionId;
     // Only the pending id this read is about (or the one that became active) may be cleared: a
@@ -192,25 +195,17 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
       if (kept) await grantRemainder(t, { accountId, shopDomain, shopName: row.shopName, ...kept }, now);
     }
 
-    if (charge && newlyActive && accountId) {
+    if (charge && accountId && (newlyActive || row.billingStatus !== "active")) {
       // The account's billing store as it stood before this write (this store's old charge included).
       // A charge HUI itself created here under this lock (the pending id) is never a duplicate.
       const billing = await accountBillingStore(t, accountId, now);
       if (billing && billing.shopDomain !== shopDomain && pendingId !== charge.id) {
         duplicate = { accountId, billingShop: billing.shopDomain, subscriptionId: charge.id, alertMarker: await claimDuplicateAlert(t, charge.id, now) };
         charge = null;
-      } else {
-        const stored = row.billingStatus === "active" ? { plan: storedShopifyTier(row.billingPlan), interval: row.billingInterval } : null;
-        const kept = remainderFromStored(row, now);
-        if (stored && kept && pendingId === charge.id && isLower(stored, charge)) {
-          await grantRemainder(t, { accountId, shopDomain, shopName: row.shopName, ...kept }, now);
-        } else {
-          const [had] = await t.select({ id: shopifyPlanRemainders.id }).from(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, accountId)).limit(1);
-          if (had) {
-            await clearRemaindersForAccount(t, accountId);
-            remaindersCleared = true;
-          }
-        }
+      } else if (newlyActive) {
+        remaindersCleared = await clearRemaindersBelow(t, accountId, charge);
+        const kept = pendingId === charge.id ? leftByDowngrade(row, charge, now) : null;
+        if (kept) await grantRemainder(t, { accountId, shopDomain, shopName: row.shopName, ...kept }, now);
       }
     }
 
@@ -220,7 +215,7 @@ export async function refreshShopifyBilling(db: Db, shopDomain: string, opts: Re
       billingPlan: charge?.plan ?? null,
       billingInterval: charge?.interval ?? null,
       billingPeriodEnd: charge?.periodEnd ?? null,
-      billingSubscriptionId: charge?.id ?? null,
+      billingSubscriptionId: charge?.id ?? (cancelWentThrough ? null : row.billingSubscriptionId),
       billingTest: charge?.test ?? false,
     } as const;
     await tx
@@ -252,9 +247,15 @@ function liveLink(t: Db, shopDomain: string) {
     .limit(1);
 }
 
-/** Whether moving from the stored charge to `charge` is a downgrade (an unknown new interval compares tiers only). */
-function isLower(from: { plan: PlanId; interval: Interval | null }, charge: ShopifyCharge): boolean {
-  return charge.interval ? isShopifyDowngrade(from, { plan: charge.plan, interval: charge.interval }) : PLAN_RANK[charge.plan] < PLAN_RANK[from.plan];
+/**
+ * What the stored charge leaves when HUI's own change to the lower `charge` became active: its tier
+ * and interval to its stored cycle end. When that end has passed, the cycle was renewed since HUI
+ * last read it; a deferred charge carries the old cycle's end, so that end is used instead.
+ */
+function leftByDowngrade(row: typeof shopifyInstallations.$inferSelect, charge: ShopifyCharge, now: Date): ReturnType<typeof remainderFromStored> {
+  if (row.billingStatus !== "active" || !isShopifyDowngrade({ plan: storedShopifyTier(row.billingPlan), interval: row.billingInterval }, charge)) return null;
+  const renewed = row.billingPeriodEnd !== null && row.billingPeriodEnd.getTime() <= now.getTime();
+  return remainderFromStored(renewed ? { ...row, billingPeriodEnd: charge.periodEnd } : row, now);
 }
 
 /** The store's effective tier rank: its active charge, or its own unexpired remainder for the account if higher; 0 for none. */
@@ -403,32 +404,56 @@ export async function afterShopifyLinkChange(
  */
 export const SHOPIFY_BILLING_SWEEP_BUDGET_MS = 5 * 60_000;
 
+/** Spent by `refreshEndedShopifyBilling` at most: it runs before the hour's daily runs are handed out. */
+export const SHOPIFY_BILLING_ENDED_BUDGET_MS = 60_000;
+/** How many stores one hourly pass re-reads. */
+export const SHOPIFY_BILLING_ENDED_LIMIT = 50;
+
+type SweepOpts = { budgetMs?: number; clock?: () => number };
+
 /**
  * The daily sweep: re-checks `active` installations whose answer is older than
- * `SHOPIFY_BILLING_STALE_MS` and that weren't attempted within `SHOPIFY_BILLING_MIN_GAP_MS`, at
- * most `SHOPIFY_BILLING_SWEEP_LIMIT` per run and no new check once `budgetMs` of wall time is
- * spent. The least recently attempted go first (never attempted first), so stores that keep
+ * `SHOPIFY_BILLING_STALE_MS`, at most `SHOPIFY_BILLING_SWEEP_LIMIT` per run (see `sweepStores`).
+ */
+export async function refreshStaleShopifyBilling(db: Db, now: Date, fetch?: FetchLike, opts: SweepOpts = {}): Promise<{ checked: number; failed: number }> {
+  const cutoff = new Date(now.getTime() - SHOPIFY_BILLING_STALE_MS);
+  const due = or(isNull(shopifyInstallations.billingCheckedAt), lt(shopifyInstallations.billingCheckedAt, cutoff))!;
+  return sweepStores(db, now, due, { fetch, limit: SHOPIFY_BILLING_SWEEP_LIMIT, maxAgeMs: SHOPIFY_BILLING_STALE_MS, budgetMs: SHOPIFY_BILLING_SWEEP_BUDGET_MS, ...opts });
+}
+
+/**
+ * The hourly pass: re-reads stores whose stored charge is active but whose stored cycle end has
+ * passed (Shopify renewed it, or it is over), so a cancel, an uninstall or a downgrade soon after a
+ * renewal keeps the new cycle's paid time.
+ */
+export async function refreshEndedShopifyBilling(db: Db, now: Date, fetch?: FetchLike, opts: SweepOpts = {}): Promise<{ checked: number; failed: number }> {
+  const due = and(eq(shopifyInstallations.billingStatus, "active"), lte(shopifyInstallations.billingPeriodEnd, now))!;
+  return sweepStores(db, now, due, { fetch, limit: SHOPIFY_BILLING_ENDED_LIMIT, maxAgeMs: 0, budgetMs: SHOPIFY_BILLING_ENDED_BUDGET_MS, ...opts });
+}
+
+/**
+ * Re-reads the charge of each `active` installation that is `due` and wasn't attempted within
+ * `SHOPIFY_BILLING_MIN_GAP_MS`, at most `limit`, and starts no new check once `budgetMs` of wall
+ * time is spent. The least recently attempted go first (never attempted first), so stores that keep
  * failing take their turn behind the ones a run didn't reach. Each store is asked at most once per
  * run; a failed check is counted and the rest go on.
  */
-export async function refreshStaleShopifyBilling(
+async function sweepStores(
   db: Db,
   now: Date,
-  fetch?: FetchLike,
-  opts: { budgetMs?: number; clock?: () => number } = {},
+  due: SQL,
+  opts: { fetch?: FetchLike; limit: number; maxAgeMs: number; budgetMs: number; clock?: () => number },
 ): Promise<{ checked: number; failed: number }> {
   if (!shopifyApp()) return { checked: 0, failed: 0 };
   const clock = opts.clock ?? Date.now;
-  const budgetMs = opts.budgetMs ?? SHOPIFY_BILLING_SWEEP_BUDGET_MS;
   const started = clock();
-  const cutoff = new Date(now.getTime() - SHOPIFY_BILLING_STALE_MS);
-  const due = await db
+  const stores = await db
     .select({ shopDomain: shopifyInstallations.shopDomain })
     .from(shopifyInstallations)
     .where(
       and(
         inArray(shopifyInstallations.status, BILLING_CHECKED_STATES),
-        or(isNull(shopifyInstallations.billingCheckedAt), lt(shopifyInstallations.billingCheckedAt, cutoff)),
+        due,
         // A store attempted within the min gap (by another caller) waits for the next run.
         or(isNull(shopifyInstallations.billingAttemptedAt), lt(shopifyInstallations.billingAttemptedAt, new Date(now.getTime() - SHOPIFY_BILLING_MIN_GAP_MS))),
       ),
@@ -438,13 +463,13 @@ export async function refreshStaleShopifyBilling(
       sql`${shopifyInstallations.billingCheckedAt} asc nulls first`,
       asc(shopifyInstallations.shopDomain),
     )
-    .limit(SHOPIFY_BILLING_SWEEP_LIMIT);
+    .limit(opts.limit);
   let checked = 0;
   let failed = 0;
-  for (const { shopDomain } of due) {
-    if (clock() - started >= budgetMs) break;
+  for (const { shopDomain } of stores) {
+    if (clock() - started >= opts.budgetMs) break;
     try {
-      const result = await refreshShopifyBilling(db, shopDomain, { fetch, now, maxAgeMs: SHOPIFY_BILLING_STALE_MS });
+      const result = await refreshShopifyBilling(db, shopDomain, { fetch: opts.fetch, now, maxAgeMs: opts.maxAgeMs });
       if (result === "unknown") failed += 1;
       else checked += 1;
     } catch (err) {

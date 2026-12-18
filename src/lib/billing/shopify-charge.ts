@@ -3,7 +3,7 @@
  * cancels it with the store's own token. Prices come only from `PLANS` (`shopifyChargeFor`).
  *
  * Nothing here grants a plan: a created charge waits for the merchant's approval on Shopify's
- * page, and the stored state follows a later Admin API read (Task 7). A change of plan only
+ * page, and the stored state follows a later Admin API read (`refreshShopifyBilling`). A change of plan only
  * records the new subscription's id as pending.
  *
  * Every thrown message is fixed copy. Logs carry the error's name and the shop domain only: never
@@ -17,8 +17,8 @@ import { isShopDomain } from "@/lib/connectors/shopify-oauth";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import { shopifyStoreClient } from "@/lib/connectors/shopify-tokens";
 import type { ShopifyClient } from "@/lib/connectors/shopify-client";
-import { isShopifyDowngrade, PLAN_RANK, PLANS, planFromShopifyCharge, shopifyChargeFor, tierOrStarter, type Interval, type PlanId } from "./plans";
-import { accountBillingStore } from "./shopify-account-plan";
+import { PLAN_RANK, PLANS, planFromShopifyCharge, shopifyChargeFor, shopifyPlanMove, type Interval, type PlanId } from "./plans";
+import { accountBillingStore, storePlanState } from "./shopify-account-plan";
 
 export type ShopifyChargeErrorCode = "not_linked" | "not_installed" | "other_store_billed" | "confirm_pause_required" | "refused" | "unavailable";
 
@@ -36,6 +36,10 @@ export const SHOPIFY_CURRENT_PLAN_MESSAGE = "This is already your plan.";
 
 /** Choosing the current plan while a change is waiting for approval: the change is withdrawn. */
 export const shopifyPlanKeptMessage = (plan: PlanId) => `Your plan stays ${PLANS[plan].name}.`;
+
+/** Choosing the lower plan a waiting downgrade already moves to, on `date`. */
+export const shopifyChangeScheduledMessage = (plan: PlanId, date: Date) =>
+  `Your change to ${PLANS[plan].name} is already scheduled for ${date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" })}.`;
 
 /** Another store of the account has a first charge waiting for the merchant's approval. */
 export const shopifyPendingElsewhereMessage = (store: string) =>
@@ -279,12 +283,12 @@ type Outcome = { ok: true; result: ShopifyChargeResult } | { ok: false; error: u
  * plan the store already pays for, a `userErrors` reply or an approval page HUI doesn't recognise
  * (`refused`), and any Admin API failure (`unavailable`).
  *
- * A downgrade from the store's stored active charge starts at the next billing cycle; a first
- * charge and an upgrade are `STANDARD`. A development store's charge is a test charge. A change of
+ * When the charge starts follows `shopifyPlanMove`: at or below what the store has paid for, at the
+ * next billing cycle; above it, now. A development store's charge is a test charge.
  * Every created charge (a first one too) records its subscription id and creation time as pending; an
  * earlier pending one in the store is then cancelled, best effort, unless it is the active charge.
- * Choosing the plan the store already pays for withdraws a pending change (`{ kept }`), or is
- * refused when there is none. Nothing is granted.
+ * Choosing the plan the store is already charged for (the lower one of a waiting downgrade included)
+ * withdraws a change not approved yet (`{ kept }`), or is refused when there is none. Nothing is granted.
  */
 export async function createShopifyCharge(
   db: Db,
@@ -343,7 +347,8 @@ export async function createShopifyCharge(
     }
     const [row] = await t.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain));
     if (!row || row.status !== "active") return fail(new ShopifyChargeError("not_installed"));
-    const stored = row.billingStatus === "active" ? { plan: tierOrStarter(row.billingPlan), interval: row.billingInterval } : null;
+    const state = await storePlanState(t, accountId, shopDomain, now);
+    const move = shopifyPlanMove(state, { plan, interval });
     const earlier = row.billingPendingSubscriptionId && row.billingPendingSubscriptionId !== row.billingSubscriptionId ? row.billingPendingSubscriptionId : null;
     const clearPending = () =>
       t
@@ -351,11 +356,12 @@ export async function createShopifyCharge(
         .set({ billingPendingSubscriptionId: null, billingPendingCreatedAt: null, updatedAt: new Date() })
         .where(eq(shopifyInstallations.shopDomain, shopDomain));
 
-    if (stored && stored.plan === plan && stored.interval === interval) {
+    if (move.when === "current" || move.when === "scheduled") {
+      const scheduled = move.when === "scheduled" && state.keptUntil ? shopifyChangeScheduledMessage(plan, state.keptUntil) : null;
       if (!earlier) {
         // A leftover pending id that is the active charge itself: nothing to withdraw.
         if (row.billingPendingSubscriptionId) await clearPending();
-        return fail(new ShopifyChargeError("refused", SHOPIFY_CURRENT_PLAN_MESSAGE));
+        return fail(new ShopifyChargeError("refused", scheduled ?? SHOPIFY_CURRENT_PLAN_MESSAGE));
       }
       try {
         await cancelById(shopifyStoreClient(t, shopDomain, deps), earlier, false);
@@ -363,7 +369,7 @@ export async function createShopifyCharge(
         return fail(err);
       }
       await clearPending();
-      return { ok: true, result: { kept: plan, message: shopifyPlanKeptMessage(plan) } };
+      return { ok: true, result: { kept: plan, message: scheduled ?? shopifyPlanKeptMessage(plan) } };
     }
 
     if (plan === "agency" && args.confirmPause !== true) {
@@ -383,7 +389,7 @@ export async function createShopifyCharge(
         name: charge.name,
         returnUrl,
         test,
-        replacementBehavior: stored && isShopifyDowngrade(stored, { plan, interval }) ? "APPLY_ON_NEXT_BILLING_CYCLE" : "STANDARD",
+        replacementBehavior: move.behavior,
         lineItems: [{ plan: { appRecurringPricingDetails: { price: { amount: charge.amount, currencyCode: charge.currencyCode }, interval: charge.interval } } }],
       });
       const payload = isObject(data) ? data.appSubscriptionCreate : undefined;

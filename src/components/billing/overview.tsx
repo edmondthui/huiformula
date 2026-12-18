@@ -82,6 +82,7 @@ async function billingStoreRow(plan: ShopifyAccountPlan) {
       billingPlan: shopifyInstallations.billingPlan,
       billingInterval: shopifyInstallations.billingInterval,
       billingPeriodEnd: shopifyInstallations.billingPeriodEnd,
+      billingTest: shopifyInstallations.billingTest,
     })
     .from(shopifyInstallations)
     .where(eq(shopifyInstallations.shopDomain, store.shopDomain));
@@ -131,9 +132,13 @@ const shopifyEndingLine = (end: Date) => `Your plan runs until ${formatDate(end)
 const shopifyRemovedLine = (store: string | null, end: Date) => `HUI was removed from ${store || "your store"}. Your plan ends on ${formatDate(end)}.`;
 const SHOPIFY_CANCEL_NOTE = "Cancelling stops the Shopify charge. Nothing is charged again.";
 
-/** "Cancel plan" for the billing store, with a confirm step; `keeps` is what stays after it, null when the stored row has no usable end (the action then asks Shopify first). */
-function CancelPlanForm({ shopDomain, keeps }: { shopDomain: string; keeps: Kept | null }) {
-  const stays = keeps ? `You keep ${PLANS[keeps.plan].name} until ${formatDate(keeps.until)}.` : null;
+/**
+ * "Cancel plan" for the billing store, with a confirm step; `keeps` is what stays after it. Null: a
+ * test charge (`test`) leaves nothing (ruling R21); else the stored row has no usable end and the
+ * action asks Shopify first.
+ */
+function CancelPlanForm({ shopDomain, keeps, test }: { shopDomain: string; keeps: Kept | null; test: boolean }) {
+  const stays = keeps ? `You keep ${PLANS[keeps.plan].name} until ${formatDate(keeps.until)}.` : test ? "This is a test charge, so your plan ends now." : null;
   return (
     <div className="mt-4 space-y-2">
       <ConfirmForm
@@ -145,7 +150,7 @@ function CancelPlanForm({ shopDomain, keeps }: { shopDomain: string; keeps: Kept
         className="text-sm font-medium text-fog-300 underline-offset-4 hover:text-fog-100 hover:underline"
       />
       <p className="text-sm text-fog-400">
-        {SHOPIFY_CANCEL_NOTE} {stays ?? "If no paid time is left, your plan ends as soon as you cancel."}
+        {SHOPIFY_CANCEL_NOTE} {!keeps && test ? "This is a test charge, so your plan ends as soon as you cancel." : stays ?? "If no paid time is left, your plan ends as soon as you cancel."}
       </p>
     </div>
   );
@@ -183,14 +188,14 @@ function ShopifyPlanCard({
   const live = billing.source === "store" ? billing : others.find((o) => o.source === "store" && o.shopDomain === billing.shopDomain);
   const billingStore = billingStoreOf(plan);
   const cancel = !billingStore ? null : billingStore.shopDomain === billing.shopDomain ? (
-    <CancelPlanForm shopDomain={billingStore.shopDomain} keeps={keeps} />
+    <CancelPlanForm shopDomain={billingStore.shopDomain} keeps={keeps} test={billingStore.test} />
   ) : (
     // The plan shown is paid time of one store while another store has the live charge.
     <div className="mt-6">
       <p className="text-sm text-fog-200">
         {PLANS[billingStore.plan].name} is also {shopifyBilledThrough(storeName(billingStore)).replace(/^B/, "b")}.
       </p>
-      <CancelPlanForm shopDomain={billingStore.shopDomain} keeps={keeps} />
+      <CancelPlanForm shopDomain={billingStore.shopDomain} keeps={keeps} test={billingStore.test} />
     </div>
   );
   const pickerOrInstall = (label: string) =>

@@ -29,7 +29,7 @@ import {
   ShopifyChargeError,
   type ShopifyChargeErrorCode,
 } from "@/lib/billing/shopify-charge";
-import { grantRemainder, remainderFromStored } from "@/lib/billing/shopify-remainder";
+import { cycleEndAhead, grantRemainder, remainderFromStored } from "@/lib/billing/shopify-remainder";
 import { enforceSiteLimit } from "@/lib/billing/site-limit";
 import { liveShopifyLink } from "@/lib/connectors/shopify-links";
 import type { Db } from "@/lib/db/client";
@@ -164,7 +164,8 @@ const CHOOSE_PLAN_MESSAGES = {
  * Shopify, spec D2). Stripe route: Checkout, or the in-place plan change for an account that
  * already subscribes. Shopify route: a charge in the account's billing store, else in the posted
  * `shop` when it is one of the account's installed, linked stores (anything else is ignored),
- * else in its only such store; with several and no valid choice, `needs_store`. A created charge
+ * else in its only such store; with several and no valid choice, `needs_store`. A stored answer that
+ * may be out of date is read again first; if Shopify doesn't answer, no charge is made. A created charge
  * redirects to Shopify's approval page; a refusal comes back as `{ error, message }`.
  */
 export async function choosePlan(formData: FormData): Promise<ChoosePlanResult> {
@@ -188,6 +189,17 @@ export async function choosePlan(formData: FormData): Promise<ChoosePlanResult> 
   const shopDomain = route.billingShop ?? chosen?.shopDomain ?? (route.stores.length === 1 ? route.stores[0]!.shopDomain : null);
   if (!shopDomain) {
     return { error: "needs_store", message: route.stores.length === 0 ? CHOOSE_PLAN_MESSAGES.no_store : CHOOSE_PLAN_MESSAGES.needs_store };
+  }
+
+  // What HUI stored may be out of date: a change waiting for approval may already be approved, and a
+  // passed cycle end means Shopify has renewed the charge since. Read the store first (as Cancel plan does).
+  const now = new Date();
+  const before = await installationOf(shopDomain);
+  if (before?.status === "active" && (changeWaits(before) || (before.billingStatus === "active" && !cycleEndAhead(before.billingPeriodEnd, now)))) {
+    if ((await refreshShopifyBilling(db, shopDomain, { now, maxAgeMs: 0, planChanged: true })) === "unknown") {
+      const { code, message } = new ShopifyChargeError("unavailable");
+      return { error: code, message };
+    }
   }
 
   let result;
@@ -267,6 +279,10 @@ const CANCELLED_NOW = "/dashboard/billing?plan=cancelled_now";
 const installationOf = async (shopDomain: string) =>
   (await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain)))[0];
 
+/** A change HUI created that isn't known to be approved yet. */
+const changeWaits = (row: typeof shopifyInstallations.$inferSelect) =>
+  row.billingPendingSubscriptionId !== null && row.billingPendingSubscriptionId !== row.billingSubscriptionId;
+
 /** The page for a cancel that isn't confirmed: the reconnect message when the store's token no longer works, else `otherwise`. */
 async function cancelNotConfirmed(shopDomain: string, otherwise: string): Promise<never> {
   redirect((await installationOf(shopDomain))?.status === "error" ? CANCEL_RECONNECT : otherwise);
@@ -331,8 +347,7 @@ export async function cancelShopifyPlan(formData: FormData): Promise<void> {
 
   let stored = before;
   let alreadyOver = false;
-  const waiting = before.billingPendingSubscriptionId !== null && before.billingPendingSubscriptionId !== before.billingSubscriptionId;
-  if (waiting || !before.billingSubscriptionId || !remainderFromStored(before, now)) {
+  if (changeWaits(before) || !before.billingSubscriptionId || !cycleEndAhead(before.billingPeriodEnd, now)) {
     const state = before.billingSubscriptionId ? await shopifyChargeState(db, shopDomain, before.billingSubscriptionId) : "replaced";
     if (state === "unknown") return failed();
     alreadyOver = state === "over";

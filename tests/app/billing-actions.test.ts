@@ -718,6 +718,53 @@ describe("choosing a plan routes to Stripe or to a Shopify charge", () => {
     expect(created(shopB)).toHaveLength(1);
   });
 
+  describe("a stored answer that may be out of date is read again before a charge is made", () => {
+    const DAY = 86_400_000;
+    const inDays = (n: number) => new Date(Date.now() + n * DAY);
+    const ops = () => shop.billingCalls().map((c) => c.operation);
+    const stored = async () => (await db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, SHOP)))[0]!;
+    async function payingPro(over: Partial<typeof shopifyInstallations.$inferInsert> = {}) {
+      const sub = shop.addAppSubscription({ name: "HUI Pro", amount: "129.0", currentPeriodEnd: inDays(25).toISOString() });
+      await install(shop, { billingStatus: "active", billingPlan: "pro", billingInterval: "month", billingPeriodEnd: inDays(25), billingSubscriptionId: sub.id, ...over });
+      await linkedSite("a.example", SHOP, new Date("2026-12-02T00:00:00Z"));
+      return sub;
+    }
+    beforeEach(() => forbidStripe());
+
+    it.each([["missing", null], ["past", new Date(Date.now() - DAY)]])("a %s cycle end", async (_label, billingPeriodEnd) => {
+      const sub = await payingPro({ billingPeriodEnd });
+      await expect(choose({ plan: "starter", interval: "month" })).rejects.toThrow(/^REDIRECT:https:\/\//);
+      expect(ops()).toEqual(["HuiAppSubscriptions", "HuiShopPlan", "HuiAppSubscriptionCreate"]);
+      expect((await stored()).billingPeriodEnd).toEqual(new Date(sub.currentPeriodEnd!));
+    });
+
+    it("a usable cycle end is not read again", async () => {
+      await payingPro();
+      await expect(choose({ plan: "starter", interval: "month" })).rejects.toThrow(/^REDIRECT:https:\/\//);
+      expect(ops()).toEqual(["HuiShopPlan", "HuiAppSubscriptionCreate"]);
+    });
+
+    it("no charge is made when Shopify doesn't answer", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await payingPro({ billingPeriodEnd: null });
+      shop.store.graphqlStatuses = [503];
+      expect(await choose({ plan: "starter", interval: "month" })).toEqual({ error: "unavailable", message: "Shopify isn't available right now. Try again in a minute." });
+      expect(created(shop)).toHaveLength(0);
+    });
+
+    it("a downgrade already approved in Shopify but not read yet is never cancelled as an unapproved one", async () => {
+      await payingPro();
+      const starter = shop.addAppSubscription({ name: "HUI Starter", amount: "49.0", status: "PENDING", currentPeriodEnd: null, replacementBehavior: "APPLY_ON_NEXT_BILLING_CYCLE" });
+      await db.update(shopifyInstallations).set({ billingPendingSubscriptionId: starter.id, billingPendingCreatedAt: new Date() });
+      shop.approveAppSubscription(starter.id);
+      // Back to Pro: the paid time is on record first, then the undo waits for the cycle end.
+      await expect(choose({ plan: "pro", interval: "month" })).rejects.toThrow(/^REDIRECT:https:\/\//);
+      expect(shop.appSubscription(starter.id)!.status).toBe("ACTIVE");
+      expect(created(shop)[0]!.variables).toMatchObject({ name: "HUI Pro", replacementBehavior: "APPLY_ON_NEXT_BILLING_CYCLE" });
+      expect(await db.select().from(shopifyPlanRemainders)).toMatchObject([{ plan: "pro" }]);
+    });
+  });
+
   it("two linked stores and no choice asks which store", async () => {
     forbidStripe();
     await install(shop);
@@ -873,6 +920,15 @@ describe("Cancel plan and a duplicate charge's cancel (spec D4, D1)", () => {
     expect(await remainders()).toMatchObject([{ accountId: "acct", shopDomain: SHOP, shopName: "Store A", plan: "pro", interval: "month", endsAt: end }]);
     expect(await row()).toMatchObject({ status: "active", billingStatus: "none", billingPlan: null, billingSubscriptionId: null, billingPendingSubscriptionId: null });
     expect(await getAccountEntitlementById(db, "acct")).toMatchObject({ source: "shopify", plan: "pro", billedBy: { shopDomain: SHOP, endsAt: end, removed: false } });
+  });
+
+  it("Cancel plan of a test charge keeps nothing: the plan ends now, with no extra read", async () => {
+    const sub = await paying(shop, "pro", { billingTest: true });
+    sub.test = true;
+    await linkedSite("a.example", SHOP);
+    expect(await submit(cancelShopifyPlan, SHOP)).toBe("REDIRECT:/dashboard/billing?plan=cancelled_now");
+    expect(shop.billingCalls().map((c) => c.operation)).toEqual(["HuiAppSubscriptionCancel"]);
+    expect(await remainders()).toEqual([]);
   });
 
   it("a read that lands around the cancel neither loses the remainder nor brings the charge back", async () => {

@@ -15,32 +15,36 @@
  * one account never collide. Upserts are keyed on a non-null shop only, so a redacted row is never
  * written again.
  */
-import { and, eq, lte, ne } from "drizzle-orm";
+import { and, eq, inArray, lte, ne } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { shopifyPlanRemainders } from "@/lib/db/schema";
 import { errName } from "@/lib/err-name";
-import { PLAN_RANK, type Interval, type PlanId } from "./plans";
+import { isShopifyDowngrade, PLAN_RANK, tierOrStarter, type Interval, type PlanId, type PlanLevel } from "./plans";
 import { enforceSiteLimit } from "./site-limit";
 
 /** A remainder never reaches further ahead than this (a yearly plan's cycle, with a day to spare). */
 export const REMAINDER_MAX_MS = 366 * 86_400_000;
 
+/** Whether a stored cycle end can be used: after `now` and at most `REMAINDER_MAX_MS` ahead. */
+export function cycleEndAhead(end: Date | null, now: Date): end is Date {
+  if (!end) return false;
+  const ahead = end.getTime() - now.getTime();
+  return ahead > 0 && ahead <= REMAINDER_MAX_MS;
+}
+
 /**
  * The remainder a stored installation row would leave: its tier, interval and cycle end. Null
- * unless the row's status is `active`, its tier is one HUI knows, and its cycle end is after `now`
- * and at most `REMAINDER_MAX_MS` ahead.
+ * unless the row's status is `active`, its tier is one HUI knows, and its cycle end is usable
+ * (`cycleEndAhead`). A test charge leaves none (ruling R21): nothing was paid.
  */
 export function remainderFromStored(
-  row: { billingStatus: string; billingPlan: string | null; billingInterval: Interval | null; billingPeriodEnd: Date | null },
+  row: { billingStatus: string; billingPlan: string | null; billingInterval: Interval | null; billingPeriodEnd: Date | null; billingTest: boolean },
   now: Date,
 ): { plan: PlanId; interval: Interval | null; endsAt: Date } | null {
-  if (row.billingStatus !== "active") return null;
+  if (row.billingStatus !== "active" || row.billingTest) return null;
   if (row.billingPlan === null || !Object.hasOwn(PLAN_RANK, row.billingPlan)) return null;
-  const end = row.billingPeriodEnd;
-  if (!end || Number.isNaN(end.getTime())) return null;
-  const ahead = end.getTime() - now.getTime();
-  if (ahead <= 0 || ahead > REMAINDER_MAX_MS) return null;
-  return { plan: row.billingPlan as PlanId, interval: row.billingInterval, endsAt: end };
+  if (!cycleEndAhead(row.billingPeriodEnd, now)) return null;
+  return { plan: row.billingPlan as PlanId, interval: row.billingInterval, endsAt: row.billingPeriodEnd };
 }
 
 /**
@@ -71,9 +75,15 @@ export async function grantRemainder(
     .onConflictDoUpdate({ target: [shopifyPlanRemainders.accountId, shopifyPlanRemainders.shopDomain], set: values });
 }
 
-/** Deletes every remainder of the account (a new active charge replaces them). */
-export async function clearRemaindersForAccount(tx: Db, accountId: string): Promise<void> {
-  await tx.delete(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, accountId));
+/**
+ * Deletes the account's remainders below `level` (a new active charge on it replaces them). One at
+ * or above it stays to its end: that time was paid for. Returns whether any was deleted.
+ */
+export async function clearRemaindersBelow(tx: Db, accountId: string, level: PlanLevel): Promise<boolean> {
+  const rows = await tx.select().from(shopifyPlanRemainders).where(eq(shopifyPlanRemainders.accountId, accountId)).for("update");
+  const below = rows.filter((r) => isShopifyDowngrade(level, { plan: tierOrStarter(r.plan), interval: r.interval })).map((r) => r.id);
+  if (below.length > 0) await tx.delete(shopifyPlanRemainders).where(inArray(shopifyPlanRemainders.id, below));
+  return below.length > 0;
 }
 
 /**

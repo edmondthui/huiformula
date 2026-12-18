@@ -8,7 +8,7 @@
 import { and, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
 import { connections, shopifyInstallations, shopifyPlanRemainders, sites } from "@/lib/db/schema";
-import { isShopifyDowngrade, PLAN_RANK, tierOrStarter, type Interval, type PlanId } from "@/lib/billing/plans";
+import { isShopifyDowngrade, PLAN_RANK, tierOrStarter, type Interval, type PlanId, type ShopifyPlanState } from "@/lib/billing/plans";
 import { LIVE_SHOPIFY_LINK_C, liveShopifyLink } from "@/lib/connectors/shopify-links";
 
 export interface ShopifyPayingStore {
@@ -145,9 +145,34 @@ function pendingChange(best: ShopifyPayingStore, others: ShopifyPayingStore[]): 
       : { kept: others.find((o) => o.source === "remainder" && o.shopDomain === best.shopDomain && o.plan === best.plan), charge: best };
   const { kept, charge } = pair;
   if (!kept || !charge || !kept.endsAt) return null;
-  const from = { plan: kept.plan, interval: kept.interval };
-  const lower = charge.interval ? isShopifyDowngrade(from, { plan: charge.plan, interval: charge.interval }) : PLAN_RANK[charge.plan] < PLAN_RANK[kept.plan];
-  return lower ? { plan: charge.plan, interval: charge.interval, on: kept.endsAt } : null;
+  return isShopifyDowngrade(kept, charge) ? { plan: charge.plan, interval: charge.interval, on: kept.endsAt } : null;
+}
+
+/** A deferred charge carries the old cycle's end; a day's slack for how Shopify rounds it. */
+const CYCLE_SLACK_MS = 86_400_000;
+
+/**
+ * One store's plan for a change of plan (`shopifyPlanMove`): its stored active charge and the
+ * account's unexpired remainder for that store. `keptUntil`: when that remainder ends; `test`: the
+ * active charge is a test charge (it never leaves a remainder).
+ */
+export async function storePlanState(db: Db, accountId: string, shopDomain: string, now: Date = new Date()): Promise<ShopifyPlanState & { keptUntil: Date | null; test: boolean }> {
+  const [[row], [left]] = await Promise.all([
+    db.select().from(shopifyInstallations).where(eq(shopifyInstallations.shopDomain, shopDomain)),
+    db
+      .select()
+      .from(shopifyPlanRemainders)
+      .where(and(eq(shopifyPlanRemainders.accountId, accountId), eq(shopifyPlanRemainders.shopDomain, shopDomain), gt(shopifyPlanRemainders.endsAt, now))),
+  ]);
+  const active = row && row.billingStatus === "active" && row.status !== "uninstalled" ? row : null;
+  const end = active?.billingPeriodEnd ?? null;
+  return {
+    live: active ? { plan: storedShopifyTier(active.billingPlan), interval: active.billingInterval } : null,
+    kept: left ? { plan: storedShopifyTier(left.plan), interval: left.interval } : null,
+    keptCoversCycle: left !== undefined && (end === null || left.endsAt.getTime() >= end.getTime() - CYCLE_SLACK_MS),
+    keptUntil: left?.endsAt ?? null,
+    test: active?.billingTest ?? false,
+  };
 }
 
 /**

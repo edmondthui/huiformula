@@ -292,6 +292,24 @@ describe("/dashboard/billing for plans billed through Shopify", () => {
     expect(within(openConfirm("Cancel plan")).getByText("Cancel your plan? HUI checks the end date with Shopify first. If no paid time is left, your plan ends now.")).toBeTruthy();
   });
 
+  it("cancelling a test charge says the plan ends now", async () => {
+    await store(SHOP, { plan: "pro", test: true, periodEnd: new Date(Date.now() + 20 * 86_400_000) });
+    await linked("store.com", SHOP);
+    render(await BillingOverview());
+    expect(screen.getByText("Cancelling stops the Shopify charge. Nothing is charged again. This is a test charge, so your plan ends as soon as you cancel.")).toBeTruthy();
+    expect(within(openConfirm("Cancel plan")).getByText("Cancel your plan? This is a test charge, so your plan ends now.")).toBeTruthy();
+  });
+
+  it("after a downgrade is undone the plan renews at the cycle end and no change is announced", async () => {
+    await store(SHOP, { plan: "agency", periodEnd: END });
+    await linked("store.com", SHOP);
+    await db.insert(shopifyPlanRemainders).values({ accountId: "acct", shopDomain: SHOP, shopName: "Dev Test", plan: "agency", interval: "month", endsAt: END });
+    render(await BillingOverview());
+    expect(row("Plan")).toBe("Agency");
+    expect(row("Renewal")).toBe(`Renews ${END_TEXT}`);
+    expect(screen.queryByText(/Changes to/)).toBeNull();
+  });
+
   it("Cancel is offered only for the billing store, and no store is listed twice", async () => {
     // Agency time left in the first store, now on Starter; a second store bills Pro, so it is the billing store.
     await store(SHOP, { plan: "starter" });

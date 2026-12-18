@@ -105,6 +105,8 @@ export interface FakeAppSubscription {
   /** How the charge was created (`STANDARD`, `APPLY_ON_NEXT_BILLING_CYCLE`); null when set by hand. */
   replacementBehavior: string | null;
   returnUrl: string | null;
+  /** When Shopify first bills the charge (ISO): its approval, or the end of the replaced charge's cycle when it was deferred; null until approved. */
+  billsFrom: string | null;
 }
 
 /** The Billing API side of the store: `shop.plan`, the app's subscriptions and what create answers. */
@@ -461,6 +463,7 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
         interval: "EVERY_30_DAYS",
         replacementBehavior: null,
         returnUrl: null,
+        billsFrom: null,
         ...sub,
       };
       store.billing.subscriptions.push(s);
@@ -469,20 +472,21 @@ export function fakeShopify(opts: FakeShopifyOptions = {}) {
     /** A subscription by id; undefined when the store has none with it. */
     appSubscription: (id: string) => store.billing.subscriptions.find((s) => s.id === id),
     /**
-     * The merchant approves a charge, as seen live: it becomes `ACTIVE` and any other active charge
-     * `CANCELLED`. A `STANDARD` charge's cycle ends 30 days after `now`; an
-     * `APPLY_ON_NEXT_BILLING_CYCLE` one takes the replaced charge's end.
+     * The merchant approves a charge: it becomes `ACTIVE` at once and any other active charge
+     * `CANCELLED`, deferred or not (seen live). A deferred charge (`deferred`) bills from the replaced
+     * charge's cycle end and reports that end as its own; any other starts a cycle of its own now,
+     * 30 days or 365.
      */
     approveAppSubscription: (id: string, now = new Date()) => {
       const sub = store.billing.subscriptions.find((s) => s.id === id);
       if (!sub) throw new Error(`fake Shopify has no subscription ${id}`);
       const old = store.billing.subscriptions.find((s) => s.status === "ACTIVE" && s.id !== id);
+      const deferredTo = old?.currentPeriodEnd && deferred(old, sub) ? old.currentPeriodEnd : null;
       if (old) old.status = "CANCELLED";
       sub.status = "ACTIVE";
-      sub.currentPeriodEnd =
-        sub.replacementBehavior === "APPLY_ON_NEXT_BILLING_CYCLE" && old?.currentPeriodEnd
-          ? old.currentPeriodEnd
-          : new Date(now.getTime() + 30 * 24 * 60 * 60_000).toISOString();
+      const days = sub.interval === "ANNUAL" ? 365 : 30;
+      sub.billsFrom = deferredTo ?? now.toISOString();
+      sub.currentPeriodEnd = deferredTo ?? new Date(now.getTime() + days * 24 * 60 * 60_000).toISOString();
       return sub;
     },
     billingCalls: (operation?: string) =>
@@ -755,6 +759,17 @@ function shopifyAmount(amount: unknown): string {
   return Number.isFinite(n) ? (Number.isInteger(n) ? n.toFixed(1) : String(n)) : String(amount);
 }
 
+/**
+ * Whether Shopify defers `next` to the end of `old`'s cycle (shopify.dev, subscription billing):
+ * `APPLY_ON_NEXT_BILLING_CYCLE` always, `APPLY_IMMEDIATELY` never, `STANDARD` from an annual plan to
+ * any 30-day plan and from an annual plan to a cheaper annual one.
+ */
+function deferred(old: FakeAppSubscription, next: FakeAppSubscription): boolean {
+  if (next.replacementBehavior === "APPLY_ON_NEXT_BILLING_CYCLE") return true;
+  if (next.replacementBehavior === "APPLY_IMMEDIATELY" || old.interval !== "ANNUAL") return false;
+  return next.interval !== "ANNUAL" || Number(next.amount) < Number(old.amount);
+}
+
 /** The Billing API: `shop.plan`, the app's subscriptions, create and cancel. */
 function registerBillingOperations(handlers: Map<string, FakeOperationHandler>): void {
   const lineItems = (s: FakeAppSubscription) => [
@@ -808,6 +823,7 @@ function registerBillingOperations(handlers: Map<string, FakeOperationHandler>):
       interval: String(details?.interval ?? "EVERY_30_DAYS"),
       replacementBehavior: typeof variables.replacementBehavior === "string" ? variables.replacementBehavior : "STANDARD",
       returnUrl: typeof variables.returnUrl === "string" ? variables.returnUrl : null,
+      billsFrom: null,
     };
     store.billing.subscriptions.push(sub);
     const handle = store.shop.replace(/\.myshopify\.com$/, "");

@@ -11,7 +11,7 @@ import { subscriptionHasFoundingDiscount } from "@/lib/billing/plan-change";
 import { planDestination } from "@/lib/billing/plan-destination";
 import { planRoute } from "@/lib/billing/plan-route";
 import { PLANS, pickerPlans, type Interval, type PlanId } from "@/lib/billing/plans";
-import { getShopifyAccountPlan } from "@/lib/billing/shopify-account-plan";
+import { getShopifyAccountPlan, storePlanState } from "@/lib/billing/shopify-account-plan";
 import { getStripe, isBillingConfigured } from "@/lib/billing/stripe";
 import { storeFromPass } from "@/lib/connectors/shopify-link";
 import { SHOPIFY_PASS_COOKIE } from "@/lib/connectors/shopify-oauth";
@@ -82,6 +82,7 @@ export async function PlanPickerContent({ searchParams }: { searchParams: Promis
       changesTo: null,
       remainderUntil: null,
       move: null,
+      change: null,
     };
   } else {
     const billing = shopifyPlan?.billing ?? null;
@@ -91,6 +92,9 @@ export async function PlanPickerContent({ searchParams }: { searchParams: Promis
     const founding = moving && sub.interval === "year" && isBillingConfigured() ? await subscriptionHasFoundingDiscount(getStripe(), sub.id) : false;
     const overAgency = activeSites - PLANS.agency.includedSites;
     const cardEnd = sub ? (sub.cancelAt ?? sub.currentPeriodEnd) : null;
+    // The store the choice is made in, when it is known: what it pays for now decides what a choice does.
+    const shopDomain = route.billingShop ?? (route.stores.length === 1 ? route.stores[0]!.shopDomain : null);
+    const state = shopDomain ? await storePlanState(db, user.id, shopDomain) : null;
     props = {
       route: "shopify",
       plans: pickerPlans(),
@@ -102,6 +106,7 @@ export async function PlanPickerContent({ searchParams }: { searchParams: Promis
       changesTo: shopifyPlan?.changesTo ? { plan: shopifyPlan.changesTo.plan, date: formatDate(shopifyPlan.changesTo.on) } : null,
       remainderUntil: billing?.source === "remainder" && !shopifyPlan?.changesTo && billing.endsAt ? formatDate(billing.endsAt) : null,
       move: moving ? { founding } : null,
+      change: state && { live: state.live, kept: state.kept, keptCoversCycle: state.keptCoversCycle, nextCharge: state.keptUntil && formatDate(state.keptUntil), test: state.test },
     };
   }
 

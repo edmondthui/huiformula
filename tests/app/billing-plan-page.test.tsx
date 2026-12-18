@@ -70,9 +70,11 @@ async function store(shopDomain: string, opts: { billingStatus?: "active" | "non
     billingSubscriptionId: "gid://shopify/AppSubscription/9",
   });
 }
+/** Links get increasing times, so "linked first" never ties within a millisecond. */
+let linkCount = 0;
 async function linked(domain: string, shopDomain: string) {
   const id = await site(domain);
-  await db.insert(connections).values({ siteId: id, platform: "shopify", status: "active", shopDomain, secretEnc: "", capabilities: [] });
+  await db.insert(connections).values({ siteId: id, platform: "shopify", status: "active", shopDomain, secretEnc: "", capabilities: [], createdAt: new Date(Date.UTC(2026, 11, 1) + linkCount++ * 1000) });
 }
 
 const expectNoSecrets = (p: PlanPickerProps) => {
@@ -122,6 +124,7 @@ describe("/dashboard/billing/plan", () => {
     expect(p.current).toEqual({ plan: "pro", interval: "month" });
     expect(p.changesTo).toEqual({ plan: "starter", date: "January 15, 2099" });
     expect(p.remainderUntil).toBeNull();
+    expect(p.change).toEqual({ live: { plan: "starter", interval: "month" }, kept: { plan: "pro", interval: "month" }, keptCoversCycle: true, nextCharge: "January 15, 2099", test: false });
     const json = JSON.stringify(p);
     expect(json).not.toContain("shpat_");
     expect(json).not.toContain("gid://");

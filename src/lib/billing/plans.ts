@@ -91,14 +91,62 @@ export type ShopifyChargeInterval = "EVERY_30_DAYS" | "ANNUAL";
 
 const CHARGE_INTERVAL: Record<Interval, ShopifyChargeInterval> = { month: "EVERY_30_DAYS", year: "ANNUAL" };
 
+/** A tier and how often it is billed; the interval is null when Shopify's answer had none HUI knows. */
+export type PlanLevel = { plan: PlanId; interval: Interval | null };
+
 /**
  * Whether moving a Shopify charge from `from` to `to` is a downgrade (it waits for the end of the
- * cycle): a lower tier at any interval, or the same tier from annual to monthly. An unknown current
+ * cycle): a lower tier at any interval, or the same tier from annual to monthly. An unknown
  * interval is never a downgrade by interval.
  */
-export function isShopifyDowngrade(from: { plan: PlanId; interval: Interval | null }, to: { plan: PlanId; interval: Interval }): boolean {
+export function isShopifyDowngrade(from: PlanLevel, to: PlanLevel): boolean {
   if (PLAN_RANK[to.plan] !== PLAN_RANK[from.plan]) return PLAN_RANK[to.plan] < PLAN_RANK[from.plan];
   return from.interval === "year" && to.interval === "month";
+}
+
+/** One store's plan as a change of plan is compared with it (`storePlanState`). */
+export type ShopifyPlanState = {
+  /** The store's active charge, as last stored. */
+  live: PlanLevel | null;
+  /** The store's unexpired remainder: paid time left. */
+  kept: PlanLevel | null;
+  /** The remainder lasts to the end of the live charge's cycle, so nothing above it is owed before then. */
+  keptCoversCycle: boolean;
+};
+
+/** What choosing a plan does (`shopifyPlanMove`). */
+export type ShopifyPlanMove =
+  /** Already the store's charge. */
+  | { when: "current" }
+  /** Already the lower plan a waiting downgrade moves to. */
+  | { when: "scheduled" }
+  /** Starts when the paid cycle ends; until then the account keeps `keeps`. `undo`: it takes back a waiting downgrade. */
+  | { when: "cycle_end"; behavior: "APPLY_ON_NEXT_BILLING_CYCLE"; keeps: PlanId; undo: boolean }
+  /** Starts, and is charged, on approval. `forfeits`: the tier whose paid time left is not credited. */
+  | { when: "now"; behavior: "STANDARD" | "APPLY_IMMEDIATELY"; forfeits: PlanId | null };
+
+const sameLevel = (a: PlanLevel, b: PlanLevel) => a.plan === b.plan && a.interval === b.interval;
+
+/**
+ * What choosing `target` does to a store's plan (rulings R17 and R18): the one rule behind the
+ * charge HUI creates and what the picker says about it. The choice is compared with the better of
+ * the live charge and the store's remainder (tier, then annual over monthly). At or below it, the
+ * new charge waits for the end of the cycle that is paid for; above it, or with no live charge to
+ * wait for, it starts now. A remainder that ends before the live charge's cycle does not count:
+ * waiting for that cycle's end would give its tier for longer than was paid.
+ *
+ * Shopify's `STANDARD` defers annual to 30-day at any price, so a higher tier from annual to
+ * monthly asks for `APPLY_IMMEDIATELY` (the unused annual value is subtracted, any excess credited).
+ */
+export function shopifyPlanMove({ live, kept, keptCoversCycle }: ShopifyPlanState, target: { plan: PlanId; interval: Interval }): ShopifyPlanMove {
+  if (!live) return { when: "now", behavior: "STANDARD", forfeits: kept && isShopifyDowngrade(target, kept) ? kept.plan : null };
+  if (sameLevel(live, target)) return { when: kept && isShopifyDowngrade(kept, live) ? "scheduled" : "current" };
+  const baseline = kept && keptCoversCycle && isShopifyDowngrade(kept, live) ? kept : live;
+  if (sameLevel(baseline, target) || isShopifyDowngrade(baseline, target)) {
+    return { when: "cycle_end", behavior: "APPLY_ON_NEXT_BILLING_CYCLE", keeps: baseline.plan, undo: sameLevel(baseline, target) };
+  }
+  const fromAnnual = live.interval === "year" || baseline.interval === "year";
+  return { when: "now", behavior: fromAnnual && target.interval === "month" ? "APPLY_IMMEDIATELY" : "STANDARD", forfeits: kept?.plan ?? null };
 }
 
 function chargeName(plan: PlanId, interval: Interval): string {
