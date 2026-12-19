@@ -37,7 +37,9 @@ export interface FakeStorefront {
      * Which password form the theme renders. `legacy`: hidden `form_type=storefront_password` and
      * `utf8`. `token` (seen live on the dev store's default theme, 2026-12-16): only a hidden
      * per-session `authenticity_token` and `password`; GET /password sets the session cookies the
-     * POST must carry with that token, and a wrong password re-renders the form with 200.
+     * POST must carry with that token, and a wrong password re-renders the form with 200. The right
+     * one answers 302 to `/` with no Set-Cookie (seen live, 2026-12-19): Shopify opens the session
+     * the visitor already has.
      */
     theme: "legacy" | "token";
     /** Shopify answering the form with a challenge (CAPTCHA) instead. */
@@ -89,6 +91,8 @@ export function fakeStorefront(opts: { host?: string; password?: string } = {}):
   const calls: FakeStorefrontCall[] = [];
   /** Token theme: the token issued with each `_shopify_essential` session value. */
   const sessions = new Map<string, string>();
+  /** Token theme: the sessions the right password opened. */
+  const opened = new Set<string>();
   let issued = 0;
 
   const reply = (status: number, body: string | null, headers: [string, string][] = []) =>
@@ -105,8 +109,8 @@ export function fakeStorefront(opts: { host?: string; password?: string } = {}):
 
     const sent = Object.entries(init?.headers ?? {}).find(([k]) => k.toLowerCase() === "cookie")?.[1] ?? "";
     const sentPairs = sent.split(/;\s*/);
-    const unlocked = !store.locked || sentPairs.includes(cookie);
     const session = sentPairs.find((p) => p.startsWith("_shopify_essential="))?.slice("_shopify_essential=".length) ?? null;
+    const unlocked = !store.locked || sentPairs.includes(cookie) || (session !== null && opened.has(session));
 
     if (u.pathname === "/password" && method === "POST") {
       if (store.challenge) return to(`${origin}/challenge`, [["set-cookie", "_challenge=1; path=/"]]);
@@ -115,7 +119,10 @@ export function fakeStorefront(opts: { host?: string; password?: string } = {}):
         // The token must be the one issued with this session's cookie, and no legacy field is expected.
         const token = form.get("authenticity_token");
         const valid = session !== null && token !== null && sessions.get(session) === token;
-        if (valid && form.get("password") === store.password) return to(`${origin}/`, [["set-cookie", `${cookie}; path=/; secure; HttpOnly; SameSite=Lax`]]);
+        if (valid && form.get("password") === store.password) {
+          opened.add(session);
+          return to(`${origin}/`);
+        }
         return reply(200, tokenPage(session && sessions.has(session) ? sessions.get(session)! : "t0k3n-unknown"));
       }
       const right = form.get("form_type") === "storefront_password" && form.get("password") === store.password;

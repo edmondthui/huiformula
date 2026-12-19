@@ -129,6 +129,15 @@ function locationOf(res: Response, base: string): URL | null {
   }
 }
 
+/** True when the reply to `/` is the store: a page, or a redirect on the same origin that isn't the gate or a challenge. */
+function opensStore(res: Response, base: string): boolean {
+  if (res.status >= 200 && res.status < 300) return true;
+  if (res.status < 300 || res.status >= 400) return false;
+  const next = locationOf(res, `${base}/`);
+  if (!next || next.origin !== base || isStorefrontGate(next.href)) return false;
+  return !CHALLENGE_MARKERS.some((m) => next.pathname.toLowerCase().startsWith(m));
+}
+
 async function discard(res: Response): Promise<void> {
   try {
     await res.body?.cancel();
@@ -152,7 +161,9 @@ async function discard(res: Response): Promise<void> {
  * it, or the page again: one that still holds the password form is the gate, even with a theme's
  * hCaptcha-guarded newsletter form on it; a password form that itself carries a challenge is
  * `error`). `ok`: a redirect that leaves `/password` on the same
- * origin and sets at least one cookie. Anything else (network, 5xx, timeout, a CAPTCHA or
+ * origin and either sets a cookie or, when it sets none (the dev store's theme, seen live
+ * 2026-12-19: Shopify opens the session the visitor already has), is followed by a `GET /` with
+ * the cookies so far that shows the store. Anything else (network, 5xx, timeout, a CAPTCHA or
  * challenge in place of the form) is `error`: HUI never tries to solve or get round a challenge.
  * Cookies a reply deletes are dropped from what goes back.
  *
@@ -211,8 +222,15 @@ export async function unlockStorefront(origin: string, password: string, fetch: 
     if (isStorefrontGate(next.href)) return { ok: false, reason: "wrong_password" };
     if (CHALLENGE_MARKERS.some((m) => next.pathname.toLowerCase().startsWith(m))) return { ok: false, reason: "error" };
     const earned = cookiePairs(res);
-    if (![...earned.values()].some((v) => v !== null)) return { ok: false, reason: "error" };
     merge(jar, earned);
+    if (![...earned.values()].some((v) => v !== null)) {
+      // No new cookie: Shopify may have opened the session HUI already has, so ask for `/` with it.
+      if (jar.size === 0) return { ok: false, reason: "error" };
+      const home = await request("/", { headers: { Cookie: cookieHeader(jar) } });
+      await discard(home);
+      if (!opensStore(home, base)) return { ok: false, reason: "error" };
+      merge(jar, cookiePairs(home));
+    }
     return { ok: true, cookie: cookieHeader(jar) };
   } catch {
     return { ok: false, reason: "error" };

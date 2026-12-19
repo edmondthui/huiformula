@@ -110,12 +110,35 @@ describe("unlockStorefront", () => {
     expect(Object.fromEntries(new URLSearchParams(post.body))).toEqual({ authenticity_token: "t0k3n-1-per-session", password: sf.store.password });
     expect(post.headers.Cookie).toContain("_shopify_essential=sess1");
     expect(post.headers.Cookie).toContain("localization=1");
-    // The session cookie goes back to the crawl; the token and the password are in nothing returned.
+    // The right password sets no new cookie: the session HUI already has goes back to the crawl.
+    // The token and the password are in nothing returned.
     const cookie = (result as { cookie: string }).cookie;
-    expect(cookie).toContain(sf.cookie);
+    expect(cookie).toContain("_shopify_essential=sess1");
     expect(cookie).not.toContain("t0k3n");
     expect(cookie).not.toContain("sesame");
-    expect(sf.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /", "GET /password", "POST /password"]);
+    expect(sf.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /", "GET /password", "POST /password", "GET /"]);
+    // With no cookie to show for it, HUI checks that the session really opens the store.
+    expect(sf.calls.at(-1)!.headers.Cookie).toBe(cookie);
+  });
+
+  it("a right answer with no new cookie whose session still meets the gate, or can't be checked, is error", async () => {
+    sf.store.theme = "token";
+    const after = (home: () => Response): typeof sf.fetch => {
+      let posted = false;
+      return async (url, init) => {
+        if (posted) return home();
+        if (init?.method === "POST") posted = true;
+        return sf.fetch(url, init);
+      };
+    };
+    const redirect = (location: string) => () => new Response(null, { status: 302, headers: { location } });
+    const unlock = (home: () => Response) => unlockStorefront(sf.origin, sf.store.password, after(home));
+    expect(await unlock(redirect(`${sf.origin}/password`))).toEqual({ ok: false, reason: "error" });
+    expect(await unlock(redirect(`${sf.origin}/challenge`))).toEqual({ ok: false, reason: "error" });
+    expect(await unlock(redirect("https://elsewhere.example/"))).toEqual({ ok: false, reason: "error" });
+    expect(await unlock(() => new Response("busy", { status: 503 }))).toEqual({ ok: false, reason: "error" });
+    // A store that sends visitors to their language's home page is open.
+    expect((await unlock(redirect(`${sf.origin}/en`))).ok).toBe(true);
   });
 
   it("the dev store's token form: a wrong password re-renders the form with 200 and is wrong_password", async () => {
@@ -304,7 +327,7 @@ describe("a Shopify site's crawl", () => {
     await savePassword(sf.store.password);
     const { readout } = await dailyRun();
     expect(readout.notMeasured ?? []).not.toContainEqual(expect.objectContaining({ reason: STOREFRONT_LOCKED_MESSAGE }));
-    expect(sf.calls.some((c) => c.method === "GET" && c.path === "/products/bear" && (c.headers.Cookie ?? "").includes(sf.cookie))).toBe(true);
+    expect(sf.calls.some((c) => c.method === "GET" && c.path === "/products/bear" && (c.headers.Cookie ?? "").includes("_shopify_essential=sess"))).toBe(true);
   });
 
   it("the dev store's token theme with a wrong stored password records the locked notice", async () => {
