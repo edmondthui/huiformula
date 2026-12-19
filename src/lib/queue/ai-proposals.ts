@@ -14,7 +14,7 @@
  *   nothing else is left, it makes no AI call at all (`nothing_to_do`).
  * - AI output is untrusted: every value passes its Task 4 sanitizer and its length limits; a
  *   value the sanitizer would change is dropped, never stored cleaned-up. One bad value drops
- *   only itself.
+ *   only itself. A page field that repeats HUI's own notes is dropped too (`talksAboutTheFix`).
  * - Logs carry error names only: never prompts, page text, keys or search queries.
  */
 import type { generateText, LanguageModel } from "ai";
@@ -131,6 +131,23 @@ function plainValue(type: ChangeType, value: unknown, min: number, max: number):
   return check.value.length >= min && check.value.length <= max ? check.value : null;
 }
 
+const words = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+
+/** Wording about the SEO fix itself (HUI's notes, or a model's version of them), as `words` writes it. */
+const FIX_TALK =
+  / (?:meta descriptions?|seo titles?|alt texts?|search engines?|search results?|none yet|\d+ characters|(?:this|the) (?:page|post|image) has no|no excerpt|(?:use|uses) the same (?:title|description))(?= )/g;
+
+/**
+ * The value is about the fix, not the page: it repeats the note shown to the owner, or uses SEO
+ * wording the page itself doesn't. Never written to a site.
+ */
+function talksAboutTheFix(value: string, page: PageSnapshot, reason: string): boolean {
+  const v = words(value);
+  if (v.includes(words(reason))) return true;
+  const own = [page.title, ...page.h1, ...page.h2, ...page.h3, page.textSample].map((s) => words(s ?? "")).join("|");
+  return [...v.matchAll(FIX_TALK)].some((m) => !own.includes(`${m[0]} `));
+}
+
 /** Plain text (a link phrase, an FAQ line, a summary) the sanitizer leaves as it is, within [min, max] characters. */
 function plainText(value: unknown, min: number, max: number): string | null {
   if (typeof value !== "string") return null;
@@ -243,10 +260,17 @@ function offSiteLinksKnown(html: string, siteUrl: string, known: string[]): bool
 
 // ------------------------------------------------------------------ planning (pure)
 
+/** `reason` is shown to the owner and never sent to the model; `note` is what the model is told. */
+interface FieldFix {
+  code: string;
+  reason: string;
+  note: string;
+}
+
 interface PageFixPlan {
   page: PageSnapshot;
-  title?: { code: string; reason: string };
-  desc?: { code: string; reason: string };
+  title?: FieldFix;
+  desc?: FieldFix;
   alts: string[];
 }
 
@@ -268,6 +292,8 @@ type PlanContext = Pick<ProposalContext, "findings" | "snapshots"> & {
   settled?: SettledTargets;
 };
 
+const NO_ALT = "This image has no alt text.";
+const NO_EXCERPT = "This post has no excerpt.";
 const TITLE_REASON: Record<string, (e: Record<string, unknown>) => string> = {
   MISSING_TITLE: () => "This page has no title.",
   TITLE_LENGTH: (e) => `This title is ${typeof e.length === "number" ? `${e.length} characters` : "too short or too long"}; 30 to 60 characters shows in full in search results.`,
@@ -278,6 +304,13 @@ const DESC_REASON: Record<string, (e: Record<string, unknown>) => string> = {
   META_DESC_LENGTH: (e) => `This description is ${typeof e.length === "number" ? `${e.length} characters` : "too short or too long"}; 70 to 160 characters shows in full in search results.`,
   DUPLICATE_META_DESC: () => "Other pages use the same meta description.",
 };
+
+/** What the model is told about the current value: a few words, too short to pass as a value. */
+function noteFor(code: string, e: Record<string, unknown>): string {
+  if (code.startsWith("MISSING_")) return "none yet";
+  if (code.startsWith("DUPLICATE_")) return "must be unique to this page";
+  return typeof e.length === "number" ? `now ${e.length} characters` : "now the wrong length";
+}
 
 function findHome(siteUrl: string | undefined, pages: PageSnapshot[]): PageSnapshot | null {
   const root = siteUrl ? trimSlash(`${new URL(siteUrl).origin}/`) : null;
@@ -330,8 +363,8 @@ function plan(ctx: PlanContext): Plan {
         fix = { page: p, alts: [] };
         fixes.set(key, fix);
       }
-      if (kind === "title") fix.title ??= { code: f.code, reason: TITLE_REASON[f.code](f.evidence) };
-      else if (kind === "desc") fix.desc ??= { code: f.code, reason: DESC_REASON[f.code](f.evidence) };
+      if (kind === "title") fix.title ??= { code: f.code, reason: TITLE_REASON[f.code](f.evidence), note: noteFor(f.code, f.evidence) };
+      else if (kind === "desc") fix.desc ??= { code: f.code, reason: DESC_REASON[f.code](f.evidence), note: noteFor(f.code, f.evidence) };
       else fix.alts = [...new Set([...fix.alts, ...usable])].slice(0, PROPOSAL_CAPS.imagesPerPage);
     }
   }
@@ -597,20 +630,25 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
             if (!title && !desc && alts.length === 0 && !excerpt) return;
             const out = await ask("pageFix", P.pageFixPrompt(pc, fix.page, { seoTitle: title, metaDescription: desc, alts, excerpt }), P.PageFixSchema);
             if (!out) return;
-            const newTitle = title && plainValue("seo_title", out.seoTitle, 30, 60);
+            /** A field's value, unless it talks about the fix instead of the page. */
+            const field = (type: ChangeType, value: unknown, min: number, max: number, reason: string) => {
+              const v = plainValue(type, value, min, max);
+              return v && !talksAboutTheFix(v, fix.page, reason) ? v : null;
+            };
+            const newTitle = title && field("seo_title", out.seoTitle, 30, 60, title.reason);
             if (title && newTitle) add("seo_title", target, newTitle, title.reason, title.code);
-            const description = desc && plainValue("meta_description", out.metaDescription, 70, 160);
+            const description = desc && field("meta_description", out.metaDescription, 70, 160, desc.reason);
             if (desc && description) add("meta_description", target, description, desc.reason, desc.code);
             const done = new Set<string>();
             for (const a of out.alts ?? []) {
               if (!alts.includes(a.src) || done.has(a.src)) continue;
-              const alt = plainValue("image_alt", a.alt, 1, 125);
+              const alt = field("image_alt", a.alt, 1, 125, NO_ALT);
               if (!alt) continue;
               done.add(a.src);
-              add("image_alt", { ...target, imageSrc: a.src }, alt, "This image has no alt text.", "MISSING_ALT");
+              add("image_alt", { ...target, imageSrc: a.src }, alt, NO_ALT, "MISSING_ALT");
             }
-            const ex = excerpt ? plainValue("excerpt", out.excerpt, 1, 300) : null;
-            if (ex) add("excerpt", target, ex, "This post has no excerpt.");
+            const ex = excerpt ? field("excerpt", out.excerpt, 1, 300, NO_EXCERPT) : null;
+            if (ex) add("excerpt", target, ex, NO_EXCERPT);
           });
         }
       }

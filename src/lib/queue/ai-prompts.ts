@@ -18,6 +18,7 @@ const system = (...lines: string[]) => [...lines, FACTS_RULE, UNTRUSTED].join("\
 export const PAGE_FIX_SYSTEM = system(
   "You write SEO fields for one page of a website: the SEO title, meta description, image alt text and post excerpt.",
   "Write only the fields the request lists; set every other field to null.",
+  "Write about the page's own subject. Never mention this request, the fields themselves or what the page is missing. If the page says too little to write a field from, set it to null.",
   "seoTitle: 30 to 60 characters, says what the page is about, reads naturally. metaDescription: 70 to 160 characters, a plain summary of the page that makes a searcher want to click. alts: for each listed image (echo its src exactly) an alt text of at most 125 characters describing what the image most likely shows, judged from the page. excerpt: at most 300 characters summarising the post.",
   PLAIN,
 );
@@ -182,19 +183,23 @@ function finish(source: Source, parts: string[]): string {
   return prompt;
 }
 
+/**
+ * `note` is a few neutral words on the current value. Never the sentence shown to the owner: on a
+ * page with almost no text, a small model hands that sentence back as the value.
+ */
 export interface PageFixAsk {
-  seoTitle?: { reason: string };
-  metaDescription?: { reason: string };
+  seoTitle?: { note: string };
+  metaDescription?: { note: string };
   alts?: string[];
   excerpt?: boolean;
 }
 
 export function pageFixPrompt(c: PromptContext, page: PageSnapshot, ask: PageFixAsk): string {
   const want: string[] = [];
-  if (ask.seoTitle) want.push(`- seoTitle (${ask.seoTitle.reason})`);
-  if (ask.metaDescription) want.push(`- metaDescription (${ask.metaDescription.reason})`);
+  if (ask.seoTitle) want.push(`- seoTitle (${ask.seoTitle.note})`);
+  if (ask.metaDescription) want.push(`- metaDescription (${ask.metaDescription.note})`);
   if (ask.alts?.length) want.push(`- alts, for these images:\n${ask.alts.map((s) => `  src: ${url(s)}`).join("\n")}`);
-  if (ask.excerpt) want.push("- excerpt (the post has none)");
+  if (ask.excerpt) want.push("- excerpt (none yet)");
   return finish("pageFix", [header(c), `Write these fields:\n${want.join("\n")}`, pageBlock(page, 1_000)]);
 }
 

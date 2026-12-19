@@ -215,6 +215,72 @@ describe("page fixes: AI output is untrusted (Review Focus 3)", () => {
   });
 });
 
+describe("page fixes: HUI's own notes never become a proposal", () => {
+  const NOTE = "This page has no meta description, so search engines pick their own snippet.";
+  const reply = (over: Record<string, unknown>) => fakeGenerate(() => ({ seoTitle: null, metaDescription: null, alts: null, excerpt: null, ...over }));
+  /** A product page with almost no text, as on the store where the model copied the note. */
+  const bare = (over: Partial<PageSnapshot> = {}) => snap("/p1/", { title: "The Minimal Snowboard", textSample: "The Minimal Snowboard", wordCount: 3, ...over });
+
+  it.each([
+    ["MISSING_META_DESC", {}],
+    ["META_DESC_LENGTH", { length: 12 }],
+    ["DUPLICATE_META_DESC", {}],
+    ["MISSING_TITLE", {}],
+    ["TITLE_LENGTH", { length: 12 }],
+    ["DUPLICATE_TITLE", {}],
+  ])("%s: the note shown to the owner is not in the prompt", async (code, evidence) => {
+    const { generate, calls } = reply({ seoTitle: TITLE_OK, metaDescription: DESC_OK });
+    const res = await proposer(generate).propose(ctxFor([f(code, "/p1/", evidence)], [bare()]));
+    const [draft] = res.drafts;
+    const [call] = callsTo(calls, P.PAGE_FIX_SYSTEM);
+    expect(draft.reason.length).toBeGreaterThan(20);
+    expect(call.prompt).not.toContain(draft.reason);
+    expect(call.prompt).not.toMatch(/search engines|search results|snippet/i);
+  });
+
+  it.each([
+    ["the note itself", NOTE],
+    ["the note in other case and punctuation", "THIS PAGE HAS NO META DESCRIPTION so search engines pick their own snippet!"],
+    ["the note inside a longer answer", `The Minimal Snowboard. ${NOTE}`],
+    ["a reworded note", "The Minimal Snowboard page currently lacks a meta description, so one should be written for it soon."],
+    ["the length note", "This description is 12 characters; 70 to 160 characters shows in full in search results."],
+  ])("a description that is %s is dropped", async (_name, metaDescription) => {
+    const { generate, calls } = reply({ metaDescription });
+    const res = await proposer(generate).propose(ctxFor([f("MISSING_META_DESC", "/p1/")], [bare()]));
+    expect(callsTo(calls, P.PAGE_FIX_SYSTEM)).toHaveLength(1);
+    expect(byType(res.drafts, "meta_description")).toEqual([]);
+  });
+
+  it("a title, alt text or excerpt that repeats a note is dropped; a good alt beside it is kept", async () => {
+    const srcs = [`${ORIGIN}/a.jpg`, `${ORIGIN}/b.jpg`];
+    const page = bare({ images: srcs.map((src) => ({ src, alt: null })) });
+    const connector = fake({ platform: "wordpress", objectType: () => "post" });
+    const { generate } = reply({
+      seoTitle: "Other pages use the same title",
+      alts: [{ src: srcs[0], alt: "This image has no alt text." }, { src: srcs[1], alt: "A plain snowboard" }],
+      excerpt: "This post has no excerpt.",
+    });
+    const res = await proposer(generate).propose(ctxFor([f("DUPLICATE_TITLE", "/p1/"), f("MISSING_ALT", "/p1/", { srcs })], [page], connector));
+    expect(res.drafts.map((d) => [d.type, d.proposedValue])).toEqual([["image_alt", "A plain snowboard"]]);
+  });
+
+  it("a page that is about SEO can still get a description that says so, but never the note", async () => {
+    const page = bare({ title: "How to write a meta description", textSample: "A meta description tells search engines and readers what a page covers." });
+    const good = "Learn how to write a meta description that tells search engines and readers what your page covers.";
+    const ok = await proposer(reply({ metaDescription: good }).generate).propose(ctxFor([f("MISSING_META_DESC", "/p1/")], [page]));
+    expect(byType(ok.drafts, "meta_description").map((d) => d.proposedValue)).toEqual([good]);
+    const bad = await proposer(reply({ metaDescription: NOTE }).generate).propose(ctxFor([f("MISSING_META_DESC", "/p1/")], [page]));
+    expect(bad.drafts).toEqual([]);
+  });
+
+  it("wording the page uses doesn't hide wording it doesn't, right next to it", async () => {
+    const page = bare({ title: "Alt text ideas", textSample: "Alt text ideas for shops." });
+    const metaDescription = "Ideas for shops on writing good alt text search engines can read, with a few short samples to copy.";
+    const res = await proposer(reply({ metaDescription }).generate).propose(ctxFor([f("MISSING_META_DESC", "/p1/")], [page]));
+    expect(res.drafts).toEqual([]);
+  });
+});
+
 // ------------------------------------------------------------------ memory of existing items (I1)
 
 describe("the AI proposer never writes again for a settled target+type (I1)", () => {
