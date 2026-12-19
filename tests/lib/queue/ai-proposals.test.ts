@@ -281,6 +281,79 @@ describe("page fixes: HUI's own notes never become a proposal", () => {
   });
 });
 
+describe("page fixes: no details that go out of date, no praise the page doesn't give", () => {
+  const board = (over: Partial<PageSnapshot> = {}) =>
+    snap("/p1/", { title: "The Collection Snowboard: Hydrogen", h1: ["The Collection Snowboard: Hydrogen"], textSample: "The Collection Snowboard: Hydrogen Regular price $600.00 USD Sold out", ...over });
+  const describePage = async (metaDescription: string, page = board()) => {
+    const { generate, calls } = fakeGenerate(() => ({ seoTitle: null, metaDescription, alts: null, excerpt: null }));
+    const res = await proposer(generate).propose(ctxFor([f("MISSING_META_DESC", "/p1/")], [page]));
+    expect(callsTo(calls, P.PAGE_FIX_SYSTEM)).toHaveLength(1);
+    return byType(res.drafts, "meta_description").map((d) => d.proposedValue);
+  };
+  const PLAIN_DESC = "The Collection Snowboard: Hydrogen from HUI Connector Test. See photos and choose your board in the shop.";
+
+  it("keeps a plain description of the same page", async () => {
+    expect(await describePage(PLAIN_DESC)).toEqual([PLAIN_DESC]);
+  });
+
+  // Prices and stock are on the page, and still go out of date.
+  it.each([
+    "This snowboard from HUI Connector Test is currently sold out but is listed in the Hydrogen collection.",
+    "The Collection Snowboard: Hydrogen from HUI Connector Test, offered at a regular price of $600.00.",
+    "The Collection Snowboard: Hydrogen from HUI Connector Test, offered at a regular price of 600,00 EUR.",
+    "The Collection Snowboard: Hydrogen from HUI Connector Test is in stock and ready to ship to you today.",
+    "The Collection Snowboard: Hydrogen from HUI Connector Test is on sale in the winter collection this week.",
+    "The Collection Snowboard: Hydrogen from HUI Connector Test is 20% off in the winter collection this week.",
+  ])("drops price, sale or stock: %s", async (value) => {
+    expect(await describePage(value)).toEqual([]);
+  });
+
+  it.each([
+    "Discover the Hydrogen snowboard, a premium product available at HUI Connector Test. See the full details.",
+    "Discover the Hydrogen snowboard, a high-quality snowboard available at HUI Connector Test. See the details.",
+    "The Collection Snowboard: Hydrogen. This snowboard offers high performance for your winter adventures.",
+    "The Collection Snowboard: Hydrogen. This snowboard is designed for performance and style on the slopes.",
+    "The Collection Snowboard: Hydrogen is the perfect board for your next winter trip to the mountains.",
+  ])("drops praise the page doesn't give: %s", async (value) => {
+    expect(await describePage(value)).toEqual([]);
+  });
+
+  it("keeps praise the page itself gives, in its text or its current description", async () => {
+    const value = "Discover the Hydrogen snowboard, a premium product available at HUI Connector Test. See the full details.";
+    expect(await describePage(value, board({ textSample: "Our premium snowboard." }))).toEqual([value]);
+    expect(await describePage(value, board({ metaDescription: "A premium board." }))).toEqual([value]);
+    // A whole word, not part of one.
+    expect(await describePage(value, board({ textSample: "Premiums explained." }))).toEqual([]);
+  });
+
+  it("keeps a price or stock wording that is part of the page's own name", async () => {
+    const stock = "See The Out of Stock Snowboard at HUI Connector Test, with photos and the details of the board.";
+    expect(await describePage(stock, board({ title: "The Out of Stock Snowboard", h1: [] }))).toEqual([stock]);
+    const gifts = "Browse gifts under $50 at HUI Connector Test, from ski wax to gift cards for the whole family.";
+    expect(await describePage(gifts, board({ title: "Gifts under $50", h1: [] }))).toEqual([gifts]);
+    expect(await describePage(gifts.replace("$50", "$60"), board({ title: "Gifts under $50", h1: [] }))).toEqual([]);
+  });
+
+  it("covers titles, alt text and excerpts; ordinary numbers are fine", async () => {
+    const srcs = [`${ORIGIN}/a.jpg`, `${ORIGIN}/b.jpg`];
+    const page = board({ images: srcs.map((src) => ({ src, alt: null })) });
+    const { generate } = fakeGenerate(() => ({
+      seoTitle: "Premium Hydrogen Snowboard for Winter",
+      metaDescription: null,
+      alts: [{ src: srcs[0], alt: "Snowboard, $600.00" }, { src: srcs[1], alt: "A 158 cm snowboard with 2 bindings" }],
+      excerpt: "The best snowboard of the year.",
+    }));
+    const connector = fake({ platform: "wordpress", objectType: () => "post" });
+    const res = await proposer(generate).propose(ctxFor([f("MISSING_TITLE", "/p1/"), f("MISSING_ALT", "/p1/", { srcs })], [page], connector));
+    expect(res.drafts.map((d) => [d.type, d.proposedValue])).toEqual([["image_alt", "A 158 cm snowboard with 2 bindings"]]);
+  });
+
+  it("the instructions say so too", () => {
+    expect(P.PAGE_FIX_SYSTEM).toMatch(/never mention prices, discounts, sales or stock/i);
+    expect(P.PAGE_FIX_SYSTEM).toMatch(/no praise or quality claims/i);
+  });
+});
+
 // ------------------------------------------------------------------ memory of existing items (I1)
 
 describe("the AI proposer never writes again for a settled target+type (I1)", () => {

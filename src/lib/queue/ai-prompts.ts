@@ -19,6 +19,7 @@ export const PAGE_FIX_SYSTEM = system(
   "You write SEO fields for one page of a website: the SEO title, meta description, image alt text and post excerpt.",
   "Write only the fields the request lists; set every other field to null.",
   "Write about the page's own subject. Never mention this request, the fields themselves or what the page is missing. If the page says too little to write a field from, set it to null.",
+  "Never mention prices, discounts, sales or stock, even when the page shows them: they change. No praise or quality claims (such as premium, high-quality, perfect or best) unless the page uses the same words.",
   "seoTitle: 30 to 60 characters, says what the page is about, reads naturally. metaDescription: 70 to 160 characters, a plain summary of the page that makes a searcher want to click. alts: for each listed image (echo its src exactly) an alt text of at most 125 characters describing what the image most likely shows, judged from the page. excerpt: at most 300 characters summarising the post.",
   PLAIN,
 );

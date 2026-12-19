@@ -14,7 +14,8 @@
  *   nothing else is left, it makes no AI call at all (`nothing_to_do`).
  * - AI output is untrusted: every value passes its Task 4 sanitizer and its length limits; a
  *   value the sanitizer would change is dropped, never stored cleaned-up. One bad value drops
- *   only itself. A page field that repeats HUI's own notes is dropped too (`talksAboutTheFix`).
+ *   only itself. A page field that repeats HUI's own notes, gives a price or stock, or
+ *   praises what the page doesn't is dropped too (`unfitForPage`).
  * - Logs carry error names only: never prompts, page text, keys or search queries.
  */
 import type { generateText, LanguageModel } from "ai";
@@ -137,15 +138,38 @@ const words = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " "
 const FIX_TALK =
   / (?:meta descriptions?|seo titles?|alt texts?|search engines?|search results?|none yet|\d+ characters|(?:this|the) (?:page|post|image) has no|no excerpt|(?:use|uses) the same (?:title|description))(?= )/g;
 
+/** Stock and sale wording, as `words` writes it: true when written, wrong soon after. */
+const GOES_OUT_OF_DATE =
+  / (?:sold out|(?:in|out of|back in|low|limited) stock|(?:currently|now) (?:un)?available|(?:only|just) \d+ left|on sale|\d+ off|\d+ (?:dollars|euros))(?= )/g;
+
+/** Praise and quality claims, as `words` writes them. */
+const PRAISE =
+  / (?:premium|luxury|luxurious|(?:high|top|highest|best|superior|exceptional|finest) quality|high performance|for performance|performance and style|best|finest|perfect|perfectly|ultimate|superior|exceptional|outstanding|amazing|awesome|incredible|stunning|exquisite|unmatched|unparalleled|unbeatable|world class|top notch|top rated|must have|award winning|state of the art|cutting edge|(?:industry|market) leading|guaranteed)(?= )/g;
+
+/** `value` (as `words` writes it) has wording from the list that none of `own` has. */
+function addsWording(value: string, list: RegExp, own: (string | null | undefined)[]): boolean {
+  const said = own.map((s) => words(s ?? "")).join("|");
+  return [...value.matchAll(list)].some((m) => !said.includes(`${m[0]} `));
+}
+
 /**
- * The value is about the fix, not the page: it repeats the note shown to the owner, or uses SEO
- * wording the page itself doesn't. Never written to a site.
+ * A page field HUI never writes to a site:
+ * - it is about the fix, not the page: the note shown to the owner, or SEO wording the page doesn't use;
+ * - it gives a price, sale or stock (they change, the field doesn't), unless that is in the page's own name;
+ * - it praises the page in words the page doesn't use.
  */
-function talksAboutTheFix(value: string, page: PageSnapshot, reason: string): boolean {
+function unfitForPage(value: string, page: PageSnapshot, reason: string): boolean {
   const v = words(value);
   if (v.includes(words(reason))) return true;
-  const own = [page.title, ...page.h1, ...page.h2, ...page.h3, page.textSample].map((s) => words(s ?? "")).join("|");
-  return [...v.matchAll(FIX_TALK)].some((m) => !own.includes(`${m[0]} `));
+  const name = [page.title, ...page.h1];
+  const text = [...name, ...page.h2, ...page.h3, page.textSample];
+  const named = name.flatMap((s) => pricedAmounts(s ?? ""));
+  return (
+    addsWording(v, FIX_TALK, text) ||
+    addsWording(v, GOES_OUT_OF_DATE, name) ||
+    pricedAmounts(value).some((n) => !named.includes(n)) ||
+    addsWording(v, PRAISE, [...text, page.metaDescription])
+  );
 }
 
 /** Plain text (a link phrase, an FAQ line, a summary) the sanitizer leaves as it is, within [min, max] characters. */
@@ -630,10 +654,10 @@ export function createAiProposer(db: Db, opts: AiProposerOptions): AiProposer {
             if (!title && !desc && alts.length === 0 && !excerpt) return;
             const out = await ask("pageFix", P.pageFixPrompt(pc, fix.page, { seoTitle: title, metaDescription: desc, alts, excerpt }), P.PageFixSchema);
             if (!out) return;
-            /** A field's value, unless it talks about the fix instead of the page. */
+            /** A field's value, unless it says something HUI never writes (`unfitForPage`). */
             const field = (type: ChangeType, value: unknown, min: number, max: number, reason: string) => {
               const v = plainValue(type, value, min, max);
-              return v && !talksAboutTheFix(v, fix.page, reason) ? v : null;
+              return v && !unfitForPage(v, fix.page, reason) ? v : null;
             };
             const newTitle = title && field("seo_title", out.seoTitle, 30, 60, title.reason);
             if (title && newTitle) add("seo_title", target, newTitle, title.reason, title.code);
